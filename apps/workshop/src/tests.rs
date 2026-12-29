@@ -942,6 +942,8 @@ fn every_look_of_the_simple_workshop_is_put_on_by_its_line() {
             access: order::Access::Open,
             undo: false,
             hang_frames: true,
+            swap_frames: true,
+            waiting: false,
             tried: None,
             full_build: false,
             answers: order::Answers::default(),

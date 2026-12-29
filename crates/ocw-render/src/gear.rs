@@ -1022,6 +1022,8 @@ pub struct GearMaterialPlugin;
 impl Plugin for GearMaterialPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "gear.wesl");
+        // (`gear.wesl` calls what only our ambient light has.)
+        crate::hemisphere::replace_bevys_ambient_light(app);
         app.add_plugins(MaterialPlugin::<GearMaterial>::default())
             .add_systems(PostUpdate, sync_gear_textures);
     }
@@ -1090,6 +1092,22 @@ mod tests {
     use super::*;
     use crate::riders::avatar_colours;
     use ocw_core::{KitDesign, Rgb, RiderId, RiderLook};
+
+    /// The riders' and bikes' shader reads our ambient light, so its plugin
+    /// brings it: the workshop app has none of the world's renderers and
+    /// drew neither bike nor rider (2026-12-29).
+    #[test]
+    fn the_material_brings_the_ambient_light_it_reads() {
+        assert!(include_str!("gear.wesl").contains("pbr_ambient::sky_light("));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Shader>()
+            .init_asset::<Mesh>()
+            .add_plugins(GearMaterialPlugin);
+        assert!(app.is_plugin_added::<crate::hemisphere::AmbientLightPlugin>());
+        // The ride's renderers ask for it again.
+        crate::hemisphere::replace_bevys_ambient_light(&mut app);
+    }
 
     /// Every slot of the shipped models has its material kind, by node
     /// where the slot is shared (the saddle among the components, the

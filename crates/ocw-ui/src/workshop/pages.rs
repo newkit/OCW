@@ -227,6 +227,8 @@ impl Workshop {
             // (An account cannot undo and cannot hang a frame, for the same
             // reason: there is no request for it.)
             hang_frames: ctx.undo,
+            swap_frames: ctx.undo,
+            waiting: ctx.waiting,
             tried,
             full_build,
             answers: answers(),
@@ -293,7 +295,15 @@ impl Workshop {
     fn leave_page(&mut self) {
         self.keep_draft();
         let Some(o) = &mut self.page else { return };
-        o.said = o.tried.is_some().then(|| order::NOT_BOUGHT.to_string());
+        o.said = o.tried.as_ref().map(|w| {
+            let look = order::look_with(RiderLook::default(), w).is_some();
+            let said = if look || matches!(w, What::Paint(_)) {
+                order::NOT_KEPT
+            } else {
+                order::NOT_BOUGHT
+            };
+            said.to_string()
+        });
         o.tried = None;
         o.preview = None;
         o.picked = None;
@@ -677,7 +687,6 @@ impl Workshop {
             out.push(BlockView::Buttons(
                 repairs
                     .into_iter()
-                    .enumerate()
                     .map(|(at, b)| button_view(Target::Repair { group, at }, &b, Look::Plain))
                     .collect(),
             ));
@@ -914,6 +923,10 @@ impl Workshop {
         if o.keys || o.draft.as_ref().is_some_and(|d| d.typed) {
             o.keys = false;
             o.draft = None;
+            // (Nor shown any longer where it could only be looked at.)
+            if matches!(o.tried, Some(What::Number(_))) {
+                o.tried = None;
+            }
             return;
         }
         if let Some(row) = o.row {
@@ -1119,8 +1132,12 @@ impl Workshop {
             }
             Target::Repair { group, at } => {
                 let id = row.groups(answers()).get(group).map(|g| g.0);
-                match id.and_then(|id| order::repairs(here, id).into_iter().nth(at)) {
-                    Some(b) => b.does,
+                let fix = id.and_then(|id| {
+                    let mut all = order::repairs(here, id).into_iter();
+                    all.find(|(i, _)| *i == at)
+                });
+                match fix {
+                    Some((_, b)) => b.does,
                     None => return,
                 }
             }
@@ -1250,11 +1267,14 @@ impl Workshop {
         let press = order::press(&here, c);
         let Some(o) = &mut self.page else { return };
         o.preview = None;
+        let there = |w: &What| g.choices.iter().any(|c| c.what == *w);
         if press == Press::Try {
-            // (Looking only: nothing to keep.)
+            // Looking only: it stays shown, the draft below keeps nothing –
+            // it only waits for the number's next digit.
             o.picked = Some(c.what.clone());
             o.tried = o.picked.clone();
-            return;
+        } else if o.tried.as_ref().is_some_and(there) {
+            o.tried = None;
         }
         o.draft = Some(Draft {
             group,
@@ -1281,7 +1301,7 @@ impl Workshop {
                 typed,
                 ..
             }) => (*n, *typed),
-            _ => (ctx.look.design.number, false),
+            _ => (number_shown(o, ctx), false),
         };
         // Time for the next digit; with the keys open until OK.
         let wait = if o.keys { f32::INFINITY } else { TYPED_REST_S };
@@ -1520,10 +1540,20 @@ fn sheet_now(here: &Here, o: &Open, g: &Group, group: usize, per: usize) -> usiz
         .min(order::sheets(g.choices.len(), per) - 1)
 }
 
-/// Where a value of `g` on its way is.
+/// Where a value of `g` on its way is, or one that is only looked at.
 fn value_now(o: &Open, group: usize, g: &Group) -> Option<usize> {
-    let d = o.draft.as_ref().filter(|d| d.group == group)?;
-    g.choices.iter().position(|c| c.what == d.what)
+    let draft = o.draft.as_ref().filter(|d| d.group == group);
+    let what = draft.map(|d| &d.what).or(o.tried.as_ref())?;
+    g.choices.iter().position(|c| c.what == *what)
+}
+
+/// The race number on the rider: typed, looked at or worn.
+fn number_shown(o: &Open, ctx: &Ctx) -> u16 {
+    let draft = o.draft.as_ref().map(|d| &d.what);
+    match draft.or(o.tried.as_ref()) {
+        Some(What::Number(n)) => *n,
+        _ => ctx.look.design.number,
+    }
 }
 
 fn button_view(target: Target, b: &order::Button, look: Look) -> ButtonView {
@@ -1570,13 +1600,7 @@ fn the_box(ctx: &Ctx, here: &Here, o: &Open, p: &Page) -> Option<BoxView> {
         });
     }
     if o.keys {
-        let n = match &o.draft {
-            Some(Draft {
-                what: What::Number(n),
-                ..
-            }) => *n,
-            _ => ctx.look.design.number,
-        };
+        let n = number_shown(o, ctx);
         return Some(BoxView {
             name: if n == 0 {
                 "No race number".into()
@@ -1599,9 +1623,17 @@ fn the_box(ctx: &Ctx, here: &Here, o: &Open, p: &Page) -> Option<BoxView> {
             name: name_of(here, c),
             place: order::place(here, c),
             compare: cmp.text,
+            refused: ctx.refused.map(str::to_string),
             note: cmp.speed.then(|| order::NO_EFFECT.to_string()),
             buttons: vec![button_view(Target::Buy, &b, Look::Gold)],
             keys: false,
+        });
+    }
+    // (A bike bought is no longer tried on: the answer is still to come.)
+    if ctx.waiting {
+        return Some(BoxView {
+            name: order::WAITING.into(),
+            ..Default::default()
         });
     }
     let sells = o
@@ -1624,9 +1656,9 @@ fn the_box(ctx: &Ctx, here: &Here, o: &Open, p: &Page) -> Option<BoxView> {
             ..Default::default()
         });
     }
-    if let Some(said) = &o.said {
+    if let Some(said) = ctx.refused.or(o.said.as_deref()) {
         return Some(BoxView {
-            name: said.clone(),
+            name: said.to_string(),
             ..Default::default()
         });
     }

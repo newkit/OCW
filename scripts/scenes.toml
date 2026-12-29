@@ -2970,9 +2970,9 @@ shot = 20
 
 [[scene]]
 name = "workshop-picker"
-description = "Workshop part close-up (spec §14 Phase 4, W2): the wheels of the road bike with the part picker (equipped / shop, prices in hearts, locks) and the detail card; a carbon wheelset previewed live on the bike"
+description = "Workshop (spec 14 Phase 4, 4T): the page Wheels & tyres of the road bike, a carbon wheelset tried on, the box with what it changes and its one Buy button"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 3000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop select", "5=workshop down", "5.4=workshop down", "5.8=workshop down"]
+at = ["2=hearts.grant 3000", "2.2=workshop open", "2.8=workshop.page wheels --choose wheels.road-carbon.mid"]
 shot = 22
 
 [[scene]]
@@ -3324,14 +3324,14 @@ shot = 22
 
 [[scene]]
 name = "workshop-helmet-picker"
-description = "Character corner: the helmet picker (equipped base helmet, the shop's helmets by price with their benefit by speed – watts at 25 / 35 / 45 km/h and the speed gain on the flat and at 6 %), the time-trial helmet previewed live on the rider in the mirror"
+description = "Dressing room (4T): the page Helmet & cap with the prices of the helmets, the time-trial helmet tried on by the rider beside it"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 1000", "2.2=workshop open", "2.8=workshop mirror", "4.5=workshop select", "5=workshop down", "5.4=workshop down", "5.8=workshop down"]
+at = ["2=hearts.grant 1000", "2.2=workshop open", "2.8=workshop.page helmet --choose helmet.tt.top"]
 shot = 45
 
 [[scene]]
 name = "red-fedora-helmet-picker"
-description = "Dressing room: the helmet picker with the red fedora taken (free, spec 4C *Free kit items*) – the fedora equipped and focused, worn by a made-up rider (Nia Hill: long auburn hair, round glasses, teal kit) in the mirror"
+description = "Dressing room: the page Helmet & cap with the red fedora taken (free, spec 4C *Free kit items*) and worn by a made-up rider (Nia Hill: long auburn hair, round glasses, teal kit)"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Nia Hill\"\n[[rider]]\nname = \"Nia Hill\"\nweight_kg = 64.0\nheight_cm = 171.0\nbike = \"road-aero\"\njersey_color = \"#00897B\"\nhelmet_color = \"#F2F2EE\"\nkit = \"band\"\n"
 at = ["1=character --body b --hair long --hair-colour auburn --skin 3 --glasses 2", "1.2=kit.design --pattern band --jersey #00897B --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE", "1.5=workshop.buy helmet.red-fedora.entry", "2.2=workshop open", "2.8=workshop.dress head helmet"]
@@ -3347,7 +3347,7 @@ shot = 12
 
 [[scene]]
 name = "christmas-hat-helmet-picker"
-description = "Dressing room: the helmet picker with the Christmas hat taken (free, spec 4C *Free kit items*) – the hat equipped and focused, worn by a made-up rider (Lia Frost: blonde bun, red and white kit) in the mirror"
+description = "Dressing room: the page Helmet & cap with the Christmas hat taken (free, spec 4C *Free kit items*) and worn by a made-up rider (Lia Frost: blonde bun, red and white kit)"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Lia Frost\"\n[[rider]]\nname = \"Lia Frost\"\nweight_kg = 58.0\nheight_cm = 165.0\nbike = \"road-aero\"\njersey_color = \"#C62828\"\nhelmet_color = \"#F2F2EE\"\nkit = \"band\"\n"
 at = ["1=character --body b --hair bun --hair-colour #D8B46A --skin 2", "1.2=kit.design --pattern band --jersey #C62828 --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE", "1.5=workshop.buy helmet.christmas-hat.entry", "2.2=workshop open", "2.8=workshop.dress head helmet"]
@@ -3470,9 +3470,9 @@ video = 26
 
 [[scene]]
 name = "workshop-picker-effect"
-description = "Workshop part picker (spec §14 Phase 4, W3): the road bike's tyres, the race tyres focused with the stock tyres pinned – the card's speed line from the server's build physics (+% flat, +% at 6 %), the bike's mass and speed against the stock bike, and the compare card's speed difference"
+description = "Workshop (4T): the page Wheels & tyres of the road bike, the race tyres tried on – the box says what they change against the ones fitted (weight and speed) and that this has no effect in Profile and Equal races"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 3000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop select", "5.6=workshop compare", "6=workshop down", "6.4=workshop down", "6.8=workshop down"]
+at = ["2=hearts.grant 3000", "2.2=workshop open", "2.8=workshop.page tyres --choose tyres.road.race"]
 shot = 22
 
 [[scene]]
@@ -3578,16 +3578,16 @@ video = 26
 
 [[scene]]
 name = "fix-groupset-picker"
-description = "Workshop (spec 4B): the top road groupset bought and fitted – its picker card lists the race crankset, cassette and chain fitted with it (in its price and weight)"
+description = "Workshop (spec 4B, 4T): the top road gear set bought and fitted – the page Gears with it on now, its crank as Standard"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=hearts.grant 9000", "2.1=workshop.buy crankset.road.power", "2.2=workshop.buy groupset.road-electronic.top", "2.6=workshop open", "3.2=workshop select", "4.2=workshop slot-next", "4.4=workshop slot-next", "4.6=workshop slot-next", "5=workshop select"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy crankset.road.power", "2.2=workshop.buy groupset.road-electronic.top", "2.6=workshop open", "3.2=workshop.page gears"]
 shot = 24
 
 [[scene]]
 name = "fix-groupset-crankset"
-description = "Workshop (spec 4B): after the power-meter crankset and then the top road groupset were bought, the crankset picker – the groupset's race crankset equipped 'with the groupset', the power crankset back among the owned parts"
+description = "Workshop (spec 4B, 4T): after the power meter crank and then the top road gear set were bought, the page Gears at the cranks – Standard (the gear set's) on now, the power meter crank still the rider's"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=hearts.grant 9000", "2.1=workshop.buy crankset.road.power", "2.2=workshop.buy groupset.road-electronic.top", "2.6=workshop open", "3.2=workshop select", "4.2=workshop slot-next", "4.4=workshop slot-next", "4.6=workshop slot-next", "4.8=workshop slot-next", "5.2=workshop select"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy crankset.road.power", "2.2=workshop.buy groupset.road-electronic.top", "2.6=workshop open", "3.2=workshop.page crankset"]
 shot = 24
 
 [[scene]]

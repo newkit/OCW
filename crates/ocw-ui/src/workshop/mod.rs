@@ -87,6 +87,8 @@ pub struct WorkshopPlugin;
 pub struct Offer {
     pub said: String,
     undo: Option<wallet::Undo>,
+    /// It did not happen: this is why.
+    refused: bool,
 }
 
 impl Offer {
@@ -94,16 +96,25 @@ impl Offer {
         Self {
             said: said.into(),
             undo: None,
+            refused: false,
         }
+    }
+
+    fn done(&self) -> Option<(&str, bool)> {
+        (!self.refused).then_some((self.said.as_str(), self.undo.is_some()))
+    }
+
+    fn refusal(&self) -> Option<&str> {
+        self.refused.then_some(self.said.as_str())
     }
 }
 
 /// A pointer that left a row is "away" after this long (s).
 pub const LEAVE_DELAY_S: f64 = 0.15;
 
-/// After a press on the box's button the pointer's next one there counts
-/// only after this long (s): *Undo* or the question's *Yes* takes its place,
-/// and a double click is one decision.
+/// After a press on a button that pays or asks the pointer's next one counts
+/// only after this long (s): *Undo*, the question's *Yes* or the next repair
+/// takes its place, and a double click is one decision.
 pub const DOUBLE_PRESS_S: f64 = 0.4;
 
 /// The workshop's state in the app.
@@ -131,7 +142,8 @@ pub struct WorkshopState {
     /// after [`LEAVE_DELAY_S`] unless it is over another row by then (the
     /// gap between two tiles is no leaving).
     leave_at: Option<f64>,
-    /// The pointer pressed *Buy* or *Sell* then ([`DOUBLE_PRESS_S`]).
+    /// The pointer pressed *Buy*, *Sell*, *Yes* or a repair then
+    /// ([`DOUBLE_PRESS_S`]).
     box_at: Option<f64>,
     /// ← / → held on the race number.
     hold: input::HoldRepeat,
@@ -175,6 +187,9 @@ pub struct WorkshopState {
     pub hold_flight: bool,
     /// Account actions sent and not answered: id → apply the bike after.
     pending: std::collections::BTreeMap<u64, bool>,
+    /// Those of them that pay or give back hearts: until they are answered
+    /// the pages offer no other one, and the same one is never sent twice.
+    paying: std::collections::BTreeMap<u64, Action>,
     next_action: u64,
     /// The ride's damage for the account, sent when it answers (the
     /// newest replaces an unsent one).
@@ -221,6 +236,7 @@ impl WorkshopState {
             to_list: false,
             hold_flight: false,
             pending: std::collections::BTreeMap::new(),
+            paying: std::collections::BTreeMap::new(),
             next_action: 0,
             damage_report: None,
             quiet: std::collections::BTreeSet::new(),
@@ -438,6 +454,17 @@ fn say_on_page(world: &mut World, said: &str) {
     let mut s = world.resource_mut::<WorkshopState>();
     if s.scene.as_ref().is_some_and(|w| w.page.is_some()) {
         s.offer = Some(Offer::said(said));
+    }
+}
+
+/// Why a change did not happen, in the open page's box.
+fn refuse_on_page(world: &mut World, why: &str) {
+    let mut s = world.resource_mut::<WorkshopState>();
+    if s.scene.as_ref().is_some_and(|w| w.page.is_some()) {
+        s.offer = Some(Offer {
+            refused: true,
+            ..Offer::said(format!("Not done: {why}"))
+        });
     }
 }
 
@@ -871,8 +898,8 @@ fn register_commands(app: &mut App) {
                 let (r, undo) = w.buy_with_undo(cat(), name, bike, &part)?;
                 let kit = cat().get(&part).is_some_and(|p| p.slot.is_kit());
                 bought = undo.filter(|_| !w.training).map(|undo| Offer {
-                    said: order::bought(kit, before, r.balance),
                     undo: Some(undo),
+                    ..Offer::said(order::bought(kit, before, r.balance))
                 });
                 // A free kit item (spec 4C *Free kit items*): taken, worn.
                 if let Some(p) = cat().get(&part).filter(|p| p.free) {
@@ -906,7 +933,13 @@ fn register_commands(app: &mut App) {
                 .take()
                 .and_then(|o| o.undo)
                 .ok_or("there is no purchase to undo")?;
-            let paid = s.wallet.undo(&undo)?;
+            let paid = match s.wallet.undo(&undo) {
+                Ok(paid) => paid,
+                Err(e) => {
+                    refuse_on_page(world, &e);
+                    return Err(e);
+                }
+            };
             s.save()?;
             let now = hearts(s.wallet.balance(&undo.rider));
             if s.scene.is_none() {
@@ -1534,6 +1567,7 @@ fn take_off(world: &mut World, slot: Slot) -> Result<(), String> {
     }
     let mut s = world.resource_mut::<WorkshopState>();
     s.wallet.unequip(&name, &bike, slot)?;
+    s.offer = None;
     s.save()?;
     if s.scene.is_none() {
         apply_bike(world);
@@ -1574,13 +1608,37 @@ fn via_account(
         Err(e) => return Some(Err(e)),
     };
     if let Err(e) = ocw_account_api::offline::allowed(&action, view.online) {
+        refuse_on_page(world, &e);
         return Some(Err(e));
     }
+    if world
+        .resource::<WorkshopState>()
+        .paying
+        .values()
+        .any(|a| *a == action)
+    {
+        return Some(Err(
+            "your account has not answered yet: not sent a second time".into(),
+        ));
+    }
+    let pays = matches!(
+        action,
+        Action::BuyPart { .. }
+            | Action::BuyBike { .. }
+            | Action::Sell { .. }
+            | Action::SellBike { .. }
+            | Action::Repair { .. }
+    );
     let id = {
         let mut s = world.resource_mut::<WorkshopState>();
+        // (What was said about the change before is over.)
+        s.offer = None;
         s.next_action += 1;
         let id = s.next_action;
         s.pending.insert(id, apply);
+        if pays {
+            s.paying.insert(id, action.clone());
+        }
         if let Some(a) = &mut s.wallet.account {
             a.pending += 1;
         }
@@ -1588,7 +1646,9 @@ fn via_account(
     };
     let sent = (host(world).send_action)(world, id, action);
     if !sent {
-        world.resource_mut::<WorkshopState>().pending.remove(&id);
+        let mut s = world.resource_mut::<WorkshopState>();
+        s.pending.remove(&id);
+        s.paying.remove(&id);
         return Some(Err("sign-in is not set up".into()));
     }
     Some(Ok(format!("{what}: sent to your account …")))
@@ -1646,7 +1706,7 @@ fn follow_account(world: &mut World) {
     let signed_in_now = (h.signed_in)(world);
     let upd = (h.workshop_update)(world, seen);
     let mut said = Vec::new();
-    let mut page_said: Option<String> = None;
+    let mut page_said: Option<Result<String, String>> = None;
     let mut apply = false;
     {
         let mut s = world.resource_mut::<WorkshopState>();
@@ -1670,6 +1730,7 @@ fn follow_account(world: &mut World) {
                     let w = Wallet::for_account(view, &name, &sy.state);
                     let local = std::mem::replace(&mut s.wallet, w);
                     s.local = Some(local);
+                    s.offer = None;
                     said.push(format!(
                         "workshop: your account's workshop, {}{}",
                         hearts(sy.state.hearts),
@@ -1702,6 +1763,8 @@ fn follow_account(world: &mut World) {
                 s.wallet = local;
             }
             s.pending.clear();
+            s.paying.clear();
+            s.offer = None;
             s.quiet.clear();
             s.damage_report = None;
             s.account_state = None;
@@ -1715,6 +1778,7 @@ fn follow_account(world: &mut World) {
         }
         for a in upd.answers {
             let after = s.pending.remove(&a.id).unwrap_or(false);
+            s.paying.remove(&a.id);
             if s.quiet.remove(&a.id) {
                 match a.result {
                     Ok(ans) => s.wallet.adopt_answer(&name, &ans),
@@ -1731,12 +1795,12 @@ fn follow_account(world: &mut World) {
                         format!(", with the {}", ans.fitted.join(", "))
                     };
                     let line = format!("{}{fitted}; balance {}", ans.message, hearts(ans.hearts));
-                    page_said = Some(line.clone());
+                    page_said = Some(Ok(line.clone()));
                     said.push(line);
                     apply |= after;
                 }
                 Err(e) => {
-                    page_said = Some(e.clone());
+                    page_said = Some(Err(e.clone()));
                     said.push(format!("workshop: {e}"));
                 }
             }
@@ -1754,8 +1818,10 @@ fn follow_account(world: &mut World) {
             c.print(m);
         }
     }
-    if let Some(l) = page_said {
-        say_on_page(world, &l);
+    match page_said {
+        Some(Ok(l)) => say_on_page(world, &l),
+        Some(Err(e)) => refuse_on_page(world, &e),
+        None => {}
     }
     // The ride's damage for the account, once it answers (one at a time).
     let report = {
@@ -1799,6 +1865,8 @@ fn garage_op(
         bike_arg(g, m)?.id.clone()
     };
     let said = op(&mut s.wallet, &name, &id)?;
+    // (The purchase before is no longer the last change.)
+    s.offer = None;
     s.save()?;
     if s.scene.is_none()
         && id
@@ -2634,12 +2702,13 @@ fn workshop_input(
                 (e == WorkshopPointerEvent::PageHover(None)).then_some(now + LEAVE_DELAY_S);
             acts.push(match e {
                 WorkshopPointerEvent::Page(t) => {
-                    if matches!(t, Target::Undo | Target::Yes)
+                    let pays = |t| matches!(t, Target::Yes | Target::Repair { .. });
+                    if (t == Target::Undo || pays(t))
                         && st.box_at.is_some_and(|b| now - b < DOUBLE_PRESS_S)
                     {
                         continue;
                     }
-                    if matches!(t, Target::Buy | Target::Sell) {
+                    if matches!(t, Target::Buy | Target::Sell) || pays(t) {
                         st.box_at = Some(now);
                     }
                     Act::Press(t)
@@ -2686,6 +2755,7 @@ fn workshop_input(
     let balance = st.wallet.balance(&name);
     let (access, undo) = (access_now(st, signed_out), !st.wallet.is_account());
     let offer = st.offer.clone();
+    let waiting = !st.paying.is_empty();
     let size = windows.single().map_or(Vec2::new(1280.0, 720.0), |w| {
         Vec2::new(w.width(), w.height())
     });
@@ -2718,7 +2788,9 @@ fn workshop_input(
         rider_spots: &rest,
         access,
         undo,
-        offer: offer.as_ref().map(|o| (o.said.as_str(), o.undo.is_some())),
+        offer: offer.as_ref().and_then(Offer::done),
+        refused: offer.as_ref().and_then(Offer::refusal),
+        waiting,
     };
     // The body's markers where its bones are (the taps hit them there).
     let spots = body_spots(scene, &ctx, time.elapsed_secs());
@@ -2742,11 +2814,14 @@ fn workshop_input(
         }
     }
     let row = |w: &Workshop| w.page.as_ref().and_then(|o| o.row);
-    let before = row(scene);
+    let tried = |w: &Workshop| w.page.as_ref().and_then(|o| o.tried.clone());
+    let before = (row(scene), tried(scene));
     let mut out = scene.update(&acts, &ctx);
     out.extend(scene.tick(dt));
-    if row(scene) != before {
-        // Undo is offered until the page is left.
+    let now = (row(scene), tried(scene));
+    // Undo is offered until the page is left; a refusal goes with what it
+    // is about.
+    if now.0 != before.0 || (now.1 != before.1 && offer.as_ref().is_some_and(|o| o.refused)) {
         st.offer = None;
     }
     for o in out {
@@ -2890,7 +2965,9 @@ fn write_view(
         rider_spots: &rest,
         access,
         undo,
-        offer: offer.map(|o| (o.said.as_str(), o.undo.is_some())),
+        offer: offer.and_then(Offer::done),
+        refused: offer.and_then(Offer::refusal),
+        waiting: !state.paying.is_empty(),
     };
     // The body markers on the rider's bones this frame (the turn, the idle
     // animation; the same time and pose `ocw_render`'s rider takes).

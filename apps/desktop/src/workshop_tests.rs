@@ -21,7 +21,7 @@ use ocw_render::RideView;
 use ocw_render::console::{ConsoleState, Permission};
 use ocw_render::menu::InputContext;
 use ocw_render::workshop::{WorkshopPointer, WorkshopPointerEvent, WorkshopView};
-use ocw_render::workshop_page::{BlockView, BoxView, PageView, Target, Tone};
+use ocw_render::workshop_page::{BlockView, BoxView, Look, PageView, Target, Tone};
 use ocw_ui::workshop::input::Act;
 use ocw_ui::workshop::model::Workshop;
 
@@ -1916,6 +1916,102 @@ fn a_damaged_wheel_is_repaired_on_its_page() {
     );
 }
 
+/// The repairs of the open page: their buttons.
+fn repairs(app: &App) -> Vec<(Target, String)> {
+    let all = page(app).blocks.into_iter().filter_map(|b| match b {
+        BlockView::Buttons(b) => Some(b),
+        _ => None,
+    });
+    all.flatten().map(|b| (b.target, b.label)).collect()
+}
+
+/// 4T: both wheels damaged: a double click on the first repair repairs and
+/// pays that wheel only, though the other button moves into its place; the
+/// other one keeps its own name, also for Enter pressed again.
+#[test]
+fn a_double_press_on_a_repair_repairs_one_wheel() {
+    use WorkshopPointerEvent::Page;
+    let mut app = app();
+    run(&mut app, "hearts.grant 5000");
+    run(&mut app, "workshop.damage front_wheel 40");
+    run(&mut app, "workshop.damage rear_wheel 40");
+    run(&mut app, "workshop open");
+    open_page(&mut app, "wheels");
+    let both = repairs(&app);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both[0].1.starts_with("Repair the front wheel · "));
+    let had = balance(&app);
+    point(&mut app, &[Page(both[0].0)]);
+    frames(&mut app, 3);
+    let left = repairs(&app);
+    assert_eq!(left, [both[1].clone()], "its own name, as before");
+    let once = balance(&app);
+    assert!(once < had);
+    // The second click lands on what is there now.
+    point(&mut app, &[Page(left[0].0)]);
+    frames(&mut app, 3);
+    assert_eq!(balance(&app), once, "one decision");
+    // Enter again: the marker is on a button that has gone.
+    tap(&mut app, KeyCode::Enter);
+    assert_eq!((balance(&app), repairs(&app).len()), (once, 1));
+    // On purpose it is repaired.
+    frames(&mut app, 25);
+    point(&mut app, &[Page(left[0].0)]);
+    frames(&mut app, 3);
+    assert!(balance(&app) < once);
+    assert!(repairs(&app).is_empty());
+}
+
+/// 4T: *Undo* goes when something else is put on, and never gives a ridden
+/// part's whole price back – also not by the console.
+#[test]
+fn undo_ends_with_the_next_change_and_the_first_ride() {
+    let mut app = app();
+    run(&mut app, "hearts.grant 9000");
+    run(&mut app, "workshop.buy wheels.road-alloy.mid");
+    run(&mut app, "workshop open");
+    let aero = (cat().parts.iter())
+        .find(|p| {
+            p.slot == Slot::Wheels
+                && p.hearts > 0
+                && p.id != "wheels.road-alloy.mid"
+                && p.fits.contains(&ocw_core::BikeType::Road)
+        })
+        .unwrap();
+    run(
+        &mut app,
+        &format!("workshop.page wheels --choose {}", aero.id),
+    );
+    frames(&mut app, 45);
+    press(&mut app, Target::Buy);
+    frames(&mut app, 3);
+    assert_eq!(the_box(&app).buttons[0].target, Target::Undo);
+    let had = balance(&app);
+    // The basic ones on: they stay on.
+    let (basic, ..) = find(&mut app, &short("wheels.road.base"));
+    press(&mut app, basic);
+    frames(&mut app, 3);
+    let undo = |app: &App| {
+        let b = page(app).buy.map(|b| b.buttons).unwrap_or_default();
+        b.iter().any(|b| b.target == Target::Undo)
+    };
+    assert!(!undo(&app), "{:?}", page(&app).buy);
+    run(&mut app, "workshop.undo");
+    let on = |app: &App| garage(app).equipped("road", Slot::Wheels).map(|i| i.id);
+    assert_eq!((on(&app), balance(&app)), (None, had));
+    // Bought outside the workshop, ridden, then undone: no.
+    leave(&mut app);
+    run(&mut app, "menu close");
+    run(&mut app, "workshop.buy tyres.road.performance");
+    let had = balance(&app);
+    {
+        let mut s = app.world_mut().resource_mut::<WorkshopState>();
+        assert!(s.wallet.ride("Rider", 50_000.0));
+    }
+    run(&mut app, "workshop.undo");
+    assert_eq!(balance(&app), had, "sold for half, not undone");
+}
+
 /// What a rider had before the new pages is there with them, unchanged: a
 /// wallet written before is loaded, every page of every tab is opened and
 /// gone over with the marker, the workshop is left, and bikes, parts,
@@ -2178,7 +2274,103 @@ fn signed_in_the_workshop_is_the_accounts() {
         press(&mut app, Target::No);
         frames(&mut app, 5);
         assert_eq!(balance(&app), before);
+        // Bought (4T): the box waits for the answer; pressing on and on –
+        // also in the frames before the line is out – pays once.
+        use WorkshopPointerEvent::Page;
+        let price = {
+            press(&mut app, shop);
+            press(&mut app, Target::Buy);
+            frames(&mut app, 25);
+            let again = [Target::Yes, Target::Buy, Target::Yes].map(Page);
+            point(&mut app, &again);
+            let mut waited = false;
+            for _ in 0..600 {
+                tap(&mut app, KeyCode::Enter);
+                if balance(&app) != before {
+                    break;
+                }
+                if let Some(b) = page(&app).buy {
+                    waited |= b.buttons.iter().any(|b| {
+                        b.label == ocw_ui::workshop::order::WAITING && b.look == Look::Off
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(waited, "the box said that it waits");
+            before - balance(&app)
+        };
+        let settled = |a: &App| !a.world().resource::<WorkshopState>().waiting();
+        wait(&mut app, "all answers", &settled);
+        let socks = |app: &App| {
+            let g = garage(app);
+            let mine = g.items.iter().filter(|i| i.part.starts_with("socks."));
+            mine.count()
+        };
+        assert_eq!(socks(&app), 1, "one pair");
+        assert_eq!(balance(&app), before - price);
+        assert!(price > 0);
+        // Sent twice by the console: once.
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("workshop.sell 3");
+        run(&mut app, "workshop.sell 3");
+        assert!(logged(&app, "not sent a second time"));
+        wait(&mut app, "the sale", &settled);
+        assert_eq!((socks(&app), balance(&app)), (0, before));
+        // Refused: another device has spent the hearts meanwhile. The page
+        // says so, with the part still on and the button under it.
+        open_page(&mut app, "shoes");
+        app.world_mut()
+            .resource_mut::<WorkshopState>()
+            .wallet
+            .account
+            .as_mut()
+            .unwrap()
+            .hearts = 50_000;
+        let dear = (cat().parts.iter())
+            .filter(|p| p.slot == Slot::Shoes)
+            .max_by_key(|p| p.hearts)
+            .unwrap();
+        assert!(i64::from(dear.hearts) > before);
+        let (shoes, ..) = find(&mut app, &short(&dear.id));
+        press(&mut app, shoes);
+        press(&mut app, Target::Buy);
+        frames(&mut app, 25);
+        press(&mut app, Target::Yes);
+        wait(&mut app, "the refusal on the page", &|a| {
+            page(a).buy.is_some_and(|b| b.refused.is_some())
+        });
+        let b = the_box(&app);
+        assert!(b.refused.unwrap().contains("more needed"));
+        assert_eq!(b.name, dear.name);
+        assert_eq!(b.buttons[0].target, Target::Buy);
+        // It goes with what it is about.
+        let (other, _, tone) = find(&mut app, "");
+        press(&mut app, other);
+        assert!(tone != Tone::On || page(&app).buy.is_none());
+        let still = page(&app).buy.and_then(|b| b.refused);
+        assert_eq!(still, None);
+        app.world_mut()
+            .resource_mut::<WorkshopState>()
+            .wallet
+            .account
+            .as_mut()
+            .unwrap()
+            .hearts = before;
+        // A frame is a bike with an account: sold as a new one only.
+        open_page(&mut app, "frame");
+        let titles: Vec<String> = (page(&app).blocks.iter())
+            .filter_map(|b| match b {
+                BlockView::Pictures { title, .. } | BlockView::Colours { title, .. } => {
+                    Some(title.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(titles, ["Paint"]);
         // Offline everything can be looked at, nothing bought.
+        open_page(&mut app, "socks");
+        press(&mut app, shop);
         let online = |app: &mut App, on: bool| {
             let mut s = app.world_mut().resource_mut::<WorkshopState>();
             s.wallet.account.as_mut().unwrap().online = on;

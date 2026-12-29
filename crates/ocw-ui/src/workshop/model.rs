@@ -100,6 +100,10 @@ pub struct Ctx<'a> {
     pub undo: bool,
     /// What the last purchase did, and whether it can still be taken back.
     pub offer: Option<(&'a str, bool)>,
+    /// Why the last change did not happen (the account refused it).
+    pub refused: Option<&'a str>,
+    /// The account has not answered the last purchase, sale or repair yet.
+    pub waiting: bool,
 }
 
 /// The dressing room's state (spec 4C, W4; the tabs since v7.96).
@@ -1847,6 +1851,8 @@ pub(crate) mod tests {
         pub access: Access,
         pub undo: bool,
         pub offer: Option<(String, bool)>,
+        pub refused: Option<String>,
+        pub waiting: bool,
     }
 
     impl World {
@@ -1876,6 +1882,8 @@ pub(crate) mod tests {
                 access: Access::Open,
                 undo: true,
                 offer: None,
+                refused: None,
+                waiting: false,
             }
         }
 
@@ -1894,6 +1902,8 @@ pub(crate) mod tests {
                 access: self.access,
                 undo: self.undo,
                 offer: self.offer.as_ref().map(|(s, u)| (s.as_str(), *u)),
+                refused: self.refused.as_deref(),
+                waiting: self.waiting,
             }
         }
 

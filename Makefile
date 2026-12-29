@@ -324,6 +324,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_two_pass.py
 	python3 scripts/test_ocw_kiosk_macos.py
 	python3 scripts/test_flash_detect.py
+	python3 scripts/test_workshop_scene_check.py
 	python3 scripts/test_hdr_shot.py
 	python3 scripts/test_colour_grade.py
 	python3 scripts/test_colour_fit.py

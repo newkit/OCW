@@ -62,6 +62,8 @@ fn here<'a>(g: &'a Garage, bike: &'a Bike, balance: i64) -> Here<'a> {
         access: Access::Open,
         undo: false,
         hang_frames: true,
+        swap_frames: true,
+        waiting: false,
         tried: None,
         full_build: false,
         answers: Answers::default(),
@@ -464,19 +466,19 @@ fn a_damaged_part_shows_its_row() {
             let line = format!("workshop.repair {} --bike {id}", d.id());
             let fixes = repairs(&h, GroupId::Part(slot));
             assert!(
-                fixes.iter().any(|b| b.does == Does::Run(line.clone())),
+                fixes.iter().any(|(_, b)| b.does == Does::Run(line.clone())),
                 "{fixes:?}"
             );
         }
         let all = repairs(&h, GroupId::Bikes);
         assert_eq!(
-            all[0].does,
+            all[0].1.does,
             Does::Run(format!("workshop.repair all --bike {id}"))
         );
-        assert!(all[0].label.starts_with("Repair all · "), "{all:?}");
+        assert!(all[0].1.label.starts_with("Repair all · "), "{all:?}");
         let poor = repairs(&Here { balance: 1, ..h }, GroupId::Bikes);
-        assert_eq!(poor[0].does, Does::Nothing);
-        assert!(poor[0].label.ends_with("♥ short"), "{poor:?}");
+        assert_eq!(poor[0].1.does, Does::Nothing);
+        assert!(poor[0].1.label.ends_with("♥ short"), "{poor:?}");
     }
 }
 
@@ -951,9 +953,22 @@ fn a_new_bike_basic_or_full() {
     assert!(!choices(&h, GroupId::SpareFrames).is_empty());
     let account = Here {
         hang_frames: false,
+        swap_frames: false,
         ..h
     };
     assert!(choices(&account, GroupId::SpareFrames).is_empty());
+    let frames = choices(&account, GroupId::Part(Slot::Frame));
+    assert!(
+        frames.iter().all(|c| c.status == Status::OnNow),
+        "{frames:?}"
+    );
+    assert!(
+        page(&account, RowId::Frame)
+            .groups
+            .iter()
+            .all(|g| g.id == GroupId::Paint)
+    );
+    assert_eq!(choices(&account, GroupId::NewBike).len(), 8, "sold there");
 }
 
 /// The box: what is different against what is on now, nothing where nothing

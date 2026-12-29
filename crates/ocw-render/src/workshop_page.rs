@@ -187,6 +187,8 @@ pub struct BoxView {
     /// "Now on: Road - climbing": the other bike that gives it up.
     pub place: Option<String>,
     pub compare: String,
+    /// Why the last press did nothing (the account's answer).
+    pub refused: Option<String>,
     /// "No effect in Profile and Equal races".
     pub note: Option<String>,
     pub buttons: Vec<ButtonView>,
@@ -1333,6 +1335,9 @@ fn the_box(c: &mut ChildSpawnerCommands, u: Px, b: &BoxView) {
         if let Some(p) = &b.place {
             c.spawn((Text::new(p), u.font(12.0), TextColor(Color::WHITE)));
         }
+        if let Some(r) = &b.refused {
+            c.spawn((Text::new(r), u.font(12.0), TextColor(HEARTS)));
+        }
         if let Some(n) = &b.note {
             c.spawn((Text::new(n), u.font(11.0), TextColor(DIM)));
         }
@@ -1505,7 +1510,8 @@ fn block(
                 ));
                 button(l, u, "−", tall, 16.0, step(-1));
                 l.spawn((Node {
-                    min_width: u.v(86.0),
+                    // (Room between the longest one and − / +.)
+                    min_width: u.v(102.0),
                     height: percent(100),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,

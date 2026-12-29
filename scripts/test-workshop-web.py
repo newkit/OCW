@@ -9,7 +9,8 @@ twice, muted and on loopback only:
   straight into the workshop with a made-up local rider; a second rider
   with another bike and look is added and chosen, the frame painted; the
   workshop, the garage wall, the dressing room and the jersey designer
-  are photographed; a part and a kit item are bought and the jersey
+  are photographed; the small pictures, the rider and the bike are
+  really drawn and no shader failed; a part and a kit item are bought and the jersey
   redesigned, a pair of cycling glasses bought – then the page is loaded
   again and must show the same rider, balance, parts, kit and jersey (the
   browser's storage);
@@ -115,6 +116,7 @@ def main():
         sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]]))
     from playwright.sync_api import sync_playwright
     import shot_check  # noqa: E402  (scripts/shot_check.py)
+    import workshop_scene_check as scene_check  # noqa: E402
     from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
     ws = load("web_serve", "web-serve.py")
@@ -182,6 +184,38 @@ def main():
         shots.append(f)
         rows.append((os.path.basename(f), f"{caption} ({'WebGPU' if gpu == 'webgpu' else 'WebGL 2'})"))
 
+    def drawn(pg, gpu, look):
+        """The scene is really there: the small pictures, the rider and the
+        bike (scripts/workshop_scene_check.py)."""
+        def gray():
+            g = shot_check.decode_gray(pg.screenshot(type="jpeg", quality=92))
+            if not g:
+                raise RuntimeError("no decoder for the pictures here (Pillow or ffmpeg)")
+            return g
+        # Beside the panel (its right edge at 643 of 720 px height).
+        left = 660 * h / 720
+        free = (left, 60, w - left - 20, h - 80)
+        for page, lines_of in (("jersey", lambda c: f"kit.design --jersey {c} --pattern {look['kit']}"),
+                               ("frame", lambda c: f"workshop.paint {c}")):
+            console(pg, f"workshop.page {page}", 3000)
+            end, empty = time.time() + 60, None
+            while time.time() < end:
+                t = state(pg).get("targets")
+                empty = scene_check.empty_cards(gray(), t) if scene_check.cards(t) else ["no card"]
+                if not empty:
+                    break
+                pg.wait_for_timeout(1000)
+            check(f"{gpu}: every small picture of the page {page} shows something", not empty, empty)
+            console(pg, lines_of("#FFFFFF"), 2500)
+            a_ = gray()
+            console(pg, lines_of("#101010"), 2500)
+            share = scene_check.changed(a_, gray(), free)
+            what = "rider" if page == "jersey" else "bike"
+            check(f"{gpu}: the {what} is drawn (another colour changes the picture)", share > 0.01,
+                  f"{share:.2%} of the free part")
+            console(pg, lines_of(look["jersey"] if page == "jersey" else look["paint"]), 2500)
+            shot(pg, gpu, f"page-{page}", f"The page {page} with the {what} beside it: {look['rider']}")
+
     def signed_out(browser, gpu):
         look = LOOKS[gpu]
         ctx, pg, errors, _ = session(browser, gpu, "signed out", "")
@@ -222,6 +256,7 @@ def main():
         shot(pg, gpu, "dressing-room", f"The dressing room: {look['rider']} at the mirror, body {look['body']}, face {look['face']}")
         console(pg, "workshop.dress torso jersey-designs", 3000)
         shot(pg, gpu, "jersey-designer", f"The jersey designer: {look['kit']} in {look['jersey']}")
+        drawn(pg, gpu, look)
         # The cycling glasses (4C): offered with their prices, bought for
         # hearts, worn from then on.
         console(pg, "workshop.dress face glasses", 3000)
@@ -411,6 +446,8 @@ def main():
                 browser.close()
     finally:
         httpd.shutdown()
+    failed_shaders = scene_check.shader_errors(lines)
+    check("no shader failed", not failed_shaders, failed_shaders[:3])
     summary["ok"] = bool(checks) and all(c["ok"] for c in checks)
     summary["checks"] = checks
     summary["screenshots"] = shots

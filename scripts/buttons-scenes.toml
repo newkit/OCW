@@ -86,7 +86,7 @@ shot = 16
 
 [[scene]]
 name = "buttons-dress-head"
-description = "The dressing room, the head close-up with the helmet picker open (body C, beard, sport glasses): the head's buttons – helmet, cap, hair, glasses, face, moustache, beard"
+description = "The dressing room, the head close-up beside the page Helmet & cap (body C, beard, sport glasses): the head's buttons – helmet, cap, hair, glasses, face, moustache, beard"
 args = ["--route", "hills", "--bots", "0"]
 riders = """
 active = "Bea Climber"

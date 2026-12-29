@@ -627,8 +627,17 @@ pub struct Undo {
     paid: u32,
     /// The items the purchase added.
     added: Vec<u32>,
-    /// (bike, or none for the kit; slot; the item there before).
-    places: Vec<(Option<String>, String, Option<u32>)>,
+    places: Vec<Place>,
+}
+
+/// A place a purchase changed.
+#[derive(Debug, Clone, PartialEq)]
+struct Place {
+    /// `None`: the kit.
+    bike: Option<String>,
+    slot: String,
+    before: Option<u32>,
+    after: Option<u32>,
 }
 
 impl Undo {
@@ -639,7 +648,12 @@ impl Undo {
             let slots: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
             for s in slots {
                 if old.get(s) != new.get(s) {
-                    places.push((bike.map(str::to_string), s.clone(), old.get(s).copied()));
+                    places.push(Place {
+                        bike: bike.map(str::to_string),
+                        slot: s.clone(),
+                        before: old.get(s).copied(),
+                        after: new.get(s).copied(),
+                    });
                 }
             }
         };
@@ -1131,26 +1145,49 @@ impl Wallet {
         Ok((r, undo))
     }
 
+    /// Whether `u` can still be taken back: all of it is there, never ridden
+    /// (selling gives half then) and still where it was put – what the rider
+    /// put on since is not overruled.
+    pub fn can_undo(&self, u: &Undo) -> Result<(), String> {
+        let g = self
+            .garages
+            .get(&u.rider)
+            .ok_or_else(|| format!("{} has no garage", u.rider))?;
+        let is_on = |p: &Place| {
+            let on = match &p.bike {
+                None => Some(&g.kit),
+                Some(id) => g.bike(id).map(|b| &b.parts),
+            };
+            on.is_some_and(|on| on.get(&p.slot).copied() == p.after)
+        };
+        let there = |i: &u32| g.item(*i).is_some();
+        if !u.added.iter().all(there) || !u.places.iter().all(is_on) {
+            return Err("this purchase cannot be undone any more".into());
+        }
+        if u.added.iter().any(|i| g.item(*i).is_some_and(Item::ridden)) {
+            return Err("it has been ridden: it can be sold, not undone".into());
+        }
+        Ok(())
+    }
+
     /// Takes a purchase back: what it added goes, the old parts are on
     /// again, all of the price returns. The hearts given back.
     pub fn undo(&mut self, u: &Undo) -> Result<u32, String> {
-        let g = self
-            .garages
-            .get_mut(&u.rider)
-            .ok_or_else(|| format!("{} has no garage", u.rider))?;
-        if u.added.iter().any(|i| g.item(*i).is_none()) {
-            return Err("this purchase cannot be undone any more".into());
-        }
+        self.can_undo(u)?;
+        let g = self.garages.get_mut(&u.rider).expect("checked");
         for b in &mut g.bikes {
             b.parts.retain(|_, i| !u.added.contains(i));
         }
         g.kit.retain(|_, i| !u.added.contains(i));
         g.items.retain(|i| !u.added.contains(&i.id));
-        for (bike, slot, item) in &u.places {
+        for Place {
+            bike, slot, before, ..
+        } in &u.places
+        {
             // (Only onto a place that is free now, and only a part that is
             // not in use elsewhere since.)
             let Some(i) =
-                item.filter(|i| g.item(*i).is_some() && g.bike_of(*i).is_none() && !g.worn(*i))
+                before.filter(|i| g.item(*i).is_some() && g.bike_of(*i).is_none() && !g.worn(*i))
             else {
                 continue;
             };
@@ -1775,6 +1812,45 @@ mod tests {
         w.undo(&undo.unwrap()).unwrap();
         assert_eq!(on(&w), None);
         assert!(w.get(who).unwrap().items.is_empty());
+    }
+
+    /// Undo is for a purchase nothing happened to: ridden parts are sold for
+    /// half, and what the rider put on since is not overruled.
+    #[test]
+    fn a_ridden_or_replaced_purchase_is_not_undone() {
+        let who = "Dana Rouleur";
+        let mut w = Wallet::in_memory();
+        w.garage(who, ProfileId::Road);
+        w.grant(who, 30_000);
+        let bike = w.get(who).unwrap().active.clone();
+        let wheels: Vec<&Part> = cat()
+            .for_slot(Slot::Wheels, BikeType::Road)
+            .into_iter()
+            .filter(|p| p.hearts > 0)
+            .collect();
+        let buy = |w: &mut Wallet, i: usize| {
+            let (_, u) = w.buy_with_undo(cat(), who, &bike, &wheels[i].id).unwrap();
+            u.unwrap()
+        };
+        buy(&mut w, 0);
+        let undo = buy(&mut w, 1);
+        let hearts = w.balance(who);
+        // The basic ones on since.
+        w.unequip(who, &bike, Slot::Wheels).unwrap();
+        assert!(w.can_undo(&undo).is_err() && w.undo(&undo).is_err());
+        let g = w.get(who).unwrap();
+        assert!(g.equipped(&bike, Slot::Wheels).is_none());
+        // On again: as bought. Ridden: no longer.
+        let item = undo.added[0];
+        w.equip(cat(), who, &bike, item).unwrap();
+        assert!(w.can_undo(&undo).is_ok());
+        w.garages.get_mut(who).unwrap().items[1].ridden_m = 50_000.0;
+        assert!(w.undo(&undo).unwrap_err().contains("ridden"));
+        assert_eq!(w.balance(who), hearts);
+        assert_eq!(
+            i64::from(w.sell(who, item).unwrap()),
+            i64::from(wheels[1].hearts / 2)
+        );
     }
 
     /// Training mode (spec 3.2.4 Q4, *Ride locally*): every bike and all

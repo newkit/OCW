@@ -216,6 +216,110 @@ fn the_button_says_why_it_buys_nothing() {
     }
 }
 
+/// Signed out and offline a value is really tried: − / + go on from what
+/// shows, digits make one number, the panel says what the rider wears, and
+/// nothing is sent; back at what is on nothing is tried any more.
+#[test]
+fn values_are_tried_where_nothing_can_be_kept() {
+    for access in [Access::SignedOut, Access::Offline] {
+        let (mut world, mut w) = on(RowId::Jersey, Some(GroupId::Number), 0);
+        world.access = access;
+        let group = index(RowId::Jersey, GroupId::Number);
+        let n = |w: &Workshop| world.with_ctx(w, |w, c| w.rider_look(c).0.design.number);
+        let says = |w: &Workshop| {
+            let v = view(&world, w);
+            let mut l = v.blocks.into_iter().filter_map(|b| match b {
+                BlockView::Value {
+                    group: g, value, ..
+                } if g == group => Some(value),
+                _ => None,
+            });
+            l.next().unwrap()
+        };
+        let plus = Act::Press(Target::Step { group, by: 1 });
+        for _ in 0..5 {
+            assert!(world.step(&mut w, &[plus]).is_empty());
+        }
+        assert_eq!((n(&w), says(&w).as_str()), (5, "5"), "{access:?}");
+        assert!(world.settle(&mut w).is_empty(), "nothing is kept");
+        assert_eq!((n(&w), says(&w).as_str()), (5, "5"), "it stays shown");
+        world.step(&mut w, &[Act::Digit(4)]);
+        world.step(&mut w, &[Act::Digit(2)]);
+        assert_eq!((n(&w), says(&w).as_str()), (42, "42"));
+        assert!(world.step(&mut w, &[Act::Confirm]).is_empty());
+        assert_eq!(n(&w), 42, "Enter only ends the typing");
+        assert_eq!(the_box_of(&world, &w).buttons[0].target, Target::Buy);
+        // The on-screen keys begin with it, too.
+        world.step(&mut w, &[Act::Press(Target::Value(group))]);
+        assert!(the_box_of(&world, &w).name.ends_with(" 42"));
+        world.step(&mut w, &[Act::Press(Target::Key(NumberKey::Erase))]);
+        assert_eq!(n(&w), 4);
+        world.step(&mut w, &[Act::Press(Target::Key(NumberKey::None))]);
+        world.step(&mut w, &[Act::Press(Target::Key(NumberKey::Ok))]);
+        assert_eq!(says(&w), "None");
+        assert!(view(&world, &w).buy.is_none(), "as it was: nothing tried");
+        // The slider of the age.
+        let age = GroupId::Char(CharSlot::Age);
+        world.step(&mut w, &[Act::OpenRow(RowId::Face, Some(age))]);
+        let group = index(RowId::Face, age);
+        let now = |w: &Workshop| world.with_ctx(w, |w, c| w.rider_look(c).0.character);
+        let mut seen = vec![now(&w)];
+        for by in [-1, -1, 1, 1, 1] {
+            world.step(&mut w, &[Act::Press(Target::Step { group, by })]);
+            if seen.last() != Some(&now(&w)) {
+                seen.push(now(&w));
+            }
+        }
+        assert!(seen.len() > 3, "{access:?}: {}", seen.len());
+        world.step(&mut w, &[Act::Back]);
+        let above = view(&world, &w).above;
+        assert!(above.iter().all(|l| l != order::NOT_BOUGHT), "{above:?}");
+    }
+}
+
+/// With an account the answer takes a moment: until then the box says so
+/// and sells nothing, a refusal is read with the part still tried on, and
+/// the frames are not there – they are bought as bikes.
+#[test]
+fn the_accounts_answer_is_waited_for_and_read() {
+    let (mut world, mut w) = on(RowId::Wheels, None, 5000);
+    world.undo = false;
+    world.step(&mut w, &[Act::Right, Act::Confirm, Act::Action]);
+    assert_eq!(lines(world.step(&mut w, &[Act::Confirm])).len(), 1);
+    world.waiting = true;
+    let b = the_box_of(&world, &w);
+    assert_eq!(b.buttons[0].label, order::WAITING);
+    assert_eq!(b.buttons[0].look, Look::Off);
+    let more = [Act::Action, Act::Confirm, Act::Press(Target::Yes)];
+    assert!(world.step(&mut w, &more).is_empty(), "paid once");
+    // A bike is not tried on any longer then.
+    world.step(&mut w, &[Act::OpenRow(RowId::MyBikes, None)]);
+    assert_eq!(the_box_of(&world, &w).name, order::WAITING);
+    // Refused: why, above the button.
+    world.waiting = false;
+    world.step(&mut w, &[Act::OpenRow(RowId::Wheels, None)]);
+    world.step(&mut w, &[Act::Right, Act::Confirm]);
+    world.refused = Some("Not done: 300 ♥ more needed".into());
+    let b = the_box_of(&world, &w);
+    assert_eq!(b.refused, world.refused);
+    assert_eq!(b.buttons[0].target, Target::Buy);
+    // Without anything tried on it is all the box says.
+    let first = Target::Choice { group: 0, at: 0 };
+    world.step(&mut w, &[Act::Press(first)]);
+    assert_eq!(the_box_of(&world, &w).name, "Not done: 300 ♥ more needed");
+    // The frames.
+    world.refused = None;
+    world.step(&mut w, &[Act::OpenRow(RowId::Frame, None)]);
+    let frames = |world: &World, w: &Workshop| {
+        let v = view(world, w);
+        let mut b = v.blocks.iter();
+        b.any(|b| matches!(b, BlockView::Pictures { title, .. } if title == "Frame"))
+    };
+    assert!(!frames(&world, &w), "bought under New bike");
+    world.undo = true;
+    assert!(frames(&world, &w));
+}
+
 /// A part of another bike: its picture says so, the box names the bike, a
 /// press takes nothing, the button is *Move it here*.
 #[test]

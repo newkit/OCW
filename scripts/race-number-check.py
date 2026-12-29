@@ -74,6 +74,8 @@ def main():
         sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]]))
     from playwright.sync_api import sync_playwright
     sys.path.insert(0, HERE)
+    import shot_check  # noqa: E402
+    import workshop_scene_check as scene_check  # noqa: E402
     from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
     ws = load("web_serve", "web-serve.py")
@@ -219,6 +221,18 @@ def main():
             check("the jersey's page has the race number", bool(i), state().get("page"))
             if not i:
                 sys.exit("race-number-check: the jersey's page did not open")
+            if not a.no_pictures:
+                # The page shows something at all, not only answers presses.
+                empty = ["none seen"]
+                for _ in range(40):
+                    t = state().get("targets")
+                    g = shot_check.decode_gray(pg.screenshot(type="jpeg", quality=92, timeout=180000))
+                    if g and scene_check.cards(t):
+                        empty = scene_check.empty_cards(g, t)
+                        if not empty:
+                            break
+                    pg.wait_for_timeout(1500)
+                check("every small picture shows something", not empty, empty)
             shot("1-open", f"{a.label}: the jersey's page as it opens, {rider}, no race number ({a.input}, {size})")
 
             if a.input == "keys":
@@ -304,6 +318,8 @@ def main():
             wait(lambda s: not s["rider"].get("race_number"))
             check("none removes it", saved() == 0 and want != 0 and len([c for c in checks if not c[1]]) == 0, saved())
             check("no page errors", not errors, errors[:5])
+            bad = scene_check.shader_errors(lines)
+            check("no shader failed", not bad, bad[:3])
             browser.close()
     finally:
         httpd.shutdown()

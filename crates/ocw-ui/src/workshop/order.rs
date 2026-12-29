@@ -578,6 +578,12 @@ pub struct Here<'a> {
     pub undo: bool,
     /// A spare frame can be made a bike (not with an account yet).
     pub hang_frames: bool,
+    /// Another frame can go on a bike. With an account a frame is a bike of
+    /// its own: it is bought under *New bike* and stays on its bike.
+    pub swap_frames: bool,
+    /// The account has not answered the last purchase, sale or repair:
+    /// until then nothing else is paid.
+    pub waiting: bool,
     /// What is being tried on, and whether the new bike is a full build.
     pub tried: Option<&'a What>,
     pub full_build: bool,
@@ -890,7 +896,10 @@ pub fn choices(here: &Here, id: GroupId) -> Vec<Choice> {
             } else {
                 cat.for_slot(s, bike.profile().bike())
             };
-            all.into_iter().map(part).collect()
+            all.into_iter()
+                .map(part)
+                .filter(|c| s != Slot::Frame || here.swap_frames || c.status == Status::OnNow)
+                .collect()
         }
         GroupId::Paint => {
             let now = bike.paint();
@@ -1251,6 +1260,9 @@ impl Button {
     }
 }
 
+/// What the box's button says until the account has answered.
+pub const WAITING: &str = "Waiting for your account …";
+
 /// The button of the choice that is tried on; none where a press did it
 /// already.
 pub fn button(here: &Here, c: &Choice) -> Option<Button> {
@@ -1266,6 +1278,9 @@ pub fn button(here: &Here, c: &Choice) -> Option<Button> {
             });
         }
         Access::Offline => return Some(Button::off("Offline: look only")),
+    }
+    if here.waiting {
+        return Some(Button::off(WAITING));
     }
     let new_bike = matches!(c.what, What::NewBike(_) | What::SpareFrame(_));
     if new_bike && here.garage.bikes.len() >= MAX_BIKES {
@@ -1348,7 +1363,7 @@ pub fn place(here: &Here, c: &Choice) -> Option<String> {
 /// first, then the one here, then another bike's; what came with a gear set
 /// goes with it.
 pub fn sell(here: &Here, c: &Choice) -> Option<Button> {
-    if here.access != Access::Open {
+    if here.access != Access::Open || here.waiting {
         return None;
     }
     let (refund, line) = match &c.what {
@@ -1388,7 +1403,9 @@ pub fn sell(here: &Here, c: &Choice) -> Option<Button> {
 }
 
 /// The repairs of a group's damaged parts; on *My bikes* the whole bike's.
-pub fn repairs(here: &Here, id: GroupId) -> Vec<Button> {
+/// Each with its place among all the parts the group can have damaged, which
+/// stays its own when another one is repaired.
+pub fn repairs(here: &Here, id: GroupId) -> Vec<(usize, Button)> {
     let button = |label: &str, price: u32, line: String| {
         let price = i64::from(price);
         match here.access {
@@ -1397,6 +1414,7 @@ pub fn repairs(here: &Here, id: GroupId) -> Vec<Button> {
                 does: Does::SignIn,
             },
             Access::Offline => Button::off("Offline: look only"),
+            Access::Open if here.waiting => Button::off(WAITING),
             Access::Open if price > here.balance => {
                 Button::off(format!("{label}: {} short", hearts(price - here.balance)))
             }
@@ -1415,21 +1433,22 @@ pub fn repairs(here: &Here, id: GroupId) -> Vec<Button> {
                 return Vec::new();
             }
             let sum = all.iter().map(|(p, _)| quote(*p)).sum();
-            vec![button(
-                "Repair all",
-                sum,
-                format!("workshop.repair all --bike {b}"),
+            vec![(
+                0,
+                button("Repair all", sum, format!("workshop.repair all --bike {b}")),
             )]
         }
         GroupId::Part(s) => picker::damage_parts(s)
             .iter()
-            .filter(|p| here.bike.condition(**p) < 1.0)
-            .map(|p| {
-                button(
+            .enumerate()
+            .filter(|(_, p)| here.bike.condition(**p) < 1.0)
+            .map(|(at, p)| {
+                let b = button(
                     &format!("Repair the {}", p.label()),
                     quote(*p),
                     format!("workshop.repair {} --bike {b}", p.id()),
-                )
+                );
+                (at, b)
             })
             .collect(),
         _ => Vec::new(),
@@ -1507,6 +1526,9 @@ pub fn bought(kit: bool, before: i64, after: i64) -> String {
 
 /// What leaving a page with something tried on says.
 pub const NOT_BOUGHT: &str = "Not bought";
+/// The same for what costs nothing, but was only looked at (signed out,
+/// offline).
+pub const NOT_KEPT: &str = "Not kept";
 
 /// The pages of a group's pictures, `per` on each.
 pub fn sheets(n: usize, per: usize) -> usize {
