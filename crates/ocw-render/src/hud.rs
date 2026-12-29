@@ -781,6 +781,10 @@ impl Default for ShowProfile {
 /// How far the HUD looks ahead (m): the profile's reach.
 const LOOK_AHEAD_M: f64 = 1500.0;
 
+/// A little beyond the visible profile, to prepare the next junctions.
+#[cfg(not(target_arch = "wasm32"))]
+const WARM_AHEAD_M: f64 = LOOK_AHEAD_M + 400.0;
+
 /// The local rider's path ahead for the HUD (free ride: the
 /// [`RidePath::preview`], rebuilt when the path or the selected exit
 /// changes; route mode: `None`, the route is known).
@@ -801,7 +805,11 @@ impl LookAhead {
     }
 }
 
-pub(crate) fn update_look_ahead(view: Res<RideView>, mut ahead: ResMut<LookAhead>) {
+pub(crate) fn update_look_ahead(
+    view: Res<RideView>,
+    mut ahead: ResMut<LookAhead>,
+    #[cfg(not(target_arch = "wasm32"))] mut warm: Local<Option<bevy::tasks::Task<()>>>,
+) {
     let path = view.local().and_then(|l| Some((view.paths.get(&l.id)?, l)));
     let Some((path, local)) = path else {
         if ahead.key.is_some() {
@@ -831,6 +839,21 @@ pub(crate) fn update_look_ahead(view: Res<RideView>, mut ahead: ResMut<LookAhead
     ahead.key = Some(key);
     ahead.rider_m = d;
     ahead.path = path.preview(d, LOOK_AHEAD_M, first).map(Arc::new);
+
+    // The next preview can need junction surfaces and road overlaps for
+    // the first time. Let one native worker populate the network caches.
+    // Discard its path so a turn always takes effect in the current frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(shown) = &ahead.path
+        && (d + LOOK_AHEAD_M..d + WARM_AHEAD_M).contains(&shown.end_m())
+        && warm.as_ref().is_none_or(|task| task.is_finished())
+        && let Some(pool) = bevy::tasks::AsyncComputeTaskPool::try_get()
+    {
+        let shown = shown.clone();
+        *warm = Some(pool.spawn(async move {
+            let _ = shown.preview(d, WARM_AHEAD_M, None);
+        }));
+    }
 }
 
 #[derive(Component)]
@@ -2642,6 +2665,51 @@ mod tests {
             );
         }
         assert_eq!(w(keys, 1000), keys);
+    }
+
+    #[test]
+    fn warming_junctions_keeps_the_selected_turn_in_the_current_frame() {
+        let path = Arc::new(RidePath::start(
+            Arc::new(ocw_world::plan::test_grid()),
+            0,
+            10.0,
+            true,
+            10.0,
+            0,
+        ));
+        let (junction, at) = path.next_junction().unwrap();
+        assert!(junction.exits.len() > 1);
+        let mut rider = me();
+        rider.state.distance = 10.0;
+        let mut view = RideView::new(ocw_world::Route::test_loop());
+        view.paths.insert(rider.id, path.clone());
+        view.riders.push(rider);
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(view)
+            .init_resource::<LookAhead>()
+            .add_systems(Update, update_look_ahead);
+        for turn in [
+            junction.default,
+            (junction.default + 1) % junction.exits.len(),
+        ] {
+            app.world_mut().resource_mut::<RideView>().junction = Some(crate::JunctionView {
+                distance_m: at - 10.0,
+                exits: Vec::new(),
+                selected: turn,
+                default: junction.default,
+                locked: false,
+                route: None,
+            });
+            app.update();
+            let shown = app.world().resource::<LookAhead>().path.as_ref().unwrap();
+            let direct = path.preview(10.0, LOOK_AHEAD_M, Some(turn)).unwrap();
+            assert_eq!(shown.end_m(), direct.end_m());
+            assert_eq!(shown.sample(at + 50.0), direct.sample(at + 50.0));
+        }
+        app.world_mut().resource_mut::<RideView>().paths.clear();
+        app.update();
+        assert!(app.world().resource::<LookAhead>().path.is_none());
     }
 
     fn me() -> crate::RiderView {
