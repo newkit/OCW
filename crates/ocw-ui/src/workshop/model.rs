@@ -612,13 +612,7 @@ impl Workshop {
     /// Whether `at` is on the open panel: left of its edge, or on an
     /// upright phone below it.
     pub fn on_panel(&self, ctx: &Ctx, at: Vec2) -> bool {
-        use ocw_render::workshop_page::{UPRIGHT_TOP, WIDE_RIGHT};
-        self.panel_shows()
-            && if ctx.size.y > ctx.size.x {
-                at.y > ctx.size.y * UPRIGHT_TOP
-            } else {
-                at.x < WIDE_RIGHT / 720.0 * ctx.size.y
-            }
+        self.panel_shows() && ocw_render::workshop_page::on_panel(ctx.size, at)
     }
 
     /// The look the rider shows now (spec 4C, 4T): the rider's, with what is

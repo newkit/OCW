@@ -585,8 +585,19 @@ pub struct Here<'a> {
 }
 
 impl Here<'_> {
+    /// Training mode (spec 3.2.4 Q4): every part is there for nothing, and
+    /// nothing is said about hearts.
+    pub fn no_hearts(&self) -> bool {
+        self.balance >= UNLIMITED / 2
+    }
+
+    /// What giving something back is called.
+    pub fn sell_word(&self) -> &'static str {
+        if self.no_hearts() { "Remove" } else { "Sell" }
+    }
+
     fn price(&self, hearts: u32) -> Status {
-        if hearts == 0 || self.balance >= UNLIMITED / 2 {
+        if hearts == 0 || self.no_hearts() {
             Status::Free
         } else {
             Status::Price(i64::from(hearts))
@@ -1367,7 +1378,11 @@ pub fn sell(here: &Here, c: &Choice) -> Option<Button> {
         _ => return None,
     };
     Some(Button {
-        label: format!("Sell · {}", hearts(i64::from(refund))),
+        label: if here.no_hearts() {
+            here.sell_word().into()
+        } else {
+            format!("{} · {}", here.sell_word(), hearts(i64::from(refund)))
+        },
         does: Does::Ask(line),
     })
 }

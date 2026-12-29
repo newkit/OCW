@@ -285,6 +285,28 @@ impl PageView {
 /// An upright window has the panel under the rider, from this part of the
 /// height on.
 pub const UPRIGHT_TOP: f32 = 0.38;
+/// A phone on its side: the panel at the left, this wide (px).
+const SIDE_W: f32 = 386.0;
+/// A window lower than this is one.
+const SIDE_BELOW: f32 = 500.0;
+
+/// Whether the panel shows one thing at a time – the list or a page – with
+/// buttons for fingers: a phone, upright or on its side.
+pub fn on_phone(size: Vec2) -> bool {
+    size.y > size.x || size.y < SIDE_BELOW
+}
+
+/// Whether `at` (window px) is on the panel of a window of `size`.
+pub fn on_panel(size: Vec2, at: Vec2) -> bool {
+    if size.y > size.x {
+        at.y > size.y * UPRIGHT_TOP
+    } else if on_phone(size) {
+        at.x < SIDE_W
+    } else {
+        at.x < WIDE_RIGHT / 720.0 * size.y
+    }
+}
+
 /// The panel's right edge on a wide window (logical px at 720 px height).
 pub const WIDE_RIGHT: f32 = 643.0;
 
@@ -800,7 +822,8 @@ fn draw_page(
     *last = Some(now);
     old.iter().for_each(|e| commands.entity(e).despawn());
     let upright = size.y > size.x;
-    let u = Px(if upright { k } else { k / (size.y / 720.0) });
+    let phone = on_phone(size);
+    let u = Px(if phone { k } else { k / (size.y / 720.0) });
     let at = st.offset;
     let mut pic = |t: &ThumbKey| thumbs.image(t, &mut images);
     let root = commands
@@ -817,13 +840,13 @@ fn draw_page(
         ))
         .id();
     let mut root = commands.entity(root);
-    if upright {
+    if phone {
         root.with_children(|r| {
             hearts_chip(r, u, &p.hearts);
             if p.title.is_none() && p.back {
                 r.spawn(Node {
                     position_type: PositionType::Absolute,
-                    left: u.v(10.0),
+                    left: u.v(if upright { 10.0 } else { SIDE_W + 10.0 }),
                     top: u.v(10.0),
                     ..default()
                 })
@@ -833,13 +856,22 @@ fn draw_page(
                 Node {
                     position_type: PositionType::Absolute,
                     left: px(0),
-                    right: px(0),
-                    top: percent(UPRIGHT_TOP * 100.0),
+                    right: if upright { px(0) } else { auto() },
+                    width: if upright { auto() } else { u.v(SIDE_W) },
+                    top: percent(if upright { UPRIGHT_TOP * 100.0 } else { 0.0 }),
                     bottom: px(0),
                     flex_direction: FlexDirection::Column,
                     padding: UiRect::axes(u.v(PAGE_SIDE[1]), u.v(6.0)),
-                    border: UiRect::top(u.v(1.0)),
-                    border_radius: BorderRadius::top(u.v(14.0)),
+                    border: if upright {
+                        UiRect::top(u.v(1.0))
+                    } else {
+                        UiRect::right(u.v(1.0))
+                    },
+                    border_radius: if upright {
+                        BorderRadius::top(u.v(14.0))
+                    } else {
+                        BorderRadius::right(u.v(14.0))
+                    },
                     row_gap: u.v(4.0),
                     ..default()
                 },
@@ -1982,7 +2014,7 @@ mod tests {
                     window.contains(r.min) && window.contains(r.max),
                     "{size}: {t:?} {r:?}"
                 );
-                if size.y > size.x {
+                if on_phone(size) {
                     assert!(r.height() >= 39.5, "{size}: {t:?} {r:?}");
                 }
             }

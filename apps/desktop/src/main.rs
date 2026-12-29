@@ -142,6 +142,14 @@ impl Args {
 /// The test route ridden without `--route` (and without `--world`).
 pub const DEFAULT_TEST_ROUTE: &str = "hills";
 
+/// `--workshop-as`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum WorkshopAs {
+    Wallet,
+    SignedOut,
+    Offline,
+}
+
 #[derive(Parser, Debug, Clone, Resource)]
 // A later occurrence of an option replaces an earlier one, so the command
 // line overrides the defaults file (argsfile.rs); repeatable options append.
@@ -450,6 +458,11 @@ pub struct Args {
     /// the photographer or the drone is in the rider's view (every 3 s).
     #[arg(long, value_name = "DIR", hide = true)]
     pub photo_chase_shots: Option<PathBuf>,
+    /// Pictures of the workshop's pages (spec 14 Phase 4, 4T): a local
+    /// wallet where parts cost hearts instead of Training mode, or the pages
+    /// as they are signed out or offline.
+    #[arg(long, value_name = "STATE", hide = true)]
+    pub workshop_as: Option<WorkshopAs>,
     /// Test runs (spec 3.2 *Launch and restart*): start N does step N of
     /// this list one second after the start: `reset`, `adapter` (the
     /// graphics adapter check's restart) or `exit:CODE`
@@ -922,7 +935,20 @@ fn main() -> AppExit {
     }
     // A ride alone is Training mode (spec 3.2.4 Q4): every bike and all
     // gear, no hearts. Campaign mode is postponed.
-    app.insert_resource(workshop::PlayMode::Training);
+    app.insert_resource(if args.workshop_as.is_some() {
+        workshop::PlayMode::default()
+    } else {
+        workshop::PlayMode::Training
+    });
+    match args.workshop_as {
+        Some(WorkshopAs::SignedOut) => {
+            app.insert_resource(workshop::ShownAccess(workshop::order::Access::SignedOut));
+        }
+        Some(WorkshopAs::Offline) => {
+            app.insert_resource(workshop::ShownAccess(workshop::order::Access::Offline));
+        }
+        _ => {}
+    }
     // Started into the workshop (`--cmd "workshop open"`): the start
     // cover hides the ride until the workshop's scene is there (3.2
     // *Start*; the user, 2026-12-01); the start room's too.

@@ -3,7 +3,8 @@
 # Jersey, Glasses, Hair, the box with its button, Undo, a part of another
 # bike, too few hearts, signed out and the phone's list, at 1280x720 and on
 # an upright phone (390x844); on a Linux build machine with a graphics card,
-# headless, with fresh empty folders, made-up riders with looks and bikes of
+# headless (parts cost hearts there: `--workshop-as wallet`), with fresh
+# empty folders, made-up riders with looks and bikes of
 # their own, the virtual trainer and no sound.
 #
 #   scripts/workshop-page-shots.sh [NAME...]     (default: all)
@@ -39,14 +40,17 @@ DANA=("Dana Descender-Hill" 70.0 164.0
 
 WANT=" $* "
 shot() { # NAME WxH RIDER... -- LINE...
-  local name=$1 size=$2 rider=() lines=() ; shift 2
+  local name=$1 size=$2 rider=() lines=() as=wallet ; shift 2
+  case $name in signed-out-*) as=signed-out ;; offline-*) as=offline ;; esac
   while [ "$1" != -- ]; do rider+=("$1"); shift; done; shift
   [ "$WANT" = "  " ] || [[ "$WANT" == *" $name "* ]] || return 0
   while [ $# -gt 0 ]; do lines+=(--cmd "$1"); shift; done
+shot "jersey-side" 844x390 "${BEA[@]}" -- "$RICH" "workshop.page jersey"
+shot "list-bike-side" 844x390 "${CARL[@]}" -- "$RICH" "workshop.page bike"
   rider_file "$CONFIG/$name" "${rider[@]:0:3}"
   OCW_CONFIG_DIR="$CONFIG/$name" OCW_DATA_DIR="$CONFIG/$name" \
-    .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name.jpg" "${OCW_SHOTS_DELAY:-32}" -- \
-    --window "$size" --virtual --power 180 "${rider[@]:3}" "${lines[@]}"
+    .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name.jpg" "${OCW_SHOTS_DELAY:-55}" -- \
+    --window "$size" --virtual --power 180 --workshop-as $as "${rider[@]:3}" "${lines[@]}"
   grep -h "error:\|no page" "$OUT/$name.log" | sed "s/^/$name: /" || true
 }
 WIDE=1280x720 PHONE=390x844
@@ -64,10 +68,16 @@ for s in wide phone; do
   shot "glasses-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page glasses --choose glasses.shield-full.top"
   shot "hair-$s" $size "${DANA[@]}" -- "workshop.page hair"
   shot "other-bike-$s" $size "${CARL[@]}" -- "$RICH" "workshop.buy tyres.road.performance --bike road" \
+    "workshop.page tyres"
+  shot "other-bike-pressed-$s" $size "${CARL[@]}" -- "$RICH" "workshop.buy tyres.road.performance --bike road" \
     "workshop.page tyres --choose tyres.road.performance"
   shot "short-$s" $size "${BEA[@]}" -- "workshop.page wheels --choose wheels.road-carbon.top"
+  shot "signed-out-$s" $size "${DANA[@]}" -- "workshop.page helmet --choose helmet.light.top"
+  shot "offline-$s" $size "${CARL[@]}" -- "workshop.page saddle --choose saddle.road.top"
   shot "sell-$s" $size "${CARL[@]}" -- "$RICH" "workshop.buy tyres.road.performance" \
     "workshop.page tyres --choose tyres.road.performance --choose sell"
-  shot "number-$s" $size "${CARL[@]}" -- "workshop.page jersey --choose number"
-  shot "my-bikes-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page my-bikes"
+  shot "number-$s" $size "${CARL[@]}" -- "workshop.page jersey --choose value"
+  shot "my-bikes-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page my-bikes --more"
 done
+shot "jersey-side" 844x390 "${BEA[@]}" -- "$RICH" "workshop.page jersey"
+shot "list-bike-side" 844x390 "${CARL[@]}" -- "$RICH" "workshop.page bike"

@@ -114,6 +114,7 @@ pub struct WorkshopState {
     /// What the last purchase, sale or repair did (4T), until the page is
     /// left.
     offer: Option<Offer>,
+    shown_access: Option<order::Access>,
     /// Actions from the console command `workshop`, applied next frame
     /// (public for the apps' tests).
     #[doc(hidden)]
@@ -191,6 +192,7 @@ impl WorkshopState {
             wallet,
             scene: None,
             offer: None,
+            shown_access: None,
             queued: Vec::new(),
             wanted: std::collections::VecDeque::new(),
             mouse: MouseState::default(),
@@ -421,7 +423,14 @@ const ACTIONS: [&str; 24] = [
 
 /// What a change did, in the open page's box ("Sold for …").
 fn say_on_page(world: &mut World, said: &str) {
-    let said = said.replacen("; balance ", ", you have ", 1);
+    let training = world.resource::<WorkshopState>().wallet.training;
+    // (Training mode knows no hearts.)
+    let said = if training {
+        let l = said.split(" for ").next().unwrap_or(said);
+        l.replacen("sold", "removed", 1)
+    } else {
+        said.replacen("; balance ", ", you have ", 1)
+    };
     let mut c = said.chars();
     let said = c
         .next()
@@ -2342,14 +2351,27 @@ fn keep_damage(
 struct SignedOut(bool);
 
 fn note_signed_out(world: &mut World) {
+    let shown = world.get_resource::<ShownAccess>().map(|s| s.0);
+    let mut s = world.resource_mut::<WorkshopState>();
+    if s.shown_access != shown {
+        s.shown_access = shown;
+    }
     let now = SignedOut(locked(world).is_err());
     if world.get_resource::<SignedOut>() != Some(&now) {
         world.insert_resource(now);
     }
 }
 
+/// What the pages show as the rider's access whatever it is (the hidden
+/// option `--workshop-as` of the desktop app, for pictures).
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct ShownAccess(pub order::Access);
+
 /// Whether the rider may change things.
 fn access_now(s: &WorkshopState, signed_out: bool) -> order::Access {
+    if let Some(a) = s.shown_access {
+        return a;
+    }
     match &s.wallet.account {
         _ if signed_out => order::Access::SignedOut,
         Some(a) if !a.online => order::Access::Offline,

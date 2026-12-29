@@ -328,7 +328,11 @@ fn the_race_number_is_typed_stepped_and_held() {
 /// both window shapes; ‹ › turn the sheets, and every choice is on one.
 #[test]
 fn the_arrows_reach_everything() {
-    for size in [Vec2::new(1280.0, 720.0), Vec2::new(390.0, 844.0)] {
+    for size in [
+        Vec2::new(1280.0, 720.0),
+        Vec2::new(390.0, 844.0),
+        Vec2::new(844.0, 390.0),
+    ] {
         for row in Tab::ALL.into_iter().flat_map(|t| t.rows(answers())) {
             if row.opens().is_some() {
                 continue;

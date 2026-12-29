@@ -456,6 +456,9 @@ impl Poses<'_> {
                 _ => (head * 0.53, head * 0.66, 3.0),
             };
             let (feet, _) = self.layout.mirror_rider();
+            // (A low free area from further back: the lens stays narrow,
+            // and what is at its upper edge is not pulled out of it.)
+            let far = far / free.y.sqrt();
             let eye = feet + PAGE_FROM * far + Vec3::Y * (y.max(0.5) + 0.08);
             (
                 feet + Vec3::Y * y,

@@ -1606,24 +1606,25 @@ real list price (generic parts, no brands: `assets/parts.toml`).
 | Zones (wall, stand, bench, mirror) | ↑ / ↓ | click | D-pad ↑ / ↓ | tap |
 | Swap a wall bike onto the stand / open the stand | Enter | click | A | tap |
 | Next / previous part (stand) | Q / E, or the arrows (on screen) | hover / click a marker | LB / RB, D-pad | tap a marker |
+| The panel: move / press / next tab | arrows / Enter / Q, E | hover / click | D-pad / A / LB, RB | drag scrolls, tap |
 | Orbit / zoom the stand view | I J K L or Shift + arrows, + / − | drag, wheel | right stick, LT / RT | drag, pinch |
-| Compare / buy, sell … | C / X | middle click / the dialog's buttons | Y / X | long press / the buttons |
+| The panel's button (buy, move) | X | click | X | tap |
 | Back (leaves from the overview) | Esc | right click | B | two-finger tap, ‹ Back |
 
 On the stand a marker sits on every part (frame, wheels, tyres, groupset,
 crankset, cassette, chain, cockpit, bar tape, saddle, seat post, pedals,
-bottle cages, lights, computer, bag, paint); choosing one flies to it and
-opens the **part picker**: what is fitted, what you own (spare parts or on
-another bike) and the shop (only parts that fit, by tier, cheapest first, a
-lock with the missing hearts). The focused part shows on the bike at once
-(live preview); its card shows weight, price, the part's class steps and
-**its benefit**: aero parts by speed – the watts they save at 25, 35 and
-45 km/h and the speed gain at 250 W on the flat and at 6 % (the time-trial
-helmet: "Benefit: +0.6 W @25, +1.8 W @35, +3.9 W @45 km/h; +0.3 % flat,
-±0.0 % at 6 % – pays off above ~30 km/h"), light parts by the climb (race
-shoes: "−100 g: +0.2 % at 6 %, ±0.0 % flat"), "capped" at the band's edge; the bike's mass and its speed against
-the stock bike – and the compare card (C / Y / long press pins a part) the
-difference of the two parts on this bike. Buying fits the part – a
+bottle cages, lights, computer, bag, paint); choosing one opens the **panel**
+(spec §14 Phase 4, 4T) at the page of that part. The panel has three tabs –
+*Bike*, *Clothes*, *Rider* –, each with a short list, and one page per thing
+with small pictures, colour squares and values (`workshop.page wheels`,
+`workshop.page jersey --choose jersey.aero.upper`). What the pointer or the
+marker is on shows on the bike or rider and changes nothing. A press puts on
+what is yours or free; a part with a price is **tried on**, and the box below
+says what it changes against the one that is on ("400 g lighter · 0.4 %
+faster uphill") with one button: "Buy and fit · 600 ♥", "415 ♥ short", or
+"Move it here" for a part of another bike. **Undo** after a purchase gives
+the hearts and the replaced parts back (`workshop.undo`); with an account a
+purchase asks *Buy?* first instead. Buying fits the part – a
 groupset also fits its crankset, cassette and chain (in its price and
 weight; the parts they replace go to your spare parts, and they go along
 with the groupset to another bike, back to the spares and when it is sold);
@@ -1634,23 +1635,19 @@ start); the server answers with the effect it applied.
 
 **The bench: new bikes and spare parts (spec §14 Phase 4, 4D).** The
 workbench zone (↑ / ↓ to the bench, Enter), or a click or tap on the
-**"+"** hook at the end of the wall, opens the bench catalogue. Its
-pages have at most six rows, and Back goes up a page:
-- **Framesets** by bike type and tier, cheapest first. A frameset bought
-  is a **new bike** with the base parts (entry tier) on a new hook, to be
-  built up on the stand. The wall takes up to 24 bikes.
-- **Complete builds:** the frameset with the mid-tier groupset and wheels
-  (or the nearest tier the shop has), in one confirmation at the sum of the
-  prices.
-- **The shelf** (spare parts): fit one on the bike on the stand, sell it,
-  or compare it. A spare frameset can hang on a new hook as a bike.
+**"+"** hook at the end of the wall, opens the page *My bikes*:
+- **New bikes** by type and tier, cheapest first, with the base parts (entry
+  tier) or as a complete build (mid-tier gear set and wheels, or the nearest
+  tier the shop has) at the sum of the prices, on a new hook. The wall takes
+  up to 24 bikes.
+- **Spare framesets** can hang on a new hook as a bike.
 - **Selling a whole bike** refunds the frameset and its parts by their
   rules (full price before the first kilometre, half after). Starter bikes
   and your last bike cannot be sold.
 
 From the console: `bikes.buy FRAME` (e.g. `bikes.buy frame.road.upper`;
 `--with PART`, repeatable, for a complete build), `bikes.sell ID`,
-`bikes.hang ITEM` (a spare frameset). Scripts open the catalogue with
+`bikes.hang ITEM` (a spare frameset). Scripts open the page with
 `workshop bench` or `workshop plus`. New bikes get the ids `<profile>-2`, ….
 
 **Lights** (slot *lights*) are what the bike lights of the ride draw (spec
@@ -1686,7 +1683,7 @@ for slow graphics). The arrows (D-pad, hover, tap) move between the rider's
 hotspots – head, torso, hands, legs, feet – and Q / E (LB / RB) step through
 the slots: helmet, cap, glasses, hair, hair colour, face, jersey, body, skin
 tone, gloves, bib shorts / tights, socks, shoes and *Try on the bike*; Enter
-opens the slot's picker, R-stick / IJKL / drag turn the rider. **Body, skin,
+opens the slot's page in the panel, R-stick / IJKL / drag turn the rider. **Body, skin,
 face, hair and the first three glasses are free** (`character --build
 slim|medium|strong --skin 1…12 --face 1…4 --hair 1…6 --hair-colour #RRGGBB
 --glasses 1…3`; the height comes from the rider profile, `riders.edit NAME
@@ -1709,15 +1706,15 @@ ITEM`). *Try on the bike* puts the rider on the bike on the stand, pedalling
 slowly; Back stands them up again. Others see your look: the character and the
 kit go to the server when the workshop closes and to everyone once per change.
 
-**The jersey designer (Phase 8 T6).** Two more slots of the character corner:
-*Jersey designer* (torso) and *Kit colours* (legs). ↑ / ↓ pick a field, ← / →
-change it on a draft shown live on the rider and in the mirror, Enter applies
-it, Back discards it – **all free**. With the mouse or a finger: ‹ › on the
-row change it, √ applies it. The race number is typed (digits, Backspace,
-Delete for none), pressed on the keys that a click or tap on its row opens,
-or run through with ← / → held. The jersey: the pattern (our own: plain,
-chest band, sash, stripes, chevrons, gradient), the first, second (*auto*:
-white on dark jerseys, black on light ones) and an optional third colour, a
+**The kit's design (Phase 8 T6)** is on the pages *Jersey*, *Shorts*,
+*Gloves*, *Socks*, *Shoes* and *Helmet & cap* – **all free**. A colour or
+design shows under the pointer or marker and is put on by a press; a value is
+stepped with − / + or ← / → and kept once it rests. The race number is typed
+(digits, Backspace, Delete for none), pressed on the keys that a click or tap
+on it opens, or run through with ← / → held. The jersey: the pattern (our
+own: plain, chest band, sash, stripes, chevrons, gradient), the first, second
+(*auto*: white on dark jerseys, black on light ones) and an optional third
+colour, a
 race number 1–999 (a paper bib on the back, paper plates on both hips that
 stay readable while pedalling)
 and the pattern on the helmet (the shell in the jersey colours with a centre
@@ -1728,8 +1725,7 @@ helmet colour, gloss or matte helmet and shoes. The same from the console:
 #1E1E22 --number 42 --helmet-pattern on --shorts #1E1E22 --helmet-finish
 matte` (no options: the current design). Saved in the rider profile
 (`riders.toml`), sent to the others like the character, once per change.
-The pickers of the shorts, socks, shoes and gloves have their own colour
-row too (← / →, live in the mirror; it writes a `kit.design` line). The
+The
 kit's colours are kept with the garage in `workshop.toml`, also for the
 default rider without a rider profile. They are looks only and never
 change the physics.

@@ -16,7 +16,7 @@ use ocw_render::thumbs::{PartThumb, RiderShot, RiderThumb, ThumbKey};
 use ocw_render::workshop::NumberKey;
 use ocw_render::workshop_page::{
     BlockView, BoxView, ButtonView, CardView, FieldView, ListRowView, Look, PageView, SquareView,
-    Target, Tone as ViewTone, per_sheet,
+    Target, Tone as ViewTone, on_phone, per_sheet,
 };
 
 use super::camera::{Shot, View};
@@ -361,6 +361,17 @@ impl Workshop {
         match (o.tab, o.row) {
             (Tab::Bike, None | Some(R::MyBikes | R::Frame)) => Shot::Bike,
             (Tab::Bike, Some(row)) => {
+                // (The whole wheel for its tyre; the gears between the
+                // sprockets and the crank.)
+                let at = |s: Slot| ctx.anchors.iter().find(|a| a.0 == s).map(|a| a.1);
+                let seen = |s: Slot| match s {
+                    Slot::Tyres => at(Slot::Wheels),
+                    Slot::Groupset => match (at(Slot::Cassette), at(Slot::Crankset)) {
+                        (Some(a), Some(b)) => Some((a + b) * 0.5),
+                        _ => at(s),
+                    },
+                    s => at(s),
+                };
                 // The part pressed last, else the page's first.
                 let pressed = match o.tried.as_ref().or(o.picked.as_ref()) {
                     Some(What::Part(id)) => ctx.cat.get(id).map(|p| p.slot),
@@ -374,8 +385,8 @@ impl Workshop {
                 pressed
                     .into_iter()
                     .chain(first)
-                    .find_map(|s| ctx.anchors.iter().find(|a| a.0 == s))
-                    .map_or(Shot::Bike, |a| Shot::Part(a.1))
+                    .find_map(seen)
+                    .map_or(Shot::Bike, Shot::Part)
             }
             (Tab::Clothes, None) => Shot::Body,
             (Tab::Clothes, Some(row)) => match row {
@@ -459,7 +470,7 @@ impl Workshop {
         let here = self.here(ctx, o.tried.as_ref(), o.full_build)?;
         let rows = order::rows(&here, o.tab);
         let page = o.row.map(|r| order::page(&here, r));
-        let upright = ctx.size.y > ctx.size.x;
+        let upright = on_phone(ctx.size);
         let bare = |t: Target, label: &str, look| ButtonView {
             target: t,
             label: label.into(),
@@ -1108,7 +1119,7 @@ impl Workshop {
                 };
                 if let Does::Ask(line) = b.does {
                     o.ask = Some(Ask {
-                        text: format!("Sell {}?", name_of(here, &c)),
+                        text: format!("{} {}?", here.sell_word(), name_of(here, &c)),
                         yes: b.label,
                         line,
                         sells: true,
@@ -1183,7 +1194,7 @@ impl Workshop {
             .groups
             .into_iter()
             .find(|g| g.id == id)?;
-        let per = per_of(&g, row, ctx.size.y > ctx.size.x);
+        let per = per_of(&g, row, on_phone(ctx.size));
         Some((row, g, per))
     }
 
@@ -1278,7 +1289,7 @@ impl Workshop {
             return;
         };
         let Some(o) = &self.page else { return };
-        let upright = ctx.size.y > ctx.size.x;
+        let upright = on_phone(ctx.size);
         let mark = o.mark;
         let list = list_lines(&v);
         let page = page_lines(&v);
