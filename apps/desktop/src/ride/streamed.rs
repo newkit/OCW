@@ -618,22 +618,24 @@ fn subscribed_file(world: &World) -> Option<PathBuf> {
     Some(planned_file(world)?.with_file_name(SUBSCRIBED_FILE))
 }
 
-/// On a thread like the list; of two in a row the later one stays.
+/// On a thread like the list; of two in a row the later one stays (of the
+/// same file: the tests' apps run side by side, each with its own).
 fn save_subscribed(world: &World, text: String) {
+    use std::collections::BTreeMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    static WRITTEN: Mutex<u64> = Mutex::new(0);
+    static WRITTEN: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
     let Some(p) = subscribed_file(world) else {
         return;
     };
     let mine = NEXT.fetch_add(1, Ordering::SeqCst);
     let write = move || {
-        let mut last = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
-        if *last > mine {
+        let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        if written.get(&p).is_some_and(|last| *last > mine) {
             return;
         }
-        *last = mine;
+        written.insert(p.clone(), mine);
         let dir = p.parent().map_or(Ok(()), std::fs::create_dir_all);
         let went = dir
             .map_err(|e| e.to_string())

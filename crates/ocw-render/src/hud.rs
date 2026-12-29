@@ -379,7 +379,8 @@ pub fn top_panel_left(ui_w: f32, panel_w: f32, room: f32) -> f32 {
 /// at 150 % HUD size the bike computer ran into the FPS counter) and
 /// centres it as far as that leaves room ([`top_panel_left`]). On a
 /// narrow compact HUD (a phone in portrait, [`crate::hud_fit`]) the panel
-/// takes the whole width and the column moves below it, on the right.
+/// takes the whole width and the column moves below it, on the right; so it
+/// does wherever the column leaves less than the narrowest panel.
 /// While the page's log is open, what stands where its buttons go moves
 /// below the row ([`below_log_buttons`]); for the page's Devices button
 /// after the row the panel moves aside ([`beside_devices`]).
@@ -413,9 +414,12 @@ fn fit_top_panel(
     let (Ok(w), Ok(r)) = (windows.single(), right.single()) else {
         return;
     };
-    let narrow = layout.is_some_and(|l| l.narrow);
     // The UI's width in physical px (inside the safe area, spec §3.2.3).
     let ui_w = crate::safe_area::ui_area(w, safe.as_deref()).1.x * w.scale_factor();
+    // A column so wide that the narrowest panel has no room beside it (the
+    // performance graph on an upright tablet at 150 %) goes below it too.
+    let beside = (ui_w - r.size().x) * r.inverse_scale_factor() - 3.0 * TOP_MARGIN_PX;
+    let narrow = layout.is_some_and(|l| l.narrow) || beside < TOP_PANEL_MIN_PX;
     let max = if narrow {
         ui_w * r.inverse_scale_factor() - 2.0 * TOP_MARGIN_PX
     } else {
@@ -590,6 +594,8 @@ pub struct HudBoxes {
     pub top_right_lines: Vec<[f32; 4]>,
     pub voice_panel: Option<[f32; 4]>,
     pub profile: Option<[f32; 4]>,
+    /// The GPS line under the profile.
+    pub gps: Option<[f32; 4]>,
     /// The touch steering's first-ride tip (`crate::touch_hud`).
     pub touch_tip: Option<[f32; 4]>,
     /// The small lines in the top panel (the providers' credits).
@@ -630,7 +636,7 @@ fn measure_hud(
         &InheritedVisibility,
         Has<HudTopPanel>,
         Has<HudTopRight>,
-        Has<ProfilePanel>,
+        (Has<ProfilePanel>, Has<HudGps>),
         Has<crate::touch_hud::TipPanel>,
         Has<HudSmallText>,
         Has<crate::voice::Panel>,
@@ -673,11 +679,11 @@ fn measure_hud(
             break;
         }
     }
-    for (e, c, t, v, top, right, profile, tip, credit, voice, fan) in &nodes {
+    for (e, c, t, v, top, right, (profile, gps), tip, credit, voice, fan) in &nodes {
         // (The profile keeps its place while it is off for the junction
         // choice: the fan is placed beside it.)
         let off = profile && made_way.as_ref().is_some_and(|m| m.contains(e));
-        if !(top || right || profile || tip || credit || voice || fan)
+        if !(top || right || profile || gps || tip || credit || voice || fan)
             || !(v.get() || off)
             || c.size().x <= 0.0
         {
@@ -691,6 +697,8 @@ fn measure_hud(
             out.top_panel = r;
         } else if right {
             out.top_right = r;
+        } else if gps {
+            out.gps = r;
         } else if tip {
             out.touch_tip = r;
         } else if credit {
@@ -735,7 +743,8 @@ fn show_hud(show: Res<ShowHud>, mut panels: Query<&mut Visibility, With<HudPanel
 
 /// Whether the GPS line is shown (console command `hud.gps`, setting
 /// `display.gps`; on by default). The line needs a position: routes
-/// without a geographic origin (the built-in test routes) have none.
+/// without a geographic origin (the built-in test routes) have none. A
+/// phone's compact HUD has no room for it ([`update_gps`]).
 #[derive(Resource)]
 pub struct ShowGps(pub bool);
 
@@ -749,6 +758,15 @@ impl Default for ShowGps {
 /// test's page hook and the tests.
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct HudGpsLine(pub Option<String>);
+
+/// Font size of the GPS line and its box's padding above and below (UI px).
+const GPS_FONT: f32 = 15.0;
+const GPS_PAD_Y: f32 = 4.0;
+/// The gap between the parts of the bottom-left column (UI px).
+const COLUMN_GAP: f32 = 6.0;
+/// How much higher the elevation profile stands with the GPS line under it
+/// (UI px); what stands above the profile moves up as far.
+pub(crate) const GPS_ROW: f32 = GPS_FONT * LINE_HEIGHT + 2.0 * GPS_PAD_Y + COLUMN_GAP;
 
 /// Whether the elevation profile is shown (console command `hud.profile`).
 #[derive(Resource)]
@@ -840,7 +858,7 @@ const REC_RED: Color = Color::srgb(1.0, 0.22, 0.18);
 
 /// The GPS line, bottom-left.
 #[derive(Component)]
-struct HudGps;
+pub(crate) struct HudGps;
 
 /// The elevation profile box (bottom left, above the GPS line).
 #[derive(Component)]
@@ -920,7 +938,7 @@ pub(crate) fn spawn_hud(mut commands: Commands) {
                 left: px(12),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::FlexStart,
-                row_gap: px(6),
+                row_gap: px(COLUMN_GAP),
                 ..default()
             },
             HudPanel,
@@ -933,7 +951,7 @@ pub(crate) fn spawn_hud(mut commands: Commands) {
             spawn_profile(col);
             col.spawn((
                 Node {
-                    padding: UiRect::axes(px(8), px(4)),
+                    padding: UiRect::axes(px(8), px(GPS_PAD_Y)),
                     border_radius: BorderRadius::all(px(4)),
                     display: Display::None,
                     ..default()
@@ -944,7 +962,7 @@ pub(crate) fn spawn_hud(mut commands: Commands) {
             .with_child((
                 Text::new(""),
                 TextFont {
-                    font_size: 15.0.into(),
+                    font_size: GPS_FONT.into(),
                     ..default()
                 },
                 TextColor(Color::srgb(0.85, 0.85, 0.85)),
@@ -1470,15 +1488,18 @@ pub fn gps_line(lat: f64, lon: f64, altitude_m: f64, units: Units) -> String {
     )
 }
 
-/// Shows the GPS line while the position is known (not on test routes),
-/// the line is on ([`ShowGps`]) and the HUD details are shown
-/// ([`HudDetails`]: the coordinates are a debug aid since the status line,
-/// spec 3.2).
+/// Shows the GPS line while the position is known (not on test routes) and
+/// the line is on ([`ShowGps`]). A phone's compact HUD leaves it out (spec
+/// 3.2 *GPS position*): it is wider than the narrow profile above it and
+/// would reach under the junction's arrows; there it shows only with the
+/// HUD details ([`HudDetails`]).
+#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
 fn update_gps(
     view: Res<RideView>,
     units: Res<Units>,
     show: Res<ShowGps>,
     details: Option<Res<HudDetails>>,
+    layout: Option<Res<crate::hud_fit::HudLayout>>,
     mut shown: ResMut<HudGpsLine>,
     mut boxes: Query<&mut Node, With<HudGps>>,
     mut texts: Query<&mut Text, With<HudGpsText>>,
@@ -1486,9 +1507,10 @@ fn update_gps(
     let (Ok(mut node), Ok(mut text)) = (boxes.single_mut(), texts.single_mut()) else {
         return;
     };
+    let room = !layout.is_some_and(|l| l.compact) || details.is_some_and(|d| d.0);
     let line = view
         .position
-        .filter(|_| show.0 && details.is_some_and(|d| d.0))
+        .filter(|_| show.0 && room)
         .map(|(lat, lon, alt)| gps_line(lat, lon, alt, *units));
     let display = if line.is_some() {
         Display::Flex
@@ -1797,7 +1819,7 @@ impl KeyHelp {
 /// Whether the HUD's details show (console `hud.details`, setting
 /// `display.hud_details`, off; spec 3.2 *The status line*): the devices'
 /// and the trainer's line with the difficulty and, on a lean grid ride,
-/// the road blocks; the GPS line; the capture timestamp – debug aids that
+/// the road blocks; the capture timestamp – debug aids that
 /// left the top of the HUD with the status line (H1; the trainer line
 /// gets a navi field in H2).
 #[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -3030,10 +3052,7 @@ mod tests {
         assert_eq!(state(&mut app).0, Display::None, "no position: hidden");
         app.world_mut().resource_mut::<RideView>().position = Some((47.139961, 9.521512, 455.2));
         app.update();
-        // A debug aid since the status line (H1): only with the details.
-        assert_eq!(state(&mut app).0, Display::None, "no details: hidden");
-        app.insert_resource(HudDetails(true));
-        app.update();
+        // (No HUD details needed: they are off.)
         let line = "47.13996° N  9.52151° E  455 m".to_string();
         assert_eq!(
             state(&mut app),
