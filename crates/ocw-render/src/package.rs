@@ -630,7 +630,19 @@ pub fn pack_codes(b: &[[f32; 2]]) -> Option<bevy::mesh::VertexAttributeValues> {
 
 /// The normals as [`ATTRIBUTE_NORMAL_PACKED`] takes them.
 pub fn pack_normals(n: &[[f32; 3]]) -> bevy::mesh::VertexAttributeValues {
-    let q = |v: f32| (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+    // On x86-64 the baseline target calls roundf for each component.
+    // Keep the product in f32, then add half a unit away from zero
+    // before truncating. Use f64 for the addition so that the f32
+    // just below 0.5 does not round up to 1.0.
+    let q = |v: f32| {
+        let v = v.clamp(-1.0, 1.0) * 32767.0;
+        if cfg!(target_arch = "x86_64") {
+            let v = f64::from(v);
+            (v + 0.5_f64.copysign(v)) as i16
+        } else {
+            v.round() as i16
+        }
+    };
     bevy::mesh::VertexAttributeValues::Snorm16x4(
         n.iter().map(|v| [q(v[0]), q(v[1]), q(v[2]), 0]).collect(),
     )
@@ -642,7 +654,15 @@ pub fn pack_colors(c: &[[f32; 4]]) -> Option<bevy::mesh::VertexAttributeValues> 
     if !c.iter().flatten().all(|v| (0.0..=1.0).contains(v)) {
         return None;
     }
-    let q = |v: f32| (v * 65535.0).round() as u16;
+    // As in pack_normals, with only nonnegative inputs here.
+    let q = |v: f32| {
+        let v = v * 65535.0;
+        if cfg!(target_arch = "x86_64") {
+            (f64::from(v) + 0.5) as u16
+        } else {
+            v.round() as u16
+        }
+    };
     Some(bevy::mesh::VertexAttributeValues::Unorm16x4(
         c.iter().map(|v| v.map(q)).collect(),
     ))
@@ -3942,6 +3962,41 @@ mod tests {
         assert_eq!(places.len(), 9);
         assert!(places[3..6].iter().all(|p| p[1] < 5.0));
         assert_eq!(places, lean.water.places());
+    }
+
+    #[test]
+    fn packed_attributes_match_round_at_every_half_step() {
+        use bevy::mesh::VertexAttributeValues as V;
+
+        fn samples(scale: u16) -> impl Iterator<Item = f32> {
+            (0..scale).flat_map(move |i| {
+                let v = (f32::from(i) + 0.5) / f32::from(scale);
+                [v.next_down(), v, v.next_up()]
+            })
+        }
+        let normals: Vec<_> = samples(32767)
+            .chain([0.0, -0.0, 1.0, 1.1, f32::NAN, f32::INFINITY])
+            .map(|x| [x, -x, 0.0])
+            .collect();
+        let V::Snorm16x4(n) = pack_normals(&normals) else {
+            panic!("packed normals");
+        };
+        assert_eq!(n.len(), normals.len());
+        for (v, packed) in normals.iter().zip(n) {
+            let q = (v[0].clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            assert_eq!(packed, [q, -q, 0, 0], "{v:?}");
+        }
+        let colours: Vec<_> = samples(65535).map(|x| [x, 0.0, 0.5, 1.0]).collect();
+        let Some(V::Unorm16x4(c)) = pack_colors(&colours) else {
+            panic!("packed colours");
+        };
+        assert_eq!(c.len(), colours.len());
+        for (v, packed) in colours.iter().zip(c) {
+            assert_eq!(packed, v.map(|x| (x * 65535.0).round() as u16), "{v:?}");
+        }
+        for x in [-0.01, 1.01, f32::NAN, f32::INFINITY] {
+            assert!(pack_colors(&[[x; 4]]).is_none());
+        }
     }
 
     /// The memory per resident tile (spec §14 Phase 10 B2): meshes up to
