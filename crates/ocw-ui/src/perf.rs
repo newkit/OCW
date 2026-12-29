@@ -718,7 +718,7 @@ fn vr_stats(world: &World) -> Option<VrStats> {
     })
 }
 
-/// The performance graph's bars and line while it shows.
+/// The performance graph's bars and text while it shows.
 fn graph(world: &mut World) {
     if !world.get_resource::<PerfGraph>().is_some_and(|g| g.show) {
         return;
@@ -746,7 +746,7 @@ fn graph(world: &mut World) {
         };
         let s =
             ocw_client::perf::summarize(frames, perf.rec.markers(), [], None, Some(&[]), &short);
-        ocw_client::perf::graph_line(&s)
+        ocw_client::perf::graph_text(&s)
     });
     if text.is_some() {
         world.resource_mut::<Perf>().next_text_s = now + 0.5;
