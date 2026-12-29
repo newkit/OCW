@@ -1711,11 +1711,8 @@ mod tests {
                     model: model.clone(),
                     paint: Rgb(0x2a6fb0),
                 });
-                let row = crate::workshop::PickerRowView {
-                    thumb: Some(k.clone()),
-                    ..Default::default()
-                };
-                let drawn = crate::workshop::tile_picture_aspect(&row);
+                let drawn = crate::workshop_page::picture_size(&k, 52.0);
+                let drawn = drawn.x / drawn.y;
                 let rendered = image_aspect(&k, &mut thumbs, &mut images);
                 assert!(
                     (drawn - rendered).abs() < 1e-4,
@@ -1752,12 +1749,9 @@ mod tests {
                 "{shot:?}: tile {} vs image {rendered}",
                 w / h
             );
-            // The stand's tiles show rider pictures at their aspect too.
-            let row = crate::workshop::PickerRowView {
-                thumb: Some(k.clone()),
-                ..Default::default()
-            };
-            assert!((crate::workshop::tile_picture_aspect(&row) - rendered).abs() < 1e-4);
+            // The workshop's pages show rider pictures at their aspect too.
+            let drawn = crate::workshop_page::picture_size(&k, 52.0);
+            assert!((drawn.x / drawn.y - rendered).abs() < 1e-4);
             let (eye, target) = rider_framing(1.0, 0.0, shot);
             let (x, y, _) = project_in(eye, target, target, w / h);
             assert!(

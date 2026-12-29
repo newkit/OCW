@@ -9,7 +9,7 @@ the pictures, in Chromium as a desktop (1280 x 800, WebGPU).
 
 Each session opens the workshop (a made-up rider with its own bike, body
 and colours per device), the dressing room (`workshop mirror`), holds
-there and opens a picker (the jersey); it samples the wasm memory and the
+there and opens a page (the jersey); it samples the wasm memory and the
 GPU memory the renderer allocated (`window.ocw.wasmMemory()`,
 `window.ocw.gpuAllocated()`: textures, buffers, the peak) and counts the
 lost-lights warnings of the WebGL 2 clusters. Pictures (one per file),
@@ -376,8 +376,8 @@ def main():
             sample(f"dressing room +{(i + 1) * 10} s")
         console("workshop.dress torso jersey")
         pg.wait_for_timeout(8000)
-        sample("jersey picker +8 s")
-        shot("picker", f"The dressing room's jersey picker ({d['rider']}): {what}{' – ' + a.label if a.label else ''}")
+        sample("jersey page +8 s")
+        shot("page", f"The workshop's jersey page ({d['rider']}): {what}{' – ' + a.label if a.label else ''}")
         ok, text = verdict(samples, lines, steady)
         verdicts[device] = (ok, text)
         print(f"[{device}] {'ok  ' if ok else 'OVER'} {text}", flush=True)

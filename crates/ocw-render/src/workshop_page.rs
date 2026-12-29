@@ -1,15 +1,91 @@
-//! A page of the simple workshop, drawn for the trial pictures (spec 14
-//! Phase 4, 4T stage 1): the panel at the left of a wide window with the
-//! tab's list beside the page, or under the rider on an upright phone.
-//! Reachable only by the developer command `workshop.trial`; nothing here
-//! answers a press yet. Stage 2 makes the real pages.
+//! The pages of the simple workshop (spec 14 Phase 4, 4T): the panel at the
+//! left of a wide window with the tab's list beside the open page, or under
+//! the bike or rider on an upright phone, where the page takes the list's
+//! place. `ocw-ui` says what is on it ([`PageView`]); a press, a hover and
+//! the keys' marker are all named by the same [`Target`].
 
+use bevy::input::ButtonState;
+use bevy::input::mouse::{AccumulatedMouseScroll, MouseButtonInput, MouseScrollUnit};
+use bevy::input::touch::{TouchInput, TouchPhase};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use ocw_core::Rgb;
 
 use crate::font::heading;
 use crate::thumbs::{ThumbKey, Thumbnails};
+use crate::workshop::{NumberKey, TapTarget, WorkshopPointer, WorkshopPointerEvent, WorkshopView};
+
+/// What of a page can be pressed; the groups and their choices by their
+/// place in the workshop's order, the same on every sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// To the list, or out of the panel.
+    Back,
+    Tab(usize),
+    /// A row of the open tab's list.
+    Row(usize),
+    /// The rider on the stand's bike.
+    OnBike,
+    GoRide,
+    Choice {
+        group: usize,
+        at: usize,
+    },
+    /// The group's next (+1) or previous (−1) sheet of pictures.
+    Sheet {
+        group: usize,
+        by: i32,
+    },
+    /// Of several colours in one grid: this one.
+    Field(usize),
+    /// − and + of a value.
+    Step {
+        group: usize,
+        by: i32,
+    },
+    /// The value itself (the race number's keys).
+    Value(usize),
+    Repair {
+        group: usize,
+        at: usize,
+    },
+    /// The line that unfolds the rest of the page.
+    More,
+    Buy,
+    Sell,
+    Undo,
+    /// The question's two answers.
+    Yes,
+    No,
+    Key(NumberKey),
+}
+
+impl Target {
+    /// Its name for the tests and scripts that press it.
+    pub fn name(self) -> String {
+        let sign = |by: i32| if by < 0 { "prev" } else { "next" };
+        match self {
+            Self::Back => "back".into(),
+            Self::Tab(i) => format!("tab:{i}"),
+            Self::Row(i) => format!("row:{i}"),
+            Self::OnBike => "on-bike".into(),
+            Self::GoRide => "ride".into(),
+            Self::Choice { group, at } => format!("choice:{group}:{at}"),
+            Self::Sheet { group, by } => format!("sheet:{group}:{}", sign(by)),
+            Self::Field(g) => format!("field:{g}"),
+            Self::Step { group, by } => format!("step:{group}:{}", sign(by)),
+            Self::Value(g) => format!("value:{g}"),
+            Self::Repair { group, at } => format!("repair:{group}:{at}"),
+            Self::More => "more".into(),
+            Self::Buy => "buy".into(),
+            Self::Sell => "sell".into(),
+            Self::Undo => "undo".into(),
+            Self::Yes => "yes".into(),
+            Self::No => "no".into(),
+            Self::Key(k) => k.target(),
+        }
+    }
+}
 
 /// How the word under a picture is meant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +99,8 @@ pub enum Tone {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardView {
+    /// Its place in the group.
+    pub at: usize,
     pub thumb: ThumbKey,
     pub name: String,
     pub word: String,
@@ -30,9 +108,28 @@ pub struct CardView {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct FieldView {
+    pub group: usize,
+    pub name: String,
+    pub colour: Rgb,
+    pub on: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SquareView {
+    pub at: usize,
+    pub colour: Rgb,
+    pub on: bool,
+    /// "None" or "as it comes": marked with a dash, as it shows the same
+    /// colour as another square.
+    pub dash: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum BlockView {
     /// Pictures, four in a line; more than one sheet has ‹ n / m ›.
     Pictures {
+        group: usize,
         title: String,
         cards: Vec<CardView>,
         /// The sheet shown (from 1) and how many there are.
@@ -41,29 +138,60 @@ pub enum BlockView {
     /// Colour squares, seven in a line. Several colours share one grid: a
     /// button each, with its colour and its name.
     Colours {
+        /// Whose squares they are.
+        group: usize,
         title: String,
-        /// (label, colour, chosen); one: only its name beside the title.
-        fields: Vec<(String, Rgb, bool)>,
-        /// (colour, chosen, "none" or "as it comes": marked with a dash, as
-        /// it shows the same colour as another square).
-        squares: Vec<(Rgb, bool, bool)>,
+        /// One: only its name beside the title.
+        fields: Vec<FieldView>,
+        squares: Vec<SquareView>,
+        /// An item among the colours (the self-tinting lens).
+        items: Vec<CardView>,
     },
-    /// A value with − and +.
-    Value { title: String, value: String },
+    /// A value with − and +; `part`: how far along its line it is (0 … 1).
+    Value {
+        group: usize,
+        title: String,
+        value: String,
+        part: Option<f32>,
+        /// The value itself can be pressed.
+        opens: bool,
+    },
+    /// Buttons across the page (repairs).
+    Buttons(Vec<ButtonView>),
+    /// The line that unfolds what follows it.
+    Fold { label: String, open: bool },
 }
 
-/// The box at the panel's bottom while something is tried on.
+/// How a button is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// The one that goes on.
+    Gold,
+    Plain,
+    /// Says why it cannot be pressed.
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq)]
-pub struct BuyView {
+pub struct ButtonView {
+    pub target: Target,
+    pub label: String,
+    pub look: Look,
+}
+
+/// The box at the panel's bottom: what was pressed, against what is on; a
+/// question; or what just happened.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct BoxView {
     pub name: String,
     /// "Now on: Road - climbing": the other bike that gives it up.
     pub place: Option<String>,
     pub compare: String,
     /// "No effect in Profile and Equal races".
     pub note: Option<String>,
-    pub button: String,
-    /// It can be pressed.
-    pub enabled: bool,
+    pub buttons: Vec<ButtonView>,
+    /// The race number's keys in the buttons' place.
+    pub keys: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,26 +200,87 @@ pub struct ListRowView {
     pub now: String,
     pub swatch: Option<Rgb>,
     pub open: bool,
+    /// Something of it is damaged.
+    pub damaged: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PageView {
     /// The tabs' names and the open one.
     pub tabs: (Vec<String>, usize),
     pub list: Vec<ListRowView>,
-    pub title: String,
+    /// Lines over the list (the rider's injury).
+    pub above: Vec<String>,
+    /// The list's button beside "Go Ride!" ("On the bike").
+    pub extra: Option<ButtonView>,
+    /// Out of the panel, unless the page around the app has the way back.
+    pub back: bool,
+    pub go_ride: bool,
+    /// The open page's title (`None`: only the list).
+    pub title: Option<String>,
     pub hearts: String,
     pub blocks: Vec<BlockView>,
-    /// The page's last line ("More: third colour, cut").
-    pub more: Option<String>,
-    pub buy: Option<BuyView>,
-    /// How far the page is scrolled (logical px).
-    pub scroll: f32,
+    pub buy: Option<BoxView>,
 }
 
-/// The page shown now (`None`: today's workshop).
-#[derive(Resource, Default, Debug, Clone, PartialEq)]
-pub struct TrialPage(pub Option<PageView>);
+impl PageView {
+    /// Everything that can be pressed with what it says, for the browser's
+    /// tests.
+    pub fn targets(&self) -> Vec<(String, String)> {
+        let mut v = Vec::new();
+        let mut add = |t: Target, says: &str| v.push((t.name(), says.to_string()));
+        for (i, t) in self.tabs.0.iter().enumerate() {
+            add(Target::Tab(i), t);
+        }
+        for (i, r) in self.list.iter().enumerate() {
+            add(Target::Row(i), &format!("{}: {}", r.name, r.now));
+        }
+        for b in &self.blocks {
+            let mut cards = |group: usize, cards: &[CardView]| {
+                for c in cards {
+                    add(
+                        Target::Choice { group, at: c.at },
+                        format!("{} {}", c.name, c.word).trim(),
+                    );
+                }
+            };
+            match b {
+                BlockView::Pictures {
+                    group, cards: c, ..
+                } => cards(*group, c),
+                BlockView::Colours {
+                    group,
+                    fields,
+                    squares,
+                    items,
+                    ..
+                } => {
+                    cards(*group, items);
+                    for f in fields {
+                        add(Target::Field(f.group), &f.name);
+                    }
+                    for s in squares {
+                        let t = Target::Choice {
+                            group: *group,
+                            at: s.at,
+                        };
+                        add(
+                            t,
+                            &format!("{}{}", s.colour, if s.on { " on now" } else { "" }),
+                        );
+                    }
+                }
+                BlockView::Value { group, value, .. } => add(Target::Value(*group), value),
+                BlockView::Buttons(l) => l.iter().for_each(|b| add(b.target, &b.label)),
+                BlockView::Fold { label, .. } => add(Target::More, label),
+            }
+        }
+        for b in self.buy.iter().flat_map(|b| &b.buttons).chain(&self.extra) {
+            add(b.target, &b.label);
+        }
+        v
+    }
+}
 
 /// An upright window has the panel under the rider, from this part of the
 /// height on.
@@ -161,11 +350,22 @@ const GOLD: Color = Color::srgb(0.97, 0.765, 0.26);
 const LINE: Color = Color::srgb(0.27, 0.28, 0.31);
 const DIM: Color = Color::srgb(0.72, 0.73, 0.76);
 const HEARTS: Color = Color::srgb(1.0, 0.5, 0.6);
+const DAMAGE: Color = Color::srgb(0.95, 0.35, 0.3);
+
+/// The marker's ring.
+const RING: Color = Color::WHITE;
 
 #[derive(Component)]
-struct TrialRoot;
+struct PageRoot;
 #[derive(Component)]
 struct FrontLight;
+/// What a node is for the pointer.
+#[derive(Component)]
+struct Pressed(Target);
+/// The panel (and what else lies over the scene): a press there is not the
+/// scene's.
+#[derive(Component)]
+struct Panel;
 /// The part of the page that scrolls.
 #[derive(Component)]
 struct Scrolled;
@@ -173,20 +373,293 @@ struct Scrolled;
 #[derive(Component)]
 struct GoesOn;
 
+/// The pointer on the panel. The nodes are made anew when the page
+/// changes, so a press is remembered by its [`Target`], not by its node.
+#[derive(Resource, Debug, Default)]
+pub struct PagePointer {
+    owned: bool,
+    down: Option<Down>,
+    last_touch: Option<f64>,
+    cursor: Option<Vec2>,
+    hover: Option<Target>,
+    /// The scrolled page and how far (UI px).
+    page: String,
+    offset: f32,
+    /// The marker to bring into view after the next layout.
+    reveal: Option<Target>,
+    focus: Option<Target>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Down {
+    /// The finger (none: the mouse).
+    finger: Option<u64>,
+    target: Option<Target>,
+    start: Vec2,
+    last: Vec2,
+    /// On what scrolls.
+    scrolls: bool,
+    dragged: bool,
+}
+
+impl PagePointer {
+    /// The panel has the pointer this frame: the scene behind it neither
+    /// turns nor zooms nor takes a tap.
+    pub fn owns_input(&self) -> bool {
+        self.owned
+    }
+
+    /// With the pointer on the panel (for the apps' tests).
+    #[doc(hidden)]
+    pub fn owning() -> Self {
+        Self {
+            owned: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// A press that moves further than this scrolls and presses nothing (px).
+const SLOP_PX: f32 = 12.0;
+const WHEEL_LINE_PX: f32 = 40.0;
+
 pub struct WorkshopPagePlugin;
 
 impl Plugin for WorkshopPagePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<TrialPage>()
+        app.init_resource::<PagePointer>()
+            .add_message::<TouchInput>()
+            .add_message::<MouseButtonInput>()
+            .add_systems(PreUpdate, page_pointer.after(bevy::input::InputSystems))
             .add_systems(
                 Update,
-                (
-                    (draw_page, front_light).after(super::workshop::WorkshopDrawSet),
-                    log_room,
-                ),
+                (draw_page, front_light, mark)
+                    .chain()
+                    .after(super::workshop::WorkshopDrawSet),
             )
             // After the layout, so the sign is there with the page.
-            .add_systems(PostUpdate, goes_on.after(bevy::ui::UiSystems::PostLayout));
+            .add_systems(
+                PostUpdate,
+                (reveal, goes_on)
+                    .chain()
+                    .after(bevy::ui::UiSystems::PostLayout),
+            );
+    }
+}
+
+/// A node's place on the window (logical px), through the UI's own scale.
+fn on_window(node: &ComputedNode, at: &UiGlobalTransform, k: f32, offset: Vec2) -> Rect {
+    Rect::from_center_size(at.translation * k + offset, node.size() * k)
+}
+
+type Placed = (&'static ComputedNode, &'static UiGlobalTransform);
+
+/// Mouse and fingers on the panel → presses, hovers and scrolling.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system
+fn page_pointer(
+    time: Res<Time>,
+    mut touches: MessageReader<TouchInput>,
+    mut clicks: MessageReader<MouseButtonInput>,
+    wheel: Option<Res<AccumulatedMouseScroll>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    (safe, ui_scale): (
+        Option<Res<crate::safe_area::SafeArea>>,
+        Option<Res<UiScale>>,
+    ),
+    view: Res<WorkshopView>,
+    mut st: ResMut<PagePointer>,
+    mut out: ResMut<WorkshopPointer>,
+    targets: Query<(Entity, &Pressed, Placed)>,
+    panels: Query<Placed, With<Panel>>,
+    scrolled: Query<(Entity, Placed), With<Scrolled>>,
+    parents: Query<&ChildOf>,
+) {
+    let now = time.elapsed_secs_f64();
+    let touches: Vec<TouchInput> = touches.read().cloned().collect();
+    let clicks: Vec<MouseButtonInput> = clicks.read().cloned().collect();
+    let st = &mut *st;
+    if !touches.is_empty() {
+        st.last_touch = Some(now);
+    }
+    st.owned = st.down.is_some();
+    let Some(w) = windows.single().ok().filter(|_| view.page.is_some()) else {
+        st.down = None;
+        st.hover = None;
+        st.owned = false;
+        return;
+    };
+    let scale = ui_scale.map_or(1.0, |u| u.0);
+    let offset = crate::safe_area::ui_offset(Some(w), safe.as_deref());
+    let rect = |(n, t): (&ComputedNode, &UiGlobalTransform)| {
+        on_window(n, t, (n.inverse_scale_factor() * scale).max(1e-3), offset)
+    };
+    let (page, content) = scrolled.single().map_or((None, 0.0), |(e, (n, t))| {
+        let k = n.inverse_scale_factor();
+        let more = (n.content_size().y - n.size().y).max(0.0) * k;
+        (Some((e, rect((n, t)))), more)
+    });
+    let on_page = |q: Vec2| page.is_some_and(|(_, r)| r.contains(q));
+    // The smallest one under the pointer; on the page only where it shows.
+    let hit = |q: Vec2| {
+        targets
+            .iter()
+            .filter(|(e, _, p)| {
+                rect(*p).contains(q)
+                    && (on_page(q)
+                        || !page.is_some_and(|(s, _)| parents.iter_ancestors(*e).any(|a| a == s)))
+            })
+            .min_by(|a, b| {
+                let area = |p| {
+                    let r: Rect = rect(p);
+                    r.width() * r.height()
+                };
+                area(a.2).total_cmp(&area(b.2))
+            })
+            .map(|(_, t, _)| t.0)
+    };
+    let on_panel = |q: Vec2| panels.iter().any(|p| rect(p).contains(q)) || hit(q).is_some();
+    let cursor = w.cursor_position();
+    let mut events: Vec<(Option<u64>, TouchPhase, Vec2)> = touches
+        .iter()
+        .map(|t| (Some(t.id), t.phase, t.position))
+        .collect();
+    // (Not a phone's emulated mouse just after a touch.)
+    let mouse = st.last_touch.is_none_or(|t| now - t > 0.5);
+    if let Some(at) = cursor.filter(|_| mouse) {
+        if st.down.is_some_and(|d| d.finger.is_none()) {
+            events.push((None, TouchPhase::Moved, at));
+        }
+        for c in clicks.iter().filter(|c| c.button == MouseButton::Left) {
+            let phase = match c.state {
+                ButtonState::Pressed => TouchPhase::Started,
+                ButtonState::Released => TouchPhase::Ended,
+            };
+            events.push((None, phase, at));
+        }
+    }
+    let mut scroll = 0.0;
+    for (finger, phase, at) in events {
+        if phase == TouchPhase::Started {
+            if st.down.is_none() && on_panel(at) {
+                st.owned = true;
+                st.down = Some(Down {
+                    finger,
+                    target: hit(at),
+                    start: at,
+                    last: at,
+                    scrolls: on_page(at),
+                    dragged: false,
+                });
+            }
+            continue;
+        }
+        let Some(d) = st.down.as_mut().filter(|d| d.finger == finger) else {
+            continue;
+        };
+        d.dragged |= d.start.distance(at) > SLOP_PX;
+        if d.dragged && d.scrolls {
+            scroll -= at.y - d.last.y;
+        }
+        d.last = at;
+        if phase == TouchPhase::Moved {
+            continue;
+        }
+        let d = *d;
+        st.down = None;
+        if phase == TouchPhase::Ended
+            && !d.dragged
+            && let Some(t) = d.target.filter(|t| hit(at) == Some(*t))
+        {
+            out.0.push(WorkshopPointerEvent::Page(t));
+        }
+    }
+    if let Some(at) = cursor.filter(|_| mouse) {
+        if on_panel(at) {
+            st.owned = true;
+            if let Some(m) = &wheel
+                && m.delta.y != 0.0
+            {
+                scroll -= match m.unit {
+                    MouseScrollUnit::Line => m.delta.y * WHEEL_LINE_PX,
+                    MouseScrollUnit::Pixel => m.delta.y,
+                };
+            }
+        }
+        // A hover only where the pointer moves: a page that changes under
+        // it leaves the keys' marker alone.
+        if st.cursor != Some(at) {
+            let first = st.cursor.is_none();
+            st.cursor = Some(at);
+            let h = hit(at);
+            if h != st.hover && !first && st.down.is_none() {
+                st.hover = h;
+                out.0.push(WorkshopPointerEvent::PageHover(h));
+            }
+        }
+    } else {
+        st.cursor = cursor;
+    }
+    if scroll != 0.0 {
+        st.offset = (st.offset + scroll / scale).clamp(0.0, content);
+        st.reveal = None;
+    }
+}
+
+/// Scrolls the marker into view once its page is laid out.
+fn reveal(
+    mut st: ResMut<PagePointer>,
+    mut page: Query<
+        (
+            Entity,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &mut ScrollPosition,
+        ),
+        With<Scrolled>,
+    >,
+    targets: Query<(Entity, &Pressed, &ComputedNode, &UiGlobalTransform)>,
+    parents: Query<&ChildOf>,
+) {
+    let Ok((e, n, t, mut pos)) = page.single_mut() else {
+        return;
+    };
+    if n.size().y <= 0.0 {
+        return;
+    }
+    let k = n.inverse_scale_factor();
+    let most = (n.content_size().y - n.size().y).max(0.0) * k;
+    if let Some(want) = st.reveal.take()
+        && let Some((_, _, tn, tt)) = targets
+            .iter()
+            .find(|(x, p, ..)| p.0 == want && parents.iter_ancestors(*x).any(|a| a == e))
+    {
+        let half = (n.size().y - tn.size().y) * 0.5;
+        // (With a line's room for its title above and the sign below.)
+        let room = (half - 26.0 / k).max(0.0);
+        let off = tt.translation.y - t.translation.y;
+        let by = if off < -room {
+            off + room
+        } else if off > room {
+            off - room
+        } else {
+            0.0
+        };
+        st.offset += by * k;
+    }
+    st.offset = st.offset.clamp(0.0, most);
+    if pos.y != st.offset {
+        pos.y = st.offset;
+    }
+}
+
+/// The ring round what the keys and the pad are on.
+fn mark(view: Res<WorkshopView>, mut q: Query<(&Pressed, &mut Outline)>) {
+    let on = view.page_focus.filter(|(_, shown)| *shown).map(|(t, _)| t);
+    for (p, mut o) in &mut q {
+        let c = if on == Some(p.0) { RING } else { Color::NONE };
+        if o.color != c {
+            o.color = c;
+        }
     }
 }
 
@@ -224,18 +697,20 @@ fn rgb(c: Rgb) -> Color {
 /// room's lamps leave the face dark).
 fn front_light(
     mut commands: Commands,
-    page: Res<TrialPage>,
-    view: Res<super::workshop::WorkshopView>,
+    view: Res<WorkshopView>,
     mut light: Query<(Entity, &mut Transform, &mut PointLight), With<FrontLight>>,
 ) {
+    let lit = view.page.is_some() && view.rider.as_ref().is_some_and(|r| !r.on_stand);
     // As bright on the rider from near as from afar.
-    let power = 9_000.0 * view.eye.distance_squared(view.target);
+    let power = 9_000.0 * view.eye.distance_squared(view.target).min(12.0);
     let at = Transform::from_translation(view.eye + Vec3::Y * 0.5);
-    match (light.single_mut(), page.0.is_some()) {
+    match (light.single_mut(), lit) {
         (Ok((e, ..)), false) => commands.entity(e).despawn(),
         (Ok((_, mut t, mut l)), true) => {
-            *t = at;
-            l.intensity = power;
+            t.set_if_neq(at);
+            if l.intensity != power {
+                l.intensity = power;
+            }
         }
         (Err(_), true) => {
             commands.spawn((
@@ -252,31 +727,6 @@ fn front_light(
             ));
         }
         (Err(_), false) => {}
-    }
-}
-
-/// How much of the page is out of sight, once per layout – the trial's
-/// question in numbers.
-fn log_room(
-    q: Query<(&ComputedNode, &Scrolled)>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    mut last: Local<Vec2>,
-) {
-    let Ok((n, _)) = q.single() else { return };
-    let k = windows.single().map_or(1.0, Window::scale_factor);
-    let now = Vec2::new(n.content_size().y, n.size().y) / k;
-    if now.y > 0.0 && *last != now {
-        *last = now;
-        info!(
-            "workshop trial: the page needs {:.0} px of {:.0} px: {}",
-            now.x,
-            now.y,
-            if now.x > now.y + 0.5 {
-                "scrolls"
-            } else {
-                "fits"
-            }
-        );
     }
 }
 
@@ -306,20 +756,22 @@ fn goes_on(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
 fn draw_page(
     mut commands: Commands,
-    page: Res<TrialPage>,
-    old: Query<Entity, With<TrialRoot>>,
+    view: Res<WorkshopView>,
+    old: Query<Entity, With<PageRoot>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     ui_scale: Option<Res<UiScale>>,
     mut thumbs: ResMut<Thumbnails>,
     mut images: ResMut<Assets<Image>>,
+    mut st: ResMut<PagePointer>,
     mut last: Local<Option<(PageView, Vec2, f32)>>,
 ) {
-    let Some(p) = &page.0 else {
+    let Some(p) = &view.page else {
         if last.take().is_some() {
             old.iter().for_each(|e| commands.entity(e).despawn());
+            st.page.clear();
         }
         return;
     };
@@ -327,6 +779,20 @@ fn draw_page(
         Vec2::new(w.width(), w.height())
     });
     let k = ui_scale.map_or(1.0, |s| s.0);
+    // Another page starts at its top, or where the marker is.
+    let title = format!("{:?}{}", p.title, p.tabs.1);
+    let other = st.page != title;
+    if other {
+        st.page = title;
+        st.offset = 0.0;
+    }
+    let focus = view.page_focus.map(|f| f.0);
+    if other || st.focus != focus {
+        st.focus = focus;
+        if other || focus != st.hover {
+            st.reveal = focus;
+        }
+    }
     let now = (p.clone(), size, k);
     if last.as_ref() == Some(&now) {
         return;
@@ -335,6 +801,7 @@ fn draw_page(
     old.iter().for_each(|e| commands.entity(e).despawn());
     let upright = size.y > size.x;
     let u = Px(if upright { k } else { k / (size.y / 720.0) });
+    let at = st.offset;
     let mut pic = |t: &ThumbKey| thumbs.image(t, &mut images);
     let root = commands
         .spawn((
@@ -346,13 +813,22 @@ fn draw_page(
             },
             GlobalZIndex(60),
             Pickable::IGNORE,
-            TrialRoot,
+            PageRoot,
         ))
         .id();
     let mut root = commands.entity(root);
     if upright {
         root.with_children(|r| {
             hearts_chip(r, u, &p.hearts);
+            if p.title.is_none() && p.back {
+                r.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    left: u.v(10.0),
+                    top: u.v(10.0),
+                    ..default()
+                })
+                .with_children(|h| button(h, u, "‹ Back", 44.0, 15.0, Target::Back));
+            }
             r.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -369,8 +845,15 @@ fn draw_page(
                 },
                 BackgroundColor(PANEL),
                 BorderColor::all(LINE),
+                Panel,
             ))
             .with_children(|c| {
+                let Some(title) = &p.title else {
+                    tabs(c, u, p, 44.0);
+                    scrolling(c, u, at, |c| rows(c, u, p, 52.0));
+                    feet(c, u, p);
+                    return;
+                };
                 c.spawn(Node {
                     align_items: AlignItems::Center,
                     column_gap: u.v(12.0),
@@ -378,67 +861,106 @@ fn draw_page(
                     ..default()
                 })
                 .with_children(|h| {
-                    button(h, u, &format!("‹ {}", p.tabs.0[p.tabs.1]), 40.0, 15.0);
-                    h.spawn((Text::new(&p.title), u.head(22.0), TextColor(Color::WHITE)));
+                    let back = format!("‹ {}", p.tabs.0[p.tabs.1]);
+                    button(h, u, &back, 40.0, 15.0, Target::Back);
+                    h.spawn((Text::new(title), u.head(22.0), TextColor(Color::WHITE)));
                 });
-                page_body(c, u, p, true, &mut pic);
+                page_body(c, u, p, at, true, &mut pic);
             });
         });
-    } else {
-        root.with_children(|r| {
-            r.spawn((
+        return;
+    }
+    root.with_children(|r| {
+        r.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: u.v(16.0),
+                top: u.v(16.0),
+                bottom: u.v(16.0),
+                width: u.v(if p.title.is_some() {
+                    WIDE_RIGHT - 16.0
+                } else {
+                    LIST_W + 2.0
+                }),
+                border: u.all(1.0),
+                border_radius: u.round(8.0),
+                ..default()
+            },
+            BackgroundColor(PANEL),
+            BorderColor::all(LINE),
+            Panel,
+        ))
+        .with_children(|c| {
+            c.spawn((
                 Node {
-                    position_type: PositionType::Absolute,
-                    left: u.v(16.0),
-                    top: u.v(16.0),
-                    bottom: u.v(16.0),
-                    width: u.v(WIDE_RIGHT - 16.0),
-                    border: u.all(1.0),
-                    border_radius: u.round(8.0),
-                    ..default()
-                },
-                BackgroundColor(PANEL),
-                BorderColor::all(LINE),
-            ))
-            .with_children(|c| {
-                c.spawn((
-                    Node {
-                        width: u.v(LIST_W),
-                        flex_shrink: 0.0,
-                        height: percent(100),
-                        flex_direction: FlexDirection::Column,
-                        padding: u.all(9.0),
-                        border: UiRect::right(u.v(1.0)),
-                        row_gap: u.v(4.0),
-                        ..default()
-                    },
-                    BorderColor::all(LINE),
-                ))
-                .with_children(|c| list(c, u, p));
-                c.spawn(Node {
-                    flex_grow: 1.0,
-                    min_width: px(0),
+                    width: u.v(LIST_W),
+                    flex_shrink: 0.0,
                     height: percent(100),
                     flex_direction: FlexDirection::Column,
-                    padding: UiRect::axes(u.v(PAGE_SIDE[0]), u.v(9.0)),
+                    padding: u.all(9.0),
+                    border: UiRect::right(u.v(1.0)),
                     row_gap: u.v(4.0),
                     ..default()
+                },
+                BorderColor::all(if p.title.is_some() { LINE } else { Color::NONE }),
+            ))
+            .with_children(|c| {
+                c.spawn(Node {
+                    min_height: u.v(34.0),
+                    justify_content: JustifyContent::SpaceBetween,
+                    align_items: AlignItems::Center,
+                    flex_shrink: 0.0,
+                    ..default()
                 })
-                .with_children(|c| {
-                    c.spawn((
-                        Text::new(&p.title),
-                        u.head(23.0),
-                        TextColor(Color::WHITE),
-                        Node {
-                            flex_shrink: 0.0,
-                            ..default()
-                        },
-                    ));
-                    page_body(c, u, p, false, &mut pic);
+                .with_children(|h| {
+                    if p.back {
+                        button(h, u, "‹ Back", 34.0, 14.0, Target::Back);
+                    } else {
+                        h.spawn(Node::default());
+                    }
+                    h.spawn((Text::new(&p.hearts), u.font(16.0), TextColor(HEARTS)));
                 });
+                tabs(c, u, p, 36.0);
+                rows(c, u, p, 64.0);
+                c.spawn(Node {
+                    flex_grow: 1.0,
+                    ..default()
+                });
+                feet(c, u, p);
+            });
+            let Some(title) = &p.title else { return };
+            c.spawn(Node {
+                flex_grow: 1.0,
+                min_width: px(0),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::axes(u.v(PAGE_SIDE[0]), u.v(9.0)),
+                row_gap: u.v(4.0),
+                ..default()
+            })
+            .with_children(|c| {
+                c.spawn((
+                    Text::new(title),
+                    u.head(23.0),
+                    TextColor(Color::WHITE),
+                    Node {
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                ));
+                page_body(c, u, p, at, false, &mut pic);
             });
         });
-    }
+    });
+}
+
+/// Makes a node one that can be pressed.
+fn presses(e: &mut EntityCommands, u: Px, t: Target) {
+    e.insert((
+        Pressed(t),
+        TapTarget(t.name()),
+        Outline::new(u.v(2.0), u.v(1.0), Color::NONE),
+    ));
 }
 
 fn hearts_chip(c: &mut ChildSpawnerCommands, u: Px, hearts: &str) {
@@ -459,8 +981,8 @@ fn hearts_chip(c: &mut ChildSpawnerCommands, u: Px, hearts: &str) {
     ));
 }
 
-fn button(c: &mut ChildSpawnerCommands, u: Px, text: &str, height: f32, font: f32) {
-    c.spawn((
+fn button(c: &mut ChildSpawnerCommands, u: Px, text: &str, height: f32, font: f32, t: Target) {
+    let mut b = c.spawn((
         Node {
             min_height: u.v(height),
             min_width: u.v(height),
@@ -481,20 +1003,39 @@ fn button(c: &mut ChildSpawnerCommands, u: Px, text: &str, height: f32, font: f3
             TextLayout::no_wrap()
         )],
     ));
+    presses(&mut b, u, t);
 }
 
-/// The narrow list: Back, the hearts, the tabs and the rows.
-fn list(c: &mut ChildSpawnerCommands, u: Px, p: &PageView) {
-    c.spawn(Node {
-        justify_content: JustifyContent::SpaceBetween,
-        align_items: AlignItems::Center,
-        flex_shrink: 0.0,
-        ..default()
-    })
-    .with_children(|h| {
-        button(h, u, "‹ Back", 34.0, 14.0);
-        h.spawn((Text::new(&p.hearts), u.font(16.0), TextColor(HEARTS)));
-    });
+/// A button as wide as its share of the line.
+fn wide_button(c: &mut ChildSpawnerCommands, u: Px, b: &ButtonView, height: f32) {
+    let (fill, text) = match b.look {
+        Look::Gold => (GOLD, DARK),
+        Look::Plain => (LINE, Color::WHITE),
+        Look::Off => (LINE.with_alpha(0.6), DIM),
+    };
+    let mut e = c.spawn((
+        Node {
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            height: u.v(height),
+            flex_shrink: 0.0,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border_radius: u.round(6.0),
+            ..default()
+        },
+        BackgroundColor(fill),
+        children![(
+            Text::new(&b.label),
+            u.font(if height < 40.0 { 13.0 } else { 16.0 }),
+            TextColor(text),
+            TextLayout::no_wrap()
+        )],
+    ));
+    presses(&mut e, u, b.target);
+}
+
+fn tabs(c: &mut ChildSpawnerCommands, u: Px, p: &PageView, height: f32) {
     c.spawn((
         Node {
             margin: UiRect::vertical(u.v(5.0)),
@@ -508,10 +1049,10 @@ fn list(c: &mut ChildSpawnerCommands, u: Px, p: &PageView) {
     .with_children(|t| {
         for (i, name) in p.tabs.0.iter().enumerate() {
             let on = i == p.tabs.1;
-            t.spawn((
+            let mut e = t.spawn((
                 Node {
                     flex_grow: 1.0,
-                    height: u.v(36.0),
+                    height: u.v(height),
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     border_radius: u.round(6.0),
@@ -524,12 +1065,28 @@ fn list(c: &mut ChildSpawnerCommands, u: Px, p: &PageView) {
                     TextColor(if on { DARK } else { Color::WHITE })
                 )],
             ));
+            presses(&mut e, u, Target::Tab(i));
         }
     });
-    for r in &p.list {
+}
+
+/// The tab's rows, under what stands above them.
+fn rows(c: &mut ChildSpawnerCommands, u: Px, p: &PageView, height: f32) {
+    for line in &p.above {
         c.spawn((
+            Text::new(line),
+            u.font(12.0),
+            TextColor(DAMAGE),
             Node {
-                height: u.v(64.0),
+                flex_shrink: 0.0,
+                ..default()
+            },
+        ));
+    }
+    for (i, r) in p.list.iter().enumerate() {
+        let mut e = c.spawn((
+            Node {
+                height: u.v(height),
                 flex_shrink: 0.0,
                 align_items: AlignItems::Center,
                 column_gap: u.v(8.0),
@@ -540,15 +1097,15 @@ fn list(c: &mut ChildSpawnerCommands, u: Px, p: &PageView) {
             },
             BackgroundColor(if r.open { CHOSEN } else { CARD }),
             BorderColor::all(if r.open { GOLD } else { Color::NONE }),
-        ))
-        .with_children(|l| {
+        ));
+        e.with_children(|l| {
             l.spawn(Node {
                 flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
                 flex_basis: px(0),
                 min_width: px(0),
                 overflow: Overflow::clip(),
-                row_gap: u.v(4.0),
+                row_gap: u.v(if height < 60.0 { 1.0 } else { 4.0 }),
                 ..default()
             })
             .with_children(|l| {
@@ -578,18 +1135,47 @@ fn list(c: &mut ChildSpawnerCommands, u: Px, p: &PageView) {
                     BorderColor::all(LINE),
                 ));
             }
+            if r.damaged {
+                l.spawn((
+                    Node {
+                        width: u.v(12.0),
+                        height: u.v(12.0),
+                        border_radius: u.round(6.0),
+                        ..default()
+                    },
+                    BackgroundColor(DAMAGE),
+                ));
+            }
             l.spawn((
                 Text::new("›"),
                 u.font(18.0),
                 TextColor(if r.open { GOLD } else { DIM }),
             ));
         });
+        presses(&mut e, u, Target::Row(i));
+    }
+}
+
+/// The list's last buttons.
+fn feet(c: &mut ChildSpawnerCommands, u: Px, p: &PageView) {
+    let ride = p.go_ride.then(|| ButtonView {
+        target: Target::GoRide,
+        label: "Go Ride!".into(),
+        look: Look::Gold,
+    });
+    if p.extra.is_none() && ride.is_none() {
+        return;
     }
     c.spawn(Node {
-        flex_grow: 1.0,
+        column_gap: u.v(6.0),
+        flex_shrink: 0.0,
         ..default()
+    })
+    .with_children(|c| {
+        for b in p.extra.iter().chain(&ride) {
+            wide_button(c, u, b, 44.0);
+        }
     });
-    button(c, u, "Go Ride!", 44.0, 18.0);
 }
 
 fn title(c: &mut ChildSpawnerCommands, u: Px, text: &str) {
@@ -601,13 +1187,12 @@ fn title(c: &mut ChildSpawnerCommands, u: Px, text: &str) {
     ));
 }
 
-/// The page under its title, and the buy box pinned to the bottom.
-fn page_body(
+/// What scrolls, with the sign that it goes on below.
+fn scrolling(
     c: &mut ChildSpawnerCommands,
     u: Px,
-    p: &PageView,
-    upright: bool,
-    pic: &mut impl FnMut(&ThumbKey) -> Handle<Image>,
+    at: f32,
+    body: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     c.spawn(Node {
         flex_direction: FlexDirection::Column,
@@ -628,37 +1213,10 @@ fn page_body(
                 overflow: Overflow::scroll_y(),
                 ..default()
             },
-            ScrollPosition(Vec2::new(0.0, p.scroll / u.0)),
+            ScrollPosition(Vec2::new(0.0, at)),
             Scrolled,
         ))
-        .with_children(|c| {
-            for b in &p.blocks {
-                block(c, u, b, upright, pic);
-            }
-            if let Some(m) = &p.more {
-                c.spawn((
-                    Node {
-                        height: u.v(if upright { 44.0 } else { 36.0 }),
-                        flex_shrink: 0.0,
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::SpaceBetween,
-                        padding: UiRect::horizontal(u.v(10.0)),
-                        border_radius: u.round(4.0),
-                        ..default()
-                    },
-                    BackgroundColor(CARD),
-                    children![
-                        (
-                            Text::new(m),
-                            u.font(MORE_FONT),
-                            TextColor(Color::WHITE),
-                            TextLayout::no_wrap()
-                        ),
-                        (Text::new("›"), u.font(16.0), TextColor(DIM)),
-                    ],
-                ));
-            }
-        });
+        .with_children(body);
         c.spawn((
             Node {
                 position_type: PositionType::Absolute,
@@ -684,62 +1242,97 @@ fn page_body(
             )],
         ));
     });
+}
+
+/// The page under its title, and the box pinned to the bottom.
+fn page_body(
+    c: &mut ChildSpawnerCommands,
+    u: Px,
+    p: &PageView,
+    at: f32,
+    upright: bool,
+    pic: &mut impl FnMut(&ThumbKey) -> Handle<Image>,
+) {
+    scrolling(c, u, at, |c| {
+        for b in &p.blocks {
+            block(c, u, b, upright, pic);
+        }
+    });
     if let Some(b) = &p.buy {
-        c.spawn((
-            Node {
-                flex_direction: FlexDirection::Column,
-                flex_shrink: 0.0,
-                padding: u.all(8.0),
-                row_gap: u.v(3.0),
-                border: u.all(1.0),
-                border_radius: u.round(6.0),
-                ..default()
-            },
-            BackgroundColor(DARK),
-            BorderColor::all(LINE),
-        ))
+        the_box(c, u, b);
+    }
+}
+
+fn the_box(c: &mut ChildSpawnerCommands, u: Px, b: &BoxView) {
+    c.spawn((
+        Node {
+            flex_direction: FlexDirection::Column,
+            flex_shrink: 0.0,
+            padding: u.all(8.0),
+            row_gap: u.v(3.0),
+            border: u.all(1.0),
+            border_radius: u.round(6.0),
+            ..default()
+        },
+        BackgroundColor(DARK),
+        BorderColor::all(LINE),
+    ))
+    .with_children(|c| {
+        // The name and what is different share a line where they fit.
+        c.spawn(Node {
+            flex_wrap: FlexWrap::Wrap,
+            justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center,
+            column_gap: u.v(10.0),
+            ..default()
+        })
         .with_children(|c| {
-            // The name and what is different share a line where they fit.
+            if !b.name.is_empty() {
+                c.spawn((Text::new(&b.name), u.head(15.0), TextColor(Color::WHITE)));
+            }
+            if !b.compare.is_empty() {
+                c.spawn((
+                    Text::new(&b.compare),
+                    u.font(12.0),
+                    TextColor(Color::srgb(0.6, 0.9, 0.65)),
+                ));
+            }
+        });
+        if let Some(p) = &b.place {
+            c.spawn((Text::new(p), u.font(12.0), TextColor(Color::WHITE)));
+        }
+        if let Some(n) = &b.note {
+            c.spawn((Text::new(n), u.font(11.0), TextColor(DIM)));
+        }
+        let line = |c: &mut ChildSpawnerCommands, l: &[ButtonView], height: f32| {
             c.spawn(Node {
-                flex_wrap: FlexWrap::Wrap,
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
-                column_gap: u.v(10.0),
+                column_gap: u.v(6.0),
+                flex_shrink: 0.0,
                 ..default()
             })
-            .with_children(|c| {
-                c.spawn((Text::new(&b.name), u.head(15.0), TextColor(Color::WHITE)));
-                if !b.compare.is_empty() {
-                    c.spawn((
-                        Text::new(&b.compare),
-                        u.font(12.0),
-                        TextColor(Color::srgb(0.6, 0.9, 0.65)),
-                    ));
-                }
-            });
-            if let Some(p) = &b.place {
-                c.spawn((Text::new(p), u.font(12.0), TextColor(Color::WHITE)));
+            .with_children(|c| l.iter().for_each(|b| wide_button(c, u, b, height)));
+        };
+        if b.keys {
+            for keys in NumberKey::ROWS {
+                let l: Vec<ButtonView> = keys
+                    .iter()
+                    .map(|k| ButtonView {
+                        target: Target::Key(*k),
+                        label: k.label(),
+                        look: if *k == NumberKey::Ok {
+                            Look::Gold
+                        } else {
+                            Look::Plain
+                        },
+                    })
+                    .collect();
+                line(c, &l, 40.0);
             }
-            if let Some(n) = &b.note {
-                c.spawn((Text::new(n), u.font(11.0), TextColor(DIM)));
-            }
-            c.spawn((
-                Node {
-                    height: u.v(44.0),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    border_radius: u.round(6.0),
-                    ..default()
-                },
-                BackgroundColor(if b.enabled { GOLD } else { LINE }),
-                children![(
-                    Text::new(&b.button),
-                    u.font(16.0),
-                    TextColor(if b.enabled { DARK } else { DIM })
-                )],
-            ));
-        });
-    }
+        }
+        if !b.buttons.is_empty() {
+            line(c, &b.buttons, 44.0);
+        }
+    });
 }
 
 fn block(
@@ -749,6 +1342,23 @@ fn block(
     upright: bool,
     pic: &mut impl FnMut(&ThumbKey) -> Handle<Image>,
 ) {
+    let mut cards = |c: &mut ChildSpawnerCommands, group: usize, cards: &[CardView]| {
+        if cards.is_empty() {
+            return;
+        }
+        c.spawn(Node {
+            display: Display::Grid,
+            grid_template_columns: RepeatedGridTrack::flex(4, 1.0),
+            column_gap: u.v(GAP),
+            row_gap: u.v(GAP),
+            ..default()
+        })
+        .with_children(|l| {
+            for card in cards {
+                picture(l, u, group, card, upright, pic(&card.thumb));
+            }
+        });
+    };
     c.spawn(Node {
         flex_direction: FlexDirection::Column,
         flex_shrink: 0.0,
@@ -757,8 +1367,9 @@ fn block(
     })
     .with_children(|c| match b {
         BlockView::Pictures {
+            group,
             title: t,
-            cards,
+            cards: all,
             sheet: (at, of),
         } => {
             c.spawn(Node {
@@ -770,39 +1381,31 @@ fn block(
                 title(h, u, t);
                 if *of > 1 {
                     let tall = if upright { 44.0 } else { 26.0 };
+                    let sheet = |by| Target::Sheet { group: *group, by };
                     h.spawn(Node {
                         align_items: AlignItems::Center,
                         column_gap: u.v(8.0),
                         ..default()
                     })
                     .with_children(|h| {
-                        button(h, u, "‹", tall, 15.0);
+                        button(h, u, "‹", tall, 15.0, sheet(-1));
                         h.spawn((
                             Text::new(format!("{at} / {of}")),
                             u.font(13.0),
                             TextColor(Color::WHITE),
                         ));
-                        button(h, u, "›", tall, 15.0);
+                        button(h, u, "›", tall, 15.0, sheet(1));
                     });
                 }
             });
-            c.spawn(Node {
-                display: Display::Grid,
-                grid_template_columns: RepeatedGridTrack::flex(4, 1.0),
-                column_gap: u.v(GAP),
-                row_gap: u.v(GAP),
-                ..default()
-            })
-            .with_children(|l| {
-                for card in cards {
-                    picture(l, u, card, upright, pic(&card.thumb));
-                }
-            });
+            cards(c, *group, all);
         }
         BlockView::Colours {
+            group,
             title: t,
             fields,
             squares,
+            items,
         } => {
             c.spawn(Node {
                 justify_content: JustifyContent::SpaceBetween,
@@ -810,8 +1413,8 @@ fn block(
             })
             .with_children(|h| {
                 title(h, u, t);
-                if let [(name, _, _)] = &fields[..] {
-                    h.spawn((Text::new(name), u.font(12.5), TextColor(Color::WHITE)));
+                if let [f] = &fields[..] {
+                    h.spawn((Text::new(&f.name), u.font(12.5), TextColor(Color::WHITE)));
                 }
             });
             if fields.len() > 1 {
@@ -820,42 +1423,8 @@ fn block(
                     ..default()
                 })
                 .with_children(|l| {
-                    for (name, colour, on) in fields {
-                        l.spawn((
-                            Node {
-                                flex_grow: 1.0,
-                                flex_basis: px(0),
-                                min_width: px(0),
-                                height: u.v(if upright { 44.0 } else { 35.0 }),
-                                align_items: AlignItems::Center,
-                                column_gap: u.v(7.0),
-                                padding: UiRect::horizontal(u.v(7.0)),
-                                border: u.all(2.0),
-                                border_radius: u.round(4.0),
-                                overflow: Overflow::clip(),
-                                ..default()
-                            },
-                            BackgroundColor(if *on { CHOSEN } else { CARD }),
-                            BorderColor::all(if *on { GOLD } else { LINE }),
-                        ))
-                        .with_children(|l| {
-                            l.spawn((
-                                Node {
-                                    width: u.v(19.0),
-                                    height: u.v(19.0),
-                                    border_radius: u.round(3.0),
-                                    flex_shrink: 0.0,
-                                    ..default()
-                                },
-                                BackgroundColor(rgb(*colour)),
-                            ));
-                            l.spawn((
-                                Text::new(name),
-                                u.head(12.5),
-                                TextColor(Color::WHITE),
-                                TextLayout::no_wrap(),
-                            ));
-                        });
+                    for f in fields {
+                        field(l, u, f, upright);
                     }
                 });
             }
@@ -866,37 +1435,22 @@ fn block(
                 ..default()
             })
             .with_children(|g| {
-                for (colour, on, none) in squares {
-                    let mut square = g.spawn((
-                        Node {
-                            width: u.v(44.0),
-                            height: u.v(44.0),
-                            border: u.all(if *on { 3.0 } else { 1.0 }),
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
-                            border_radius: u.round(4.0),
-                            ..default()
-                        },
-                        BackgroundColor(rgb(*colour)),
-                        BorderColor::all(if *on { GOLD } else { LINE }),
-                    ));
-                    if *none {
-                        let [r, g, b] = colour.channels().map(u32::from);
-                        let dark = r * 3 + g * 6 + b < 1200;
-                        square.with_children(|s| {
-                            s.spawn((
-                                Text::new("–"),
-                                u.font(20.0),
-                                TextColor(if dark { Color::WHITE } else { DARK }),
-                            ));
-                        });
-                    }
+                for s in squares {
+                    square(g, u, *group, s);
                 }
             });
+            cards(c, *group, items);
         }
-        BlockView::Value { title: t, value } => {
+        BlockView::Value {
+            group,
+            title: t,
+            value,
+            part,
+            opens,
+        } => {
             let tall = if upright { 44.0 } else { 34.0 };
-            c.spawn((
+            let step = |by| Target::Step { group: *group, by };
+            let mut line = c.spawn((
                 Node {
                     height: u.v(tall),
                     align_items: AlignItems::Center,
@@ -905,8 +1459,9 @@ fn block(
                     ..default()
                 },
                 BackgroundColor(CARD),
-            ))
-            .with_children(|l| {
+            ));
+            // (The keys' marker is on the whole line: ← and → change it.)
+            line.with_children(|l| {
                 l.spawn((
                     Text::new(t),
                     u.font(13.0),
@@ -916,26 +1471,163 @@ fn block(
                         ..default()
                     },
                 ));
-                button(l, u, "−", tall, 16.0);
-                l.spawn((
-                    Text::new(value),
-                    u.font(13.0),
-                    TextColor(Color::WHITE),
-                    TextLayout::justify(Justify::Center),
-                    Node {
-                        min_width: u.v(78.0),
-                        ..default()
-                    },
-                ));
-                button(l, u, "+", tall, 16.0);
+                button(l, u, "−", tall, 16.0, step(-1));
+                l.spawn((Node {
+                    min_width: u.v(86.0),
+                    height: percent(100),
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    row_gap: u.v(4.0),
+                    ..default()
+                },))
+                    .with_children(|v| {
+                        v.spawn((
+                            Text::new(value),
+                            u.font(13.0),
+                            TextColor(if *opens { GOLD } else { Color::WHITE }),
+                            TextLayout::no_wrap(),
+                        ));
+                        if let Some(part) = part {
+                            v.spawn((
+                                Node {
+                                    width: u.v(70.0),
+                                    height: u.v(4.0),
+                                    border_radius: u.round(2.0),
+                                    ..default()
+                                },
+                                BackgroundColor(LINE),
+                                children![(
+                                    Node {
+                                        width: percent(part * 100.0),
+                                        height: percent(100),
+                                        border_radius: u.round(2.0),
+                                        ..default()
+                                    },
+                                    BackgroundColor(GOLD),
+                                )],
+                            ));
+                        }
+                    });
+                button(l, u, "+", tall, 16.0, step(1));
             });
+            presses(&mut line, u, Target::Value(*group));
+        }
+        BlockView::Buttons(l) => {
+            for b in l {
+                c.spawn(Node::default())
+                    .with_children(|c| wide_button(c, u, b, if upright { 44.0 } else { 34.0 }));
+            }
+        }
+        BlockView::Fold { label, open } => {
+            let mut e = c.spawn((
+                Node {
+                    height: u.v(if upright { 44.0 } else { 36.0 }),
+                    flex_shrink: 0.0,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::SpaceBetween,
+                    padding: UiRect::horizontal(u.v(10.0)),
+                    border_radius: u.round(4.0),
+                    ..default()
+                },
+                BackgroundColor(CARD),
+                children![
+                    (
+                        Text::new(label),
+                        u.font(MORE_FONT),
+                        TextColor(Color::WHITE),
+                        TextLayout::no_wrap()
+                    ),
+                    (
+                        Text::new(if *open { "−" } else { "+" }),
+                        u.font(16.0),
+                        TextColor(DIM)
+                    ),
+                ],
+            ));
+            presses(&mut e, u, Target::More);
         }
     });
+}
+
+fn field(l: &mut ChildSpawnerCommands, u: Px, f: &FieldView, upright: bool) {
+    let mut e = l.spawn((
+        Node {
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            min_width: px(0),
+            height: u.v(if upright { 44.0 } else { 35.0 }),
+            align_items: AlignItems::Center,
+            column_gap: u.v(7.0),
+            padding: UiRect::horizontal(u.v(7.0)),
+            border: u.all(2.0),
+            border_radius: u.round(4.0),
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        BackgroundColor(if f.on { CHOSEN } else { CARD }),
+        BorderColor::all(if f.on { GOLD } else { LINE }),
+        children![
+            (
+                Node {
+                    width: u.v(19.0),
+                    height: u.v(19.0),
+                    border_radius: u.round(3.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                BackgroundColor(rgb(f.colour)),
+            ),
+            (
+                Text::new(&f.name),
+                u.head(12.5),
+                TextColor(Color::WHITE),
+                TextLayout::no_wrap(),
+            )
+        ],
+    ));
+    presses(&mut e, u, Target::Field(f.group));
+}
+
+fn square(g: &mut ChildSpawnerCommands, u: Px, group: usize, s: &SquareView) {
+    let mut e = g.spawn((
+        Node {
+            width: u.v(44.0),
+            height: u.v(44.0),
+            border: u.all(if s.on { 3.0 } else { 1.0 }),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border_radius: u.round(4.0),
+            ..default()
+        },
+        BackgroundColor(rgb(s.colour)),
+        BorderColor::all(if s.on { GOLD } else { LINE }),
+    ));
+    if s.dash {
+        let [r, g, b] = s.colour.channels().map(u32::from);
+        let dark = r * 3 + g * 6 + b < 1200;
+        e.with_children(|s| {
+            s.spawn((
+                Text::new("–"),
+                u.font(20.0),
+                TextColor(if dark { Color::WHITE } else { DARK }),
+            ));
+        });
+    }
+    presses(&mut e, u, Target::Choice { group, at: s.at });
+}
+
+/// A picture on a card `side` high, undistorted: a part's is twice as wide
+/// as high and takes what width the card has.
+pub(crate) fn picture_size(t: &ThumbKey, side: f32) -> Vec2 {
+    let wide = side * t.aspect().clamp(1.0, 1.4);
+    Vec2::new(wide, wide / t.aspect())
 }
 
 fn picture(
     l: &mut ChildSpawnerCommands,
     u: Px,
+    group: usize,
     card: &CardView,
     upright: bool,
     image: Handle<Image>,
@@ -943,9 +1635,10 @@ fn picture(
     // (So the race number stays in sight on a phone, and all of the Jersey
     // page on a wide window while something is tried on.)
     let side = if upright { 50.0 } else { 52.0 };
+    let size = picture_size(&card.thumb, side);
     let on = card.tone == Tone::On;
     let trying = card.tone == Tone::Trying;
-    l.spawn((
+    let mut e = l.spawn((
         Node {
             min_width: px(0),
             flex_direction: FlexDirection::Column,
@@ -961,12 +1654,13 @@ fn picture(
             Tone::Trying => Color::WHITE,
             _ => LINE,
         }),
-    ))
-    .with_children(|c| {
+    ));
+    e.with_children(|c| {
         c.spawn((
             Node {
-                width: u.v(side),
-                height: u.v(side),
+                width: u.v(size.x),
+                height: u.v(size.y),
+                margin: UiRect::vertical(u.v((side - size.y) * 0.5)),
                 border_radius: u.round(3.0),
                 ..default()
             },
@@ -998,6 +1692,7 @@ fn picture(
             ));
         }
     });
+    presses(&mut e, u, Target::Choice { group, at: card.at });
 }
 
 #[cfg(test)]
@@ -1022,5 +1717,316 @@ mod tests {
         assert!(!hidden_below(500.0, 449.0, 51.0));
         assert!(!hidden_below(400.0, 449.0, 0.0));
         assert!(crate::font::covers("↓ more below … √ on now"));
+    }
+
+    /// The panel drawn and laid out with the real font in a window of
+    /// `size` px, the UI scaled by `k`, with the real pointer system.
+    fn panel_app(size: Vec2, k: f32) -> App {
+        let physical = size.as_uvec2();
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            bevy::window::WindowPlugin {
+                primary_window: Some(Window {
+                    resolution: bevy::window::WindowResolution::new(physical.x, physical.y)
+                        .with_scale_factor_override(1.0),
+                    ..default()
+                }),
+                ..default()
+            },
+            bevy::input::InputPlugin,
+            bevy::transform::TransformPlugin,
+            bevy::image::ImagePlugin::default(),
+            bevy::picking::DefaultPickingPlugins,
+            bevy::text::TextPlugin,
+            bevy::ui::UiPlugin,
+            crate::font::UiFontPlugin,
+            super::super::workshop::WorkshopCorePlugin,
+            WorkshopPagePlugin,
+        ))
+        .init_asset::<TextureAtlasLayout>()
+        .init_resource::<Thumbnails>()
+        .insert_resource(UiScale(k))
+        .add_systems(Startup, move |mut c: Commands| {
+            // What the renderer would work out from the window.
+            let mut camera = Camera::default();
+            camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+                physical_size: physical,
+                scale_factor: 1.0,
+            });
+            c.spawn((Camera2d, camera, GlobalTransform::default()));
+        });
+        app.finish();
+        app
+    }
+
+    fn frames(app: &mut App, n: usize) {
+        for _ in 0..n {
+            app.update();
+        }
+    }
+
+    fn show(app: &mut App, p: &PageView) {
+        let mut v = app.world_mut().resource_mut::<WorkshopView>();
+        v.open = true;
+        v.page = Some(p.clone());
+        frames(app, 4);
+    }
+
+    /// Where the targets are (window px).
+    fn placed(app: &mut App) -> Vec<(Target, Rect)> {
+        let mut q = (app.world_mut()).query::<(&Pressed, &ComputedNode, &UiGlobalTransform)>();
+        q.iter(app.world())
+            .map(|(p, n, t)| (p.0, Rect::from_center_size(t.translation, n.size())))
+            .collect()
+    }
+
+    fn at(app: &mut App, t: Target) -> Rect {
+        let all = placed(app);
+        let found = all.iter().find(|(x, _)| *x == t);
+        found.unwrap_or_else(|| panic!("no {t:?}: {all:?}")).1
+    }
+
+    fn touch(app: &mut App, phase: TouchPhase, position: Vec2) {
+        let mut q = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>();
+        let window = q.single(app.world()).unwrap();
+        app.world_mut().write_message(TouchInput {
+            phase,
+            position,
+            window,
+            force: None,
+            id: 1,
+        });
+        app.update();
+    }
+
+    /// What the panel reported since the last call.
+    fn pressed(app: &mut App) -> Vec<WorkshopPointerEvent> {
+        std::mem::take(&mut app.world_mut().resource_mut::<WorkshopPointer>().0)
+    }
+
+    fn tap(app: &mut App, p: Vec2) -> Vec<WorkshopPointerEvent> {
+        touch(app, TouchPhase::Started, p);
+        touch(app, TouchPhase::Ended, p);
+        pressed(app)
+    }
+
+    fn row(name: &str) -> ListRowView {
+        ListRowView {
+            name: name.into(),
+            now: "on now".into(),
+            swatch: None,
+            open: false,
+            damaged: false,
+        }
+    }
+
+    fn value(group: usize, title: &str, value: &str) -> BlockView {
+        BlockView::Value {
+            group,
+            title: title.into(),
+            value: value.into(),
+            part: None,
+            opens: true,
+        }
+    }
+
+    /// A page longer than its window, with a box.
+    fn long_page() -> PageView {
+        let names = ["Bike", "Clothes", "Rider"].map(String::from).to_vec();
+        PageView {
+            tabs: (names, 1),
+            list: ["Helmet", "Glasses", "Jersey"].map(row).to_vec(),
+            back: true,
+            title: Some("Jersey".into()),
+            hearts: "1,000 ♥".into(),
+            blocks: (0..24)
+                .map(|i| value(i, &format!("Value {i}"), "0"))
+                .collect(),
+            buy: Some(BoxView {
+                name: "Aero jersey".into(),
+                compare: "3 s faster on the flat, 10 g lighter".into(),
+                buttons: vec![ButtonView {
+                    target: Target::Buy,
+                    label: "Buy and wear · 200 ♥".into(),
+                    look: Look::Gold,
+                }],
+                ..default()
+            }),
+            ..default()
+        }
+    }
+
+    const SIZES: [(Vec2, f32); 5] = [
+        (Vec2::new(1280.0, 720.0), 1.0),
+        (Vec2::new(1920.0, 1080.0), 1.0),
+        (Vec2::new(390.0, 844.0), 0.75),
+        (Vec2::new(375.0, 667.0), 0.75),
+        (Vec2::new(844.0, 390.0), 0.75),
+    ];
+
+    /// A tap presses what is under it, once, whatever the UI's scale; a
+    /// finger never hovers.
+    #[test]
+    fn a_tap_presses_what_is_under_it_and_never_hovers() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            show(&mut app, &long_page());
+            pressed(&mut app);
+            for t in [Target::Buy, Target::Step { group: 1, by: 1 }] {
+                let p = at(&mut app, t).center();
+                assert!(app.world().resource::<PagePointer>().hover.is_none());
+                assert_eq!(
+                    tap(&mut app, p),
+                    [WorkshopPointerEvent::Page(t)],
+                    "{size}: {t:?} at {p}"
+                );
+            }
+        }
+    }
+
+    /// A drag over the page scrolls it and presses nothing, also where it
+    /// ends; the scene behind does not get it. What is scrolled out of sight
+    /// cannot be pressed through the box.
+    #[test]
+    fn a_drag_scrolls_the_page_and_presses_nothing() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            show(&mut app, &long_page());
+            pressed(&mut app);
+            let t = Target::Value(1);
+            let from = at(&mut app, t);
+            touch(&mut app, TouchPhase::Started, from.center());
+            assert!(app.world().resource::<PagePointer>().owns_input());
+            for i in 1..=6 {
+                touch(
+                    &mut app,
+                    TouchPhase::Moved,
+                    from.center() - Vec2::Y * 10.0 * i as f32,
+                );
+                assert!(app.world().resource::<PagePointer>().owns_input());
+            }
+            touch(&mut app, TouchPhase::Ended, from.center() - Vec2::Y * 60.0);
+            frames(&mut app, 3);
+            assert_eq!(pressed(&mut app), [], "{size}");
+            let moved = from.center().y - at(&mut app, t).center().y;
+            // (Without the first steps, which could still be a tap.)
+            assert!((47.0..=61.0).contains(&moved), "{size}: {moved}");
+            assert!(!app.world().resource::<PagePointer>().owns_input());
+            // Back at the top; the last value lies below the page's edge.
+            touch(&mut app, TouchPhase::Started, from.center());
+            touch(&mut app, TouchPhase::Moved, from.center() + Vec2::Y * 400.0);
+            touch(&mut app, TouchPhase::Ended, from.center() + Vec2::Y * 400.0);
+            frames(&mut app, 3);
+            assert_eq!(at(&mut app, t), from, "{size}");
+            let last = at(&mut app, Target::Value(23)).center();
+            assert!(
+                !tap(&mut app, last).contains(&WorkshopPointerEvent::Page(Target::Value(23))),
+                "{size}"
+            );
+        }
+    }
+
+    /// Two presses on one spot are two presses of one button: a value that
+    /// changes, the box that comes and goes, and the first digit on the keys
+    /// move nothing under the pointer.
+    #[test]
+    fn a_second_press_on_the_same_spot_hits_the_same_button() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            let mut p = long_page();
+            show(&mut app, &p);
+            let step = Target::Step { group: 1, by: 1 };
+            let before = at(&mut app, step);
+            p.blocks[1] = value(1, "Value 1", "a sash across the chest");
+            show(&mut app, &p);
+            assert_eq!(at(&mut app, step), before, "{size}");
+            p.buy = None;
+            show(&mut app, &p);
+            assert_eq!(at(&mut app, step), before, "{size}: without the box");
+            let keys = |name: &str| BoxView {
+                name: name.into(),
+                keys: true,
+                ..default()
+            };
+            p.buy = Some(keys("No race number"));
+            show(&mut app, &p);
+            let all = placed(&mut app);
+            let is_key = |t: &Target| matches!(t, Target::Key(_));
+            let before: Vec<_> = all.into_iter().filter(|(t, _)| is_key(t)).collect();
+            assert_eq!(before.len(), 13);
+            p.buy = Some(keys("Race number 7"));
+            show(&mut app, &p);
+            for (t, r) in before {
+                assert_eq!(at(&mut app, t), r, "{size} {t:?}");
+            }
+        }
+    }
+
+    /// The panel, its box and buttons are inside every window, no two
+    /// things that can be pressed lie on each other, and a finger finds the
+    /// buttons (a phone's 40 px).
+    #[test]
+    fn the_panel_fits_every_window() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            show(&mut app, &long_page());
+            let all = placed(&mut app);
+            let window = Rect::from_corners(Vec2::ZERO, size);
+            for t in [Target::Buy, Target::Back] {
+                let r = at(&mut app, t);
+                assert!(
+                    window.contains(r.min) && window.contains(r.max),
+                    "{size}: {t:?} {r:?}"
+                );
+                if size.y > size.x {
+                    assert!(r.height() >= 39.5, "{size}: {t:?} {r:?}");
+                }
+            }
+            for (i, (a, ra)) in all.iter().enumerate() {
+                for (b, rb) in &all[i + 1..] {
+                    let on = ra.intersect(*rb);
+                    // (− and + stand on their own value, the smaller one
+                    // counts; the page scrolls under the box.)
+                    let same = matches!((a, b), (Target::Value(v), Target::Step { group, .. })
+                        | (Target::Step { group, .. }, Target::Value(v)) if v == group);
+                    let boxed = |t: &Target| matches!(t, Target::Buy | Target::Back);
+                    assert!(
+                        on.is_empty()
+                            || on.width().min(on.height()) < 0.6
+                            || same
+                            || boxed(a)
+                            || boxed(b),
+                        "{size}: {a:?} {ra:?} on {b:?} {rb:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The marker's place is scrolled into sight; another page starts at its
+    /// top again.
+    #[test]
+    fn the_marker_is_scrolled_into_sight() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            let mut p = long_page();
+            show(&mut app, &p);
+            let edge = at(&mut app, Target::Buy).min.y;
+            assert!(at(&mut app, Target::Value(23)).min.y > edge, "{size}");
+            app.world_mut().resource_mut::<WorkshopView>().page_focus =
+                Some((Target::Value(23), true));
+            frames(&mut app, 4);
+            let r = at(&mut app, Target::Value(23));
+            assert!(r.max.y <= edge + 1.0, "{size}: {r:?} {edge}");
+            let first = at(&mut app, Target::Value(0));
+            app.world_mut().resource_mut::<WorkshopView>().page_focus = None;
+            p.title = Some("Socks".into());
+            show(&mut app, &p);
+            assert!(at(&mut app, Target::Value(0)).min.y > first.min.y, "{size}");
+        }
     }
 }

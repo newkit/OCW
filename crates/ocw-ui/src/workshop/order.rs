@@ -27,7 +27,7 @@ use ocw_core::{BikeType, Finish, KitCut, KitPattern, Rgb, RiderLook};
 
 use super::bench;
 use super::designer::{self, Field};
-use super::picker::{self, CardPhysics, CharSlot, Free};
+use super::picker::{self, CharSlot, Free};
 use super::wallet::{Bike, Garage, Item, MAX_BIKES, UNLIMITED, repair_quote};
 use ocw_core::hearts::format as hearts;
 
@@ -1449,16 +1449,17 @@ pub fn compare(here: &Here, c: &Choice) -> Compare {
     if matches!(p.slot, Slot::Glasses | Slot::Lens) || c.status == Status::OnNow {
         return Compare::default();
     }
-    let ph = CardPhysics::of(here.cat, here.garage, here.bike, p);
-    let grams = ((ph.with.params.bike_mass_kg - ph.now.params.bike_mass_kg) * 1000.0).round();
+    let built = |part| picker::build_with(here.cat, here.garage, here.bike, part);
+    let (now, with) = (built(None), built(Some(p)));
+    let grams = ((with.params.bike_mass_kg - now.params.bike_mass_kg) * 1000.0).round();
     let mut out = Vec::new();
     if grams != 0.0 {
         let than = if grams < 0.0 { "lighter" } else { "heavier" };
         out.push(format!("{} g {than}", grams.abs()));
     }
     let mut speeds = [
-        (ph.with.flat_gain - ph.now.flat_gain, "on the flat"),
-        (ph.with.climb_gain - ph.now.climb_gain, "uphill"),
+        (with.flat_gain - now.flat_gain, "on the flat"),
+        (with.climb_gain - now.climb_gain, "uphill"),
     ];
     // The bigger one; the other only where it goes the other way.
     speeds.sort_by(|a, b| b.0.abs().total_cmp(&a.0.abs()));

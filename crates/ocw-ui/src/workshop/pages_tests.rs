@@ -1,0 +1,412 @@
+//! The pages of the workshop as the rider uses them (spec 4T): the marker,
+//! the previews, the box and its button, without an app around them.
+
+use super::super::model::tests::World;
+use super::super::order::Access;
+use super::*;
+
+/// A world with `hearts`, its workshop on the page `row`.
+fn on(row: RowId, group: Option<GroupId>, hearts: i64) -> (World, Workshop) {
+    let mut world = World::new();
+    let now = world.wallet.balance("Ann");
+    world.wallet.grant("Ann", hearts - now);
+    let mut w = world.open();
+    world.step(&mut w, &[Act::OpenRow(row, group)]);
+    (world, w)
+}
+
+fn view(world: &World, w: &Workshop) -> PageView {
+    world.with_ctx(w, |w, c| w.panel_view(c)).expect("a page")
+}
+
+fn the_box_of(world: &World, w: &Workshop) -> BoxView {
+    view(world, w).buy.expect("a box")
+}
+
+fn mark(w: &Workshop) -> Target {
+    w.page.as_ref().unwrap().mark
+}
+
+/// The choice of the page with the part `id` (or another name).
+fn named(world: &World, w: &Workshop, name: &str) -> Target {
+    world
+        .with_ctx(w, |w, c| w.target_named(c, name))
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+fn lines(out: Vec<Out>) -> Vec<String> {
+    out.into_iter()
+        .map(|o| match o {
+            Out::Line(l) => l,
+            o => panic!("{o:?}"),
+        })
+        .collect()
+}
+
+/// The arrows, the pad and a hover only show; a press on a part that costs
+/// hearts tries it on; one box says what it is, and its button sends one
+/// line. A press on the fitted one takes it off again.
+#[test]
+fn the_marker_shows_a_press_tries_on_and_one_button_buys() {
+    let (world, mut w) = on(RowId::Wheels, None, 5000);
+    let first = mark(&w);
+    assert!(matches!(first, Target::Choice { at: 0, .. }), "{first:?}");
+    let bare = world.with_ctx(&w, |w, c| w.stand_look(c));
+    assert!(world.step(&mut w, &[Act::Right]).is_empty());
+    let one = world.with_ctx(&w, |w, c| w.stand_look(c));
+    assert_ne!(one, bare, "shown on the stand");
+    assert!(view(&world, &w).buy.is_none(), "nothing in the box yet");
+    // The pointer elsewhere: what is fitted shows.
+    world.step(&mut w, &[Act::Hover(None)]);
+    assert_eq!(world.with_ctx(&w, |w, c| w.stand_look(c)), bare);
+    // Enter tries on, also without the marker on it any more.
+    assert!(world.step(&mut w, &[Act::Confirm]).is_empty());
+    world.step(&mut w, &[Act::Hover(None)]);
+    assert_eq!(world.with_ctx(&w, |w, c| w.stand_look(c)), one);
+    let b = the_box_of(&world, &w);
+    assert_eq!(b.buttons.len(), 1, "one clear button: {b:?}");
+    assert_eq!(b.buttons[0].look, Look::Gold);
+    // (Twice in one frame is one purchase.)
+    let out = lines(world.step(&mut w, &[Act::Action, Act::Action]));
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].starts_with("workshop.buy wheels."), "{out:?}");
+    // The fitted one takes off what was tried.
+    world.step(&mut w, &[Act::Press(first)]);
+    assert!(view(&world, &w).buy.is_none());
+    assert_eq!(world.with_ctx(&w, |w, c| w.stand_look(c)), bare);
+}
+
+/// Leaving a page with something tried on: the list says that nothing was
+/// bought, until the next press; after a look only it says nothing.
+#[test]
+fn leaving_says_not_bought_only_after_a_try() {
+    let (world, mut w) = on(RowId::Wheels, None, 5000);
+    world.step(&mut w, &[Act::Right]);
+    world.step(&mut w, &[Act::Back]);
+    assert!(
+        view(&world, &w)
+            .above
+            .iter()
+            .all(|l| l != order::NOT_BOUGHT)
+    );
+    assert!(
+        matches!(mark(&w), Target::Row(_)),
+        "on the row it came from"
+    );
+    world.step(&mut w, &[Act::Confirm]);
+    world.step(&mut w, &[Act::Right, Act::Confirm]);
+    let out = world.step(&mut w, &[Act::Back]);
+    assert!(out.is_empty(), "{out:?}");
+    assert!(
+        view(&world, &w)
+            .above
+            .iter()
+            .any(|l| l == order::NOT_BOUGHT)
+    );
+    world.step(&mut w, &[Act::Down]);
+    assert!(
+        view(&world, &w)
+            .above
+            .iter()
+            .all(|l| l != order::NOT_BOUGHT)
+    );
+    // Another tab says it too.
+    world.step(&mut w, &[Act::OpenRow(RowId::Wheels, None)]);
+    world.step(&mut w, &[Act::Right, Act::Confirm, Act::SlotNext]);
+    let v = view(&world, &w);
+    assert_eq!(v.tabs.1, 1);
+    assert!(
+        v.above.iter().any(|l| l == order::NOT_BOUGHT),
+        "{:?}",
+        v.above
+    );
+}
+
+/// Without an *Undo* (an account) every purchase asks once; the keyboard's
+/// buy key is no answer, *Cancel* keeps everything as it was.
+#[test]
+fn without_undo_a_purchase_asks_first() {
+    let (mut world, mut w) = on(RowId::Wheels, None, 5000);
+    world.undo = false;
+    world.step(&mut w, &[Act::Right, Act::Confirm]);
+    assert!(world.step(&mut w, &[Act::Action]).is_empty(), "only asked");
+    let b = the_box_of(&world, &w);
+    assert!(b.name.starts_with("Buy "), "{b:?}");
+    let t: Vec<_> = b.buttons.iter().map(|b| b.target).collect();
+    assert_eq!(t, [Target::Yes, Target::No]);
+    assert!(world.step(&mut w, &[Act::Action]).is_empty());
+    // Everything else waits for the answer.
+    let tab = view(&world, &w).tabs.1;
+    world.step(&mut w, &[Act::SlotNext, Act::Press(Target::Tab(2))]);
+    assert_eq!(view(&world, &w).tabs.1, tab);
+    world.step(&mut w, &[Act::Press(Target::No)]);
+    let b = the_box_of(&world, &w);
+    assert_eq!(b.buttons[0].target, Target::Buy, "still tried on");
+    world.step(&mut w, &[Act::Action]);
+    let out = lines(world.step(&mut w, &[Act::Confirm]));
+    assert!(out[0].starts_with("workshop.buy "), "{out:?}");
+}
+
+/// Selling always asks, and the marked answer keeps the part.
+#[test]
+fn selling_asks_and_enter_keeps_it() {
+    let (mut world, _) = on(RowId::Wheels, None, 5000);
+    let cat = ocw_assets::shipped::catalogue();
+    let bike = world.wallet.get("Ann").unwrap().bikes[0].id.clone();
+    world
+        .wallet
+        .buy(cat, "Ann", &bike, "tyres.road.performance")
+        .unwrap();
+    let mut w = world.open();
+    world.step(&mut w, &[Act::OpenRow(RowId::Wheels, None)]);
+    let t = named(&world, &w, "tyres.road.performance");
+    world.step(&mut w, &[Act::Press(t)]);
+    let b = the_box_of(&world, &w);
+    assert_eq!(b.buttons[0].target, Target::Sell);
+    world.step(&mut w, &[Act::Press(Target::Sell)]);
+    assert_eq!(mark(&w), Target::No);
+    assert!(world.step(&mut w, &[Act::Confirm]).is_empty(), "kept");
+    world.step(&mut w, &[Act::Press(Target::Sell)]);
+    let out = lines(world.step(&mut w, &[Act::Press(Target::Yes)]));
+    assert!(out[0].starts_with("workshop.sell "), "{out:?}");
+}
+
+/// After a purchase the box says so and offers *Undo*, once; trying the
+/// next thing on takes its place.
+#[test]
+fn undo_is_offered_in_the_box() {
+    let (mut world, mut w) = on(RowId::Wheels, None, 5000);
+    world.offer = Some(("Fitted for 9 ♥".into(), true));
+    let b = the_box_of(&world, &w);
+    assert_eq!(b.name, "Fitted for 9 ♥");
+    assert_eq!(b.buttons[0].target, Target::Undo);
+    let out = lines(world.step(&mut w, &[Act::Press(Target::Undo)]));
+    assert_eq!(out, ["workshop.undo"]);
+    world.step(&mut w, &[Act::Right, Act::Confirm]);
+    assert_eq!(the_box_of(&world, &w).buttons[0].target, Target::Buy);
+    // Without a way back it only says what happened.
+    world.offer = Some(("Fitted for 9 ♥".into(), false));
+    world.step(&mut w, &[Act::Press(Target::Tab(0))]);
+    world.step(&mut w, &[Act::OpenRow(RowId::Wheels, None)]);
+    assert!(the_box_of(&world, &w).buttons.is_empty());
+}
+
+/// Short of hearts, signed out and offline: everything can be tried on, the
+/// button says why it buys nothing.
+#[test]
+fn the_button_says_why_it_buys_nothing() {
+    for (access, hearts, label, line) in [
+        (Access::Open, 10, "short", None),
+        (Access::SignedOut, 5000, "Sign in", Some("account signin")),
+        (Access::Offline, 5000, "Offline", None),
+    ] {
+        let (mut world, mut w) = on(RowId::Wheels, None, hearts);
+        world.access = access;
+        world.step(&mut w, &[Act::Right, Act::Confirm]);
+        let b = the_box_of(&world, &w);
+        assert!(b.buttons[0].label.contains(label), "{b:?}");
+        let out = lines(world.step(&mut w, &[Act::Action]));
+        assert_eq!(out.first().map(String::as_str), line, "{access:?}");
+        // A press on a colour or a free thing keeps nothing either there.
+        if access != Access::Open {
+            world.step(&mut w, &[Act::OpenRow(RowId::Frame, Some(GroupId::Paint))]);
+            let out = world.step(&mut w, &[Act::Right, Act::Confirm]);
+            assert!(out.is_empty(), "{access:?}: {out:?}");
+        }
+    }
+}
+
+/// A part of another bike: its picture says so, the box names the bike, a
+/// press takes nothing, the button is *Move it here*.
+#[test]
+fn a_part_of_another_bike_moves_by_its_button() {
+    let (mut world, _) = on(RowId::Wheels, None, 5000);
+    let cat = ocw_assets::shipped::catalogue();
+    let other = world.wallet.get("Ann").unwrap().bikes[1].id.clone();
+    world
+        .wallet
+        .buy(cat, "Ann", &other, "tyres.road.performance")
+        .unwrap();
+    let mut w = world.open();
+    world.step(&mut w, &[Act::OpenRow(RowId::Wheels, None)]);
+    let t = named(&world, &w, "tyres.road.performance");
+    assert!(world.step(&mut w, &[Act::Press(t)]).is_empty());
+    let b = the_box_of(&world, &w);
+    assert!(b.place.as_deref().unwrap().starts_with("Now on: "), "{b:?}");
+    assert_eq!(b.buttons[0].label, "Move it here");
+    let out = lines(world.step(&mut w, &[Act::Action]));
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(
+        out[0].contains("tyres") || out[0].contains("equip"),
+        "{out:?}"
+    );
+}
+
+/// A free choice and a colour are on at once: one press, one line, and the
+/// marker's colour shows before.
+#[test]
+fn colours_and_free_choices_are_put_on_by_the_press() {
+    let (world, mut w) = on(RowId::Frame, Some(GroupId::Paint), 0);
+    let worn = world.with_ctx(&w, |w, c| w.stand_look(c));
+    world.step(&mut w, &[Act::Right]);
+    assert_ne!(world.with_ctx(&w, |w, c| w.stand_look(c)), worn, "shown");
+    let out = lines(world.step(&mut w, &[Act::Confirm]));
+    assert!(out[0].starts_with("workshop.paint "), "{out:?}");
+    let (world, mut w) = on(RowId::Beard, Some(GroupId::Char(CharSlot::Beard)), 0);
+    let t = Target::Choice {
+        group: index(RowId::Beard, GroupId::Char(CharSlot::Beard)),
+        at: 3,
+    };
+    assert!(world.step(&mut w, &[Act::Hover(Some(t))]).is_empty());
+    let shown = world.with_ctx(&w, |w, c| w.rider_look(c).0.character.beard);
+    assert_eq!(shown, 3);
+    let out = lines(world.step(&mut w, &[Act::Press(t)]));
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].starts_with("character --beard"), "{out:?}");
+}
+
+/// `out` is the one line that keeps race number `n`.
+fn is_number(out: &[String], n: u16) -> bool {
+    matches!(out, [l] if l.starts_with("kit.design ") && l.contains(&format!("--number {n} ")))
+}
+
+/// The race number: digits, the eraser, none, more digits than fit; kept by
+/// Enter, or when it rests; Back forgets one half typed. Held ← / → runs,
+/// by tens after a while, and stops at the ends.
+#[test]
+fn the_race_number_is_typed_stepped_and_held() {
+    let (world, mut w) = on(RowId::Jersey, Some(GroupId::Number), 0);
+    let group = index(RowId::Jersey, GroupId::Number);
+    assert_eq!(mark(&w), Target::Value(group));
+    let n = |w: &Workshop| world.with_ctx(w, |w, c| w.rider_look(c).0.design.number);
+    let out = world.step(
+        &mut w,
+        &[Act::Digit(4), Act::Digit(2), Act::Digit(7), Act::Digit(9)],
+    );
+    assert!(out.is_empty());
+    assert_eq!(n(&w), 427);
+    world.step(&mut w, &[Act::Erase]);
+    assert_eq!(n(&w), 42);
+    let out = lines(world.step(&mut w, &[Act::Confirm]));
+    assert!(is_number(&out, 42), "{out:?}");
+    // Rested.
+    world.step(&mut w, &[Act::Right]);
+    let out = lines(world.settle(&mut w));
+    // (The world of this test keeps nothing: none is on.)
+    assert!(is_number(&out, 1), "{out:?}");
+    // Half typed and Back: nothing, and the page is still open.
+    world.step(&mut w, &[Act::Digit(5)]);
+    assert!(world.step(&mut w, &[Act::Back]).is_empty());
+    assert_eq!(n(&w), 0);
+    assert_eq!(view(&world, &w).title.as_deref(), Some("Jersey"));
+    world.step(&mut w, &[Act::Press(Target::Value(group)), Act::Digit(7)]);
+    assert!(world.step(&mut w, &[Act::Press(Target::Back)]).is_empty());
+    assert_eq!(
+        (n(&w), view(&world, &w).buy),
+        (0, None),
+        "the keys' Back too"
+    );
+    // Held.
+    let hold = |dir, tens| Act::Hold(super::super::input::HoldStep { dir, tens });
+    world.step(&mut w, &[hold(1, false), hold(1, true), hold(1, true)]);
+    assert_eq!(n(&w), 20);
+    world.step(&mut w, &[hold(-1, true), hold(-1, true), hold(-1, true)]);
+    assert_eq!(n(&w), 0, "stops at none");
+    // The on-screen keys: until OK, however long it takes.
+    world.step(&mut w, &[Act::NumberOk]);
+    world.step(&mut w, &[Act::Press(Target::Value(group))]);
+    assert!(the_box_of(&world, &w).keys);
+    let key = |k| Act::Press(Target::Key(k));
+    world.step(&mut w, &[key(NumberKey::Digit(8))]);
+    assert!(world.settle(&mut w).is_empty());
+    let out = lines(world.step(&mut w, &[key(NumberKey::Ok)]));
+    assert!(is_number(&out, 8), "{out:?}");
+    assert!(view(&world, &w).buy.is_none());
+}
+
+/// The marker reaches every target of every page with the arrows alone, in
+/// both window shapes; ‹ › turn the sheets, and every choice is on one.
+#[test]
+fn the_arrows_reach_everything() {
+    for size in [Vec2::new(1280.0, 720.0), Vec2::new(390.0, 844.0)] {
+        for row in Tab::ALL.into_iter().flat_map(|t| t.rows(answers())) {
+            if row.opens().is_some() {
+                continue;
+            }
+            let (mut world, mut w) = on(*row, None, 0);
+            world.size = size;
+            world.step(&mut w, &[Act::Press(Target::More)]);
+            // Breadth first over the marker's places.
+            let v = view(&world, &w);
+            let want: Vec<Target> = (page_lines(&v).into_iter().flatten())
+                .filter(|t| {
+                    matches!(
+                        t,
+                        Target::Choice { .. } | Target::Value(_) | Target::Field(_)
+                    )
+                })
+                .collect();
+            // (What the marker knows is what can be pressed.)
+            let names: Vec<_> = want.iter().map(|t| t.name()).collect();
+            for (n, _) in v.targets() {
+                if ["choice:", "value:"].iter().any(|k| n.starts_with(k)) {
+                    assert!(names.contains(&n), "{row:?}: {n}");
+                }
+            }
+            let mut seen = vec![mark(&w)];
+            let mut open = seen.clone();
+            while let Some(at) = open.pop() {
+                for a in [Act::Up, Act::Down, Act::Left, Act::Right] {
+                    if matches!(at, Target::Value(_)) && matches!(a, Act::Left | Act::Right) {
+                        continue; // changes the value
+                    }
+                    w.page.as_mut().unwrap().mark = at;
+                    let sheets = w.page.as_ref().unwrap().sheets.clone();
+                    world.step(&mut w, &[a]);
+                    let m = mark(&w);
+                    w.page.as_mut().unwrap().sheets = sheets;
+                    if !seen.contains(&m) {
+                        seen.push(m);
+                        open.push(m);
+                    }
+                }
+            }
+            for t in want {
+                assert!(seen.contains(&t), "{row:?} {size}: {t:?} of {seen:?}");
+            }
+        }
+    }
+}
+
+/// Every choice of the hair is on one of its sheets, and turning them goes
+/// round.
+#[test]
+fn the_sheets_hold_every_style() {
+    let (mut world, mut w) = on(RowId::Hair, None, 0);
+    world.size = Vec2::new(390.0, 844.0);
+    let sheet = |world: &World, w: &Workshop| {
+        view(world, w)
+            .blocks
+            .into_iter()
+            .find_map(|b| match b {
+                BlockView::Pictures {
+                    cards,
+                    sheet,
+                    group,
+                    ..
+                } => Some((group, sheet, cards)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (group, (_, of), _) = sheet(&world, &w);
+    assert!(of > 2, "{of}");
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..of {
+        let (_, _, cards) = sheet(&world, &w);
+        seen.extend(cards.iter().map(|c| c.at));
+        world.step(&mut w, &[Act::Press(Target::Sheet { group, by: 1 })]);
+    }
+    assert_eq!(seen.len(), ocw_core::character::HAIR_STYLES.len());
+    assert_eq!(sheet(&world, &w).1.0, 1, "round");
+}

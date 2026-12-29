@@ -10,7 +10,7 @@ use ocw_client::menu::character::{self as menu_ch, Attr};
 use ocw_core::character::HAIR_STYLES;
 use ocw_core::{Finish, KitCut, ProfileId, Rgb, RiderLook};
 
-use super::bench::{self, BenchPage};
+use super::bench;
 use super::designer::{DesignPage, Field};
 use super::order::*;
 use super::picker::{self, CharSlot, Free, Kind, MirrorSlot};
@@ -90,14 +90,7 @@ fn today(kind: &Kind, part: Option<&str>) -> Vec<What> {
     match kind {
         Kind::Paint(c) => vec![What::Paint(*c)],
         Kind::Free(f) => vec![What::Free(*f)],
-        Kind::Pattern(p) => vec![What::Pattern(*p)],
-        Kind::Design(f) => field(*f),
-        Kind::Page(_) => Vec::new(),
-        Kind::Frameset => vec![What::NewBike(part.unwrap().into()), What::With(false)],
-        Kind::Build(_) => vec![What::NewBike(part.unwrap().into()), What::With(true)],
-        Kind::Spare { item } if p.unwrap().slot == Slot::Frame => vec![What::SpareFrame(*item)],
-        Kind::SellBike(id) => vec![What::Bike(id.clone())],
-        Kind::Equipped { .. } | Kind::Owned { .. } | Kind::Shop | Kind::Spare { .. } => {
+        Kind::Equipped { .. } | Kind::Owned { .. } | Kind::Shop => {
             let p = p.unwrap();
             match p.slot {
                 Slot::Glasses if p.is_base() => CharSlot::Glasses
@@ -145,6 +138,19 @@ fn field(f: Field) -> Vec<What> {
     }
 }
 
+/// The colour an item's list had above it.
+fn kit_colour_field(slot: Slot) -> Option<Field> {
+    Some(match slot {
+        Slot::Jersey => Field::First,
+        Slot::Shorts => Field::Shorts,
+        Slot::Socks => Field::Socks,
+        Slot::Gloves => Field::Gloves,
+        Slot::Shoes => Field::Shoes,
+        Slot::Helmet => Field::Helmet,
+        _ => return None,
+    })
+}
+
 /// Everything today's workshop, bench and dressing room offer with `bike`
 /// on the stand.
 fn reachable_today(g: &Garage, bike: &Bike) -> Vec<What> {
@@ -157,7 +163,7 @@ fn reachable_today(g: &Garage, bike: &Bike) -> Vec<What> {
         match m {
             MirrorSlot::Kit(s) => {
                 rows.extend(picker::kit_rows(cat(), g, s));
-                out.extend(picker::kit_colour_field(s).into_iter().flat_map(field));
+                out.extend(kit_colour_field(s).into_iter().flat_map(field));
             }
             MirrorSlot::Char(CharSlot::Glasses) => {
                 rows.extend(picker::glasses_rows(cat(), g));
@@ -170,19 +176,21 @@ fn reachable_today(g: &Garage, bike: &Bike) -> Vec<What> {
             MirrorSlot::TryOn => {}
         }
     }
-    let mut pages = vec![BenchPage::Top];
-    while let Some(p) = pages.pop() {
-        for r in bench::rows(cat(), g, p) {
-            match r.kind {
-                Kind::Page(p) => pages.push(p),
-                // Spare parts of another bike type are on that bike's page.
-                Kind::Spare { .. }
-                    if !super::wallet::fits(cat().get(r.part.as_ref().unwrap()).unwrap(), bike)
-                        && cat().get(r.part.as_ref().unwrap()).unwrap().slot != Slot::Frame => {}
-                _ => rows.push(r),
-            }
+    // The bench: framesets, complete builds, a spare frame on a hook.
+    for f in ocw_core::BikeType::ALL
+        .into_iter()
+        .flat_map(|t| bench::framesets(cat(), t))
+    {
+        out.extend([What::NewBike(f.id.clone()), What::With(false)]);
+        if !bench::complete_build(cat(), f).is_empty() {
+            out.push(What::With(true));
         }
     }
+    out.extend(
+        g.spares()
+            .filter(|i| cat().get(&i.part).is_some_and(|p| p.slot == Slot::Frame))
+            .map(|i| What::SpareFrame(i.id)),
+    );
     out.extend(rows.iter().flat_map(|r| today(&r.kind, r.part.as_deref())));
     out.extend(g.bikes.iter().map(|b| What::Bike(b.id.clone())));
     out

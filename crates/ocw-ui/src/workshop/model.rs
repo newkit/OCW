@@ -1,6 +1,6 @@
 //! The workshop scene as a Bevy-free model (spec §14 Phase 4, 4A, 4B):
 //! the bikes on the stand and the wall, the zones, the camera states, the
-//! swap, the hotspots and the part picker. Input arrives as abstract
+//! swap, the hotspots and the open panel. Input arrives as abstract
 //! [`Act`]s; what the app has to do comes back as [`Out`]: console
 //! command lines (the menu's rule, §3.2.1: menu, console and scripts
 //! share one code path) and leaving.
@@ -10,32 +10,29 @@
 //! wall – stand – bench – mirror; Confirm on a wall bike swaps it onto
 //! the stand ([`SWAP_S`]), on the stand bike goes to the stand view with
 //! the part hotspots; there the directions move between the hotspots in
-//! screen space, LB / RB step through the slots, Confirm opens the
-//! picker. Back goes one level up and leaves from the overview; leaving
-//! applies the changes ([`Out::Leave`]) – never before (4L Q1).
+//! screen space, LB / RB step through the slots, Confirm opens the part's
+//! page ([`super::pages`], 4T). Back goes one level up and leaves from the
+//! overview; leaving applies the changes ([`Out::Leave`]) – never before
+//! (4L Q1).
 //!
 //! The changing corner (W4, spec 4C): Confirm at the mirror opens the
 //! character editor ([`View::Dress`]): the rider stands in front of the
 //! mirror; the directions move between the rider's hotspots (head,
 //! torso, hands, legs, feet) in screen space, LB / RB step through the
 //! slots ([`MirrorSlot::ALL`]: kit and free character slots), Confirm
-//! opens the slot's picker (free choices apply at once as a `character`
-//! line; kit is bought / worn / sold like parts) or, on *Try on the
-//! bike*, puts the rider on the stand bike ([`View::TryOn`]); Back steps
-//! out again. The jersey designer's pages (spec §14 Phase 8 T6) are slots
-//! too: ↑ / ↓ pick a field, ← / → change it on a draft shown live,
-//! Confirm applies the design (a `kit.design` line).
+//! opens the page the slot is on; Back steps out again.
 
 use bevy::math::{Vec2, Vec3};
 use ocw_assets::parts::{Catalogue, Slot};
 use ocw_assets::workshop::Layout;
 use ocw_core::Rgb;
 
-use super::bench::{self, BenchPage};
 use super::camera::{self, CameraMachine, Orbit, Pose, Poses, View};
 use super::input::Act;
 use super::nav::{self, Dir, Rect};
-use super::picker::{self, Kind, MirrorSlot, Picker, Region, Section};
+use super::order::{Access, GroupId, RowId, What};
+use super::pages::{self, Open};
+use super::picker::{MirrorSlot, Region, Section};
 use super::wallet::{Bike, Garage};
 
 /// Length of the bike swap (s): the stand's bike back onto its hook, the
@@ -56,10 +53,6 @@ impl Swap {
         (self.t / SWAP_S).clamp(0.0, 1.0)
     }
 }
-
-/// Where the picker's panel starts (a share of the window's width; the
-/// renderer's panel is 40 vw wide, 1.5 vw from the right).
-pub const PANEL_LEFT: f32 = 0.58;
 
 /// What the app does after an update.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +94,12 @@ pub struct Ctx<'a> {
     pub look: ocw_core::RiderLook,
     /// The standing rider's hotspots (world; [`Region::ALL`] order).
     pub rider_spots: &'a [Vec3],
+    /// Whether the rider may change things here (4T).
+    pub access: Access,
+    /// A purchase can be taken back.
+    pub undo: bool,
+    /// What the last purchase did, and whether it can still be taken back.
+    pub offer: Option<(&'a str, bool)>,
 }
 
 /// The dressing room's state (spec 4C, W4; the tabs since v7.96).
@@ -248,7 +247,10 @@ pub struct Workshop {
     pub zone: Zone,
     pub swap: Option<Swap>,
     pub hotspot: usize,
-    pub picker: Option<Picker>,
+    /// The open panel (4T).
+    pub page: Option<Open>,
+    /// Lines and steps of this frame, in their order.
+    pub(super) later: Vec<Out>,
     /// A short text for the bench / mirror / "+" (or after an action).
     pub caption: Option<String>,
     pub cam: CameraMachine,
@@ -299,10 +301,6 @@ pub struct Workshop {
     /// keys or left gamepad stick)"). `None`: the one nearest the middle
     /// once the camera stops.
     pub room_sel: Option<RoomItem>,
-    /// A picker just opened by a selection while the camera flies to its
-    /// item: it shows in the flight's last third (not while stepping
-    /// through an open picker's items).
-    pub landing: bool,
     /// The dressing room's "‹ Workshop" has the focus of the keys and the
     /// pad (the arrows reach it from the body's markers; Enter / Ⓐ flies
     /// to the room; spec 4C *Back to the workshop*).
@@ -472,7 +470,8 @@ impl Station {
         match view {
             View::Overview => Station::Overview,
             View::Wall(_) => Station::Wall,
-            View::Stand | View::Part(_) => Station::Stand,
+            View::Page(shot) if shot.of_the_rider() => Station::Mirror,
+            View::Stand | View::Part(_) | View::Page(_) => Station::Stand,
             View::Bench => Station::Bench,
             View::Mirror | View::Dress { .. } | View::TryOn => Station::Mirror,
             View::PhotoWall | View::Photo(_) => Station::Overview,
@@ -496,6 +495,7 @@ impl Workshop {
             scale: 1.0,
             yaw: 0.0,
             aspect: 16.0 / 9.0,
+            zoom: 1.0,
         }
         .pose(View::Overview, &orbit);
         Self {
@@ -506,7 +506,8 @@ impl Workshop {
             zone: Zone::Stand,
             swap: None,
             hotspot: 0,
-            picker: None,
+            page: None,
+            later: Vec::new(),
             caption: None,
             cam: CameraMachine::new(View::Overview, at),
             orbit,
@@ -523,7 +524,6 @@ impl Workshop {
             arrived: None,
             aspect: 16.0 / 9.0,
             room_sel: None,
-            landing: false,
             to_workshop_focus: false,
             to_dressing_focus: false,
             go_ride_focus: false,
@@ -535,12 +535,26 @@ impl Workshop {
         self.view() == View::TryOn
     }
 
-    /// The character corner is open: editor, picker there, or trying on.
+    /// The character corner is open: editor, a page of the rider, or trying on.
     pub fn dressing(&self) -> bool {
-        matches!(self.view(), View::Dress { .. } | View::TryOn)
+        match self.view() {
+            View::Dress { .. } | View::TryOn => true,
+            View::Page(shot) => shot.of_the_rider(),
+            _ => false,
+        }
     }
 
-    fn dress_view(&self) -> View {
+    /// How the standing rider is turned (rad about the vertical): at the
+    /// mirror to the glass, beside the panel to the camera.
+    pub fn rider_yaw(&self) -> f32 {
+        self.dress.yaw
+            + match self.view() {
+                View::Page(shot) if shot.of_the_rider() => shot.yaw(),
+                _ => 0.0,
+            }
+    }
+
+    pub(super) fn dress_view(&self) -> View {
         View::Dress {
             front: self.front_view,
             face: false,
@@ -548,55 +562,10 @@ impl Workshop {
         }
     }
 
-    /// The bare head at the mirror (spec §14 Phase 4, 4N Q28): while a
-    /// hair, facial-hair, face or glasses slot is chosen in the editor
-    /// (not the helmet's and the cap's: they show the helmet), the helmet
-    /// hangs on its hook.
+    /// The helmet hangs on its hook (spec 14 Phase 4, 4N Q28): on the pages
+    /// of the head, but the helmet's own.
     pub fn helmet_off(&self) -> bool {
-        use picker::CharSlot as C;
-        matches!(self.view(), View::Dress { .. })
-            && matches!(
-                self.dress.slot(),
-                MirrorSlot::Char(
-                    C::Hair
-                        | C::HairColour
-                        | C::Greying
-                        | C::Hairline
-                        | C::Moustache
-                        | C::Beard
-                        | C::FacialHairColour
-                        | C::Face
-                        | C::Eyes
-                        | C::Age
-                        | C::Glasses
-                        | C::GlassesFrame
-                        | C::Skin
-                        | C::FaceSlider
-                        | C::Lips
-                        | C::Eyeliner
-                        | C::Fringe
-                        | C::HairTie
-                ) | MirrorSlot::Kit(Slot::Lens)
-            )
-    }
-
-    /// The editor's view now: the face close-up while a picker of a head
-    /// slot is open (spec §14 Phase 4, 4N), else the whole rider.
-    fn dress_view_now(&self) -> View {
-        let open = self.picker.is_some();
-        let face = open && self.dress.slot().frames_face();
-        // The selected body part framed while its picker is open (the
-        // user, 2026-12-01: "and when selected, have the camera fly
-        // there"): the torso, the hands, the legs, the feet.
-        let part = (open && !face)
-            .then(|| self.dress.slot().region())
-            .flatten()
-            .and_then(|r| Region::ALL.iter().position(|x| *x == r));
-        View::Dress {
-            front: self.front_view,
-            face,
-            part,
-        }
+        self.dressing() && self.panel_shows() && self.bare_head().0
     }
 
     /// The rider hotspots' screen positions as drawn: moved apart where
@@ -616,19 +585,9 @@ impl Workshop {
 
     /// The part of the rider under `at` (4C *Dressing room*, v7.96: a
     /// click anywhere on the torso, the legs … – the nearest hotspot within
-    /// a seventh of the rider's height on the screen; not under the open
-    /// picker's panel on the right).
+    /// a seventh of the rider's height on the screen; not under the panel).
     pub fn rider_hit(&self, ctx: &Ctx, at: Vec2) -> Option<usize> {
-        // Not under the open picker: on the right, or on an upright phone
-        // below the rider.
-        let upright = ctx.size.y > ctx.size.x;
-        if self.picker.is_some()
-            && (if upright {
-                at.y > ctx.size.y * ocw_render::workshop::PORTRAIT_PANEL_TOP
-            } else {
-                at.x > ctx.size.x * PANEL_LEFT
-            })
-        {
+        if self.on_panel(ctx, at) {
             return None;
         }
         let points = self.rider_points(ctx);
@@ -650,95 +609,22 @@ impl Workshop {
         )
     }
 
-    /// Opens the picker of the editor's slot (not *Try on the bike*).
-    fn open_mirror_picker(&mut self, ctx: &Ctx) {
-        let look = ocw_core::RiderLook {
-            character: ctx.character,
-            ..ctx.look
-        };
-        self.picker = match self.dress.slot() {
-            MirrorSlot::Char(picker::CharSlot::Glasses) => Some(Picker::glasses(
-                picker::glasses_rows(ctx.cat, ctx.garage),
-                &look,
-            )),
-            MirrorSlot::Char(c) => Some(Picker::character(c, &look)),
-            MirrorSlot::Kit(slot) => Some(Picker::kit(
-                slot,
-                picker::kit_rows(ctx.cat, ctx.garage, slot),
-                look,
-            )),
-            MirrorSlot::Design(page) => Some(Picker::designer(page, look)),
-            MirrorSlot::Pattern => Some(Picker::patterns(look)),
-            MirrorSlot::TryOn => None,
-        };
-    }
-
-    /// The draft look of the jersey designer, a colour row or the jersey
-    /// designs (shown on the rider), if open.
-    pub fn design_preview(&self) -> Option<ocw_core::RiderLook> {
-        self.picker.as_ref()?.draft_look()
-    }
-
-    /// The look the rider shows now (spec 4C): the character with the
-    /// picker's focused free choice, and the worn kit's models with the
-    /// focused kit row in its slot (the live preview).
-    pub fn rider_look(&self, ctx: &Ctx) -> (ocw_core::Character, Vec<String>) {
-        self.rider_look_with(ctx, self.picker.as_ref().and_then(|p| p.focused()))
-    }
-
-    /// [`Self::rider_look`] with the picker's row `row` instead of the
-    /// focused one (the picture of each tile, spec §14 Phase 4, 4N).
-    pub fn rider_look_with(
-        &self,
-        ctx: &Ctx,
-        row: Option<&picker::Row>,
-    ) -> (ocw_core::Character, Vec<String>) {
-        let mut character = ctx.character;
-        // A lens chosen on the glasses' colour row (v7.96), live.
-        if let Some(d) = self.design_preview() {
-            character.lens = d.character.lens;
-        }
-        let mut kit: Vec<(Slot, String)> = Slot::KIT
-            .into_iter()
-            .filter_map(|s| {
-                let p = ctx.garage.kit_on(ctx.cat, s)?;
-                (!p.is_base()).then(|| (s, p.model.clone()))
-            })
-            .collect();
-        // A fixed lens chosen on the colour row: without the self-tinting
-        // one, which it replaces (4C).
-        if self
-            .picker
-            .as_ref()
-            .is_some_and(|p| p.character == Some(picker::CharSlot::Glasses) && p.on_swatches())
-        {
-            kit.retain(|(s, _)| *s != Slot::Lens);
-        }
-        if let Some(row) = row {
-            if let Kind::Free(f) = row.kind {
-                character = f.apply(character);
-                // The free glasses instead of a worn pair (4C).
-                if let picker::Free::Glasses(_) = f {
-                    kit.retain(|(s, _)| *s != Slot::Glasses);
-                }
-            } else if let Some(part) = row.part.as_deref().and_then(|id| ctx.cat.get(id))
-                && part.slot.is_kit()
-            {
-                // A lens is shown in glasses: the sport wrap for a rider
-                // without any.
-                if part.slot == Slot::Lens
-                    && character.glasses == 0
-                    && !kit.iter().any(|(s, _)| *s == Slot::Glasses)
-                {
-                    character.glasses = 1;
-                }
-                kit.retain(|(s, _)| *s != part.slot);
-                if !part.is_base() {
-                    kit.push((part.slot, part.model.clone()));
-                }
+    /// Whether `at` is on the open panel: left of its edge, or on an
+    /// upright phone below it.
+    pub fn on_panel(&self, ctx: &Ctx, at: Vec2) -> bool {
+        use ocw_render::workshop_page::{UPRIGHT_TOP, WIDE_RIGHT};
+        self.panel_shows()
+            && if ctx.size.y > ctx.size.x {
+                at.y > ctx.size.y * UPRIGHT_TOP
+            } else {
+                at.x < WIDE_RIGHT / 720.0 * ctx.size.y
             }
-        }
-        (character, kit.into_iter().map(|(_, m)| m).collect())
+    }
+
+    /// The look the rider shows now (spec 4C, 4T): the rider's, with what is
+    /// tried on, and the worn kit's models.
+    pub fn rider_look(&self, ctx: &Ctx) -> (ocw_core::RiderLook, Vec<String>) {
+        self.dressed(ctx, self.page.as_ref().and_then(Open::shown))
     }
 
     pub fn view(&self) -> View {
@@ -752,6 +638,7 @@ impl Workshop {
             scale: self.rider_scale,
             yaw: self.dress.yaw,
             aspect: self.aspect,
+            zoom: self.room_zoom,
         };
         if self.cam.on_start_flight() {
             let p = poses.start_flight(self.cam.progress());
@@ -765,7 +652,7 @@ impl Workshop {
             goal.eye = turned(goal.eye, goal.target, self.room_turn);
         }
         let mut p = self.cam.pose(goal);
-        if self.room_zoom != 1.0 && !matches!(self.cam.view, View::Stand) {
+        if self.room_zoom != 1.0 && !matches!(self.cam.view, View::Stand | View::Page(_)) {
             p.eye = p.target + (p.eye - p.target) * self.room_zoom;
         }
         // Every view, the orbit and the moves between them keep the eye
@@ -775,7 +662,7 @@ impl Workshop {
         p
     }
 
-    fn go(&mut self, view: View, layout: &Layout) {
+    pub(super) fn go(&mut self, view: View, layout: &Layout) {
         self.go_for(view, layout, camera::MOVE_S);
     }
 
@@ -817,8 +704,8 @@ impl Workshop {
         if self.view() == view {
             return;
         }
-        self.picker = None;
         self.caption = None;
+        self.close_page();
         self.plus = false;
         self.zone = Zone::Stand;
         self.focus = self.stand;
@@ -929,20 +816,20 @@ impl Workshop {
 
     /// Whether "Dressing room ›" shows (spec 4C *To the dressing room*):
     /// at the stand and in the room's views, not during the fly-in, not
-    /// over an open picker or dialog (the stand's list lies at the right).
+    /// over the open panel or dialog (the stand's list lies at the right).
     pub fn shows_to_dressing(&self) -> bool {
         matches!(
             self.view(),
             View::Stand | View::Part(_) | View::Overview | View::Wall(_) | View::Bench
         ) && !self.cam.flying_in()
-            && self.picker.is_none()
+            && self.page.is_none()
     }
 
     /// Straight into the dressing room (the stand's and the room's
     /// "Dressing room ›"; the flight of a station).
     pub fn to_dressing(&mut self, layout: &Layout) {
-        self.picker = None;
         self.caption = None;
+        self.close_page();
         self.plus = false;
         self.zone = Zone::Mirror;
         let v = self.dress_view();
@@ -951,7 +838,7 @@ impl Workshop {
 
     /// Whether the garage door's "Go Ride! 🚴🏻" shows (spec 4C *Go
     /// Ride*): where "Dressing room ›" shows – the stand and the room's
-    /// views, not during the fly-in, not over an open picker – and only
+    /// views, not during the fly-in, not over the open panel – and only
     /// with a ride behind the scene (not opened from the account page).
     pub fn shows_go_ride(&self) -> bool {
         self.shows_to_dressing() && !self.page_back
@@ -1059,18 +946,18 @@ impl Workshop {
                     self.start_swap(i, l);
                 } else {
                     self.zone = Zone::Wall;
-                    self.picker = None;
+                    self.close_page();
                     self.go_for(View::Wall(i), l, camera::FLY_S);
                     self.room_sel = Some(RoomItem::Bike(i));
                 }
             }
             RoomItem::Plus => {
                 self.plus = true;
-                self.open_catalogue(true, ctx);
+                self.open_my_bikes(ctx);
             }
             RoomItem::Bench => {
                 if self.view() == View::Bench {
-                    self.open_catalogue(false, ctx);
+                    self.open_my_bikes(ctx);
                 } else {
                     self.go_station(Station::Bench, l);
                     self.enter_zone_caption(Zone::Bench);
@@ -1088,7 +975,7 @@ impl Workshop {
                 }
             }
             RoomItem::PhotoWall => {
-                self.picker = None;
+                self.close_page();
                 self.go_for(View::PhotoWall, l, camera::FLY_S);
             }
         }
@@ -1157,10 +1044,10 @@ impl Workshop {
     }
 
     /// Flies to station `st` (a tap on it, Enter on its focus, scripts):
-    /// its view, the picker closed.
+    /// its view, the panel closed.
     pub fn go_station(&mut self, st: Station, layout: &Layout) {
-        self.picker = None;
         self.caption = None;
+        self.close_page();
         match st {
             Station::Overview => {
                 self.focus = self.stand;
@@ -1196,16 +1083,13 @@ impl Workshop {
         }
     }
 
-    fn stand_bike<'g>(&self, g: &'g Garage) -> Option<&'g Bike> {
+    pub(super) fn stand_bike<'g>(&self, g: &'g Garage) -> Option<&'g Bike> {
         g.bike(self.bikes.get(self.stand)?)
     }
 
     /// Advances time: the camera move, the orbit's inertia, the swap.
     pub fn tick(&mut self, dt: f32) -> Vec<Out> {
         self.cam.update(dt);
-        if !self.cam.moving() || self.cam.progress() >= 2.0 / 3.0 {
-            self.landing = false;
-        }
         // The station's name: from the arrival on, for LABEL_S.
         if let Some((name, t)) = self.arrived {
             self.arrived = if self.cam.moving() {
@@ -1219,7 +1103,8 @@ impl Workshop {
             };
         }
         self.orbit.update(dt);
-        let mut out = Vec::new();
+        self.tick_page(dt);
+        let mut out = std::mem::take(&mut self.later);
         if let Some(s) = &mut self.swap {
             s.t += dt;
             if s.t >= SWAP_S {
@@ -1266,14 +1151,10 @@ impl Workshop {
     /// The caption a zone shows when it is entered (the bench, the mirror).
     fn enter_zone_caption(&mut self, z: Zone) {
         self.caption = match z {
-            Zone::Bench => Some(
-                "The bench: Confirm for the catalogue – framesets as new bikes, complete builds, the spare parts on the shelf, selling a bike."
-                    .into(),
-            ),
-            Zone::Mirror => Some(
-                "The changing corner: Confirm to dress your rider – body, skin, face, hair, glasses (free) and kit (hearts) – and to try it on the bike."
-                    .into(),
-            ),
+            Zone::Bench => {
+                Some("The bench: Confirm for your bikes – a new one, selling, repairs.".into())
+            }
+            Zone::Mirror => Some("The changing corner: Confirm to dress your rider.".into()),
             _ => None,
         };
     }
@@ -1298,23 +1179,18 @@ impl Workshop {
                 self.go(View::Overview, layout);
             }
             Zone::Bench => {
-                self.caption = Some(
-                    "The bench: Confirm for the catalogue – framesets as new bikes, complete builds, the spare parts on the shelf, selling a bike."
-                        .into(),
-                );
+                self.caption =
+                    Some("The bench: Confirm for your bikes – a new one, selling, repairs.".into());
                 self.go(View::Bench, layout);
             }
             Zone::Mirror => {
-                self.caption = Some(
-                    "The changing corner: Confirm to dress your rider – body, skin, face, hair, glasses (free) and kit (hearts) – and to try it on the bike."
-                        .into(),
-                );
+                self.caption = Some("The changing corner: Confirm to dress your rider.".into());
                 self.go(View::Mirror, layout);
             }
         }
     }
 
-    fn start_swap(&mut self, to: usize, layout: &Layout) {
+    pub(super) fn start_swap(&mut self, to: usize, layout: &Layout) {
         if to == self.stand || to >= self.bikes.len() {
             return;
         }
@@ -1325,6 +1201,9 @@ impl Workshop {
         });
         self.zone = Zone::Stand;
         self.go(View::Overview, layout);
+        if let Some(o) = &mut self.page {
+            o.preview = None;
+        }
     }
 
     fn open_stand(&mut self, layout: &Layout) {
@@ -1334,18 +1213,18 @@ impl Workshop {
         self.go(View::Stand, layout);
     }
 
-    fn open_picker(&mut self, ctx: &Ctx) {
-        let Some((slot, anchor)) = ctx.anchors.get(self.hotspot).copied() else {
-            return;
-        };
-        let Some(bike) = self.stand_bike(ctx.garage) else {
-            return;
-        };
-        self.picker = Some(Picker::new(
-            slot,
-            picker::rows(ctx.cat, ctx.garage, bike, slot),
-        ));
-        self.go(View::Part(anchor), ctx.layout);
+    /// The page of the marked part of the stand's bike.
+    fn open_part(&mut self, ctx: &Ctx) {
+        if let Some((slot, _)) = ctx.anchors.get(self.hotspot) {
+            let (row, group) = pages::row_of_part(*slot);
+            self.open_row(row, Some(group), ctx);
+        }
+    }
+
+    /// *My bikes* with *New bike* unfolded: the bench and the "+" hook (one
+    /// way to buy a bike, 4T).
+    fn open_my_bikes(&mut self, ctx: &Ctx) {
+        self.open_row(RowId::MyBikes, Some(GroupId::NewBike), ctx);
     }
 
     /// The hotspots' screen positions as drawn: moved apart where they
@@ -1392,7 +1271,6 @@ impl Workshop {
             self.aspect = ctx.size.x / ctx.size.y;
         }
         let mut out = Vec::new();
-        let had_picker = self.picker.is_some();
         for a in acts {
             if self.swap.is_some() {
                 // The swap plays out; input waits.
@@ -1402,21 +1280,15 @@ impl Workshop {
             if self.cam.flying_in() && !matches!(a, Act::Point(_)) {
                 self.cam.finish();
             }
-            if let Some(o) = self.act(*a, ctx) {
-                out.push(o);
-            }
-        }
-        if !had_picker && self.picker.is_some() && self.cam.moving() {
-            self.landing = true;
-        }
-        if self.picker.is_none() || !self.cam.moving() || self.cam.progress() >= 2.0 / 3.0 {
-            self.landing = false;
+            let o = self.act(*a, ctx);
+            out.append(&mut self.later);
+            out.extend(o);
         }
         // The hooks follow the garage (a bike bought or sold at the bench).
         self.sync_bikes(ctx.garage);
         // The room's focus: the item nearest the middle once the camera
         // stopped (where the keys and the pad start).
-        if turns_freely(self.view()) && !self.cam.moving() && self.picker.is_none() {
+        if turns_freely(self.view()) && !self.cam.moving() && self.page.is_none() {
             if self.room_sel.is_none() {
                 // The station's own item (the stand bike in the overview,
                 // the bike in front at the wall, the bench, the mirror),
@@ -1436,34 +1308,9 @@ impl Workshop {
         } else if !turns_freely(self.view()) {
             self.room_sel = None;
         }
-        // The picker's rows follow the garage (after a purchase …).
-        let bike = self
-            .bikes
-            .get(self.stand)
-            .and_then(|id| ctx.garage.bike(id));
-        if let Some(p) = &mut self.picker
-            && let Some(page) = p.bench
-        {
-            p.refresh(bench::rows(ctx.cat, ctx.garage, page));
-        } else if let Some(p) = &mut self.picker
-            && p.character == Some(picker::CharSlot::Glasses)
-        {
-            p.refresh(picker::glasses_rows(ctx.cat, ctx.garage));
-        } else if let (Some(p), Some(bike)) = (&mut self.picker, bike)
-            && p.character.is_none()
-            && !p.is_designer()
-            && !p.is_patterns()
-        {
-            p.refresh(picker::rows(ctx.cat, ctx.garage, bike, p.slot));
-        }
         self.hotspot = self.hotspot.min(ctx.anchors.len().saturating_sub(1));
-        // The editor frames the head while a head slot's picker is open.
-        if matches!(self.view(), View::Dress { .. }) {
-            let want = self.dress_view_now();
-            if want != self.view() {
-                self.go(want, ctx.layout);
-            }
-        }
+        // The panel follows the garage (after a purchase …).
+        self.follow_page(ctx);
         out
     }
 
@@ -1522,38 +1369,12 @@ impl Workshop {
         }
     }
 
-    /// Opens a page of the bench catalogue (spec 4D).
-    fn open_bench(&mut self, page: BenchPage, ctx: &Ctx) {
-        let pinned = self.picker.as_ref().and_then(|p| p.pinned.clone());
-        let mut p = Picker::bench(page, bench::rows(ctx.cat, ctx.garage, page));
-        p.pinned = pinned;
-        self.picker = Some(p);
-    }
-
-    /// The bench's catalogue from the bench, or from the "+" hook (the
-    /// camera on the hook, where the new bike will hang).
-    fn open_catalogue(&mut self, from_plus: bool, ctx: &Ctx) {
-        self.caption = None;
-        if from_plus {
-            self.zone = Zone::Wall;
-            self.go(View::Wall(self.bikes.len()), ctx.layout);
-        } else {
-            self.zone = Zone::Bench;
-            self.go(View::Bench, ctx.layout);
-        }
-        self.open_bench(BenchPage::Top, ctx);
-    }
-
-    fn line(&mut self, line: String) -> Option<Out> {
-        self.changed = true;
-        Some(Out::Line(line))
-    }
-
     /// The garage door's "Go Ride! 🚴🏻" (spec 4C *Go Ride*): leaves the
     /// workshop as Back from the overview does – the changes applied – but
     /// into the ride, not the menu.
     pub fn go_ride(&mut self) -> Option<Out> {
-        self.picker = None;
+        self.close_page();
+        self.page = None;
         self.go_ride_focus = false;
         self.leave(Some(GO_RIDE_THEN.into()))
     }
@@ -1569,16 +1390,7 @@ impl Workshop {
     /// no bike, not the open panel (a tap there goes back a step when the
     /// page has the way back, [`Self::page_back`]).
     fn beside(&self, ctx: &Ctx, at: Vec2) -> bool {
-        let upright = ctx.size.y > ctx.size.x;
-        let on_panel = |s: &Self| {
-            s.picker.is_some()
-                && (if upright {
-                    at.y > ctx.size.y * ocw_render::workshop::PORTRAIT_PANEL_TOP
-                } else {
-                    at.x > ctx.size.x * PANEL_LEFT
-                })
-        };
-        if on_panel(self) || self.picker.as_ref().is_some_and(|p| p.dialog.is_some()) {
+        if self.on_panel(ctx, at) || self.page.as_ref().is_some_and(|o| o.ask.is_some()) {
             return false;
         }
         match self.view() {
@@ -1587,13 +1399,13 @@ impl Workshop {
                     && nav::hit_rect(&self.bike_rects(ctx), at) != Some(self.stand)
             }
             View::Part(_) | View::Bench => true,
+            View::Page(shot) if shot.of_the_rider() => self.rider_hit(ctx, at).is_none(),
+            View::Page(_) => nav::hit(&self.hotspot_points(ctx), at, 0.0).is_none(),
             // The dressing room (spec 4C *Back to the workshop*): beside the
-            // body – and, without a picker, beside the room's other
-            // stations seen behind it (a tap there flies there) – goes
-            // back a step: the picker closes, else the room.
+            // body and the room's other stations seen behind it (a tap
+            // there flies there) goes back a step.
             View::Dress { .. } => {
-                self.rider_hit(ctx, at).is_none()
-                    && (self.picker.is_some() || self.station_at(ctx, at).is_none())
+                self.rider_hit(ctx, at).is_none() && self.station_at(ctx, at).is_none()
             }
             // The room: a tap there picks a bike or a zone; never leaves.
             _ => false,
@@ -1605,7 +1417,7 @@ impl Workshop {
         // Backspace takes a digit of the race number away; everywhere else
         // it goes back.
         let a = match a {
-            Act::Erase if !self.picker.as_ref().is_some_and(Picker::on_number) => Act::Back,
+            Act::Erase if !self.panel_shows() => Act::Back,
             a => a,
         };
         // A tap or a click on "Dressing room ›" (at the right edge): the
@@ -1643,7 +1455,12 @@ impl Workshop {
         if self.view().at_wall()
             && !matches!(
                 a,
-                Act::Station(_) | Act::ToDressing | Act::PhotoWall | Act::Section(_)
+                Act::Station(_)
+                    | Act::ToDressing
+                    | Act::PhotoWall
+                    | Act::OpenRow(..)
+                    | Act::OpenTab(_)
+                    | Act::Catalogue { .. }
             )
         {
             return None;
@@ -1658,7 +1475,7 @@ impl Workshop {
                 return self.act(Act::Back, ctx);
             }
             if matches!(a, Act::Back | Act::BackButton)
-                && self.picker.is_none()
+                && self.page.is_none()
                 && matches!(self.view(), View::Overview | View::Wall(_))
             {
                 return self.room.then_some(Out::ToList);
@@ -1667,6 +1484,13 @@ impl Workshop {
         if a == Act::ResetView {
             self.orbit = Orbit::default();
             self.room_zoom = 1.0;
+            if self.page.is_some() {
+                self.dress.yaw = 0.0;
+            }
+            return None;
+        }
+        // The open panel (4T).
+        if self.page_act(a, ctx) {
             return None;
         }
         if self.photo_act(a, ctx) {
@@ -1674,7 +1498,7 @@ impl Workshop {
         }
         match a {
             Act::PhotoWall => {
-                self.picker = None;
+                self.close_page();
                 self.go_for(View::PhotoWall, l, camera::FLY_S);
                 return None;
             }
@@ -1690,7 +1514,7 @@ impl Workshop {
             }
             // A drag turns the room views freely (the stand orbits, the
             // dressing room turns the rider, as before).
-            Act::Orbit(d, _) if turns_freely(self.view()) && self.picker.is_none() => {
+            Act::Orbit(d, _) if turns_freely(self.view()) => {
                 self.room_turn.x += d.x;
                 self.room_turn.y = (self.room_turn.y + d.y).clamp(ROOM_PITCH.0, ROOM_PITCH.1);
                 return None;
@@ -1698,360 +1522,28 @@ impl Workshop {
             _ => {}
         }
         // A pinch (the wheel, + / −) outside the stand's orbit: the room's
-        // zoom – in the dressing room also with its picker open (on the
-        // stand, a part's list keeps the wheel).
+        // zoom, or the page's.
         if let Act::Zoom(z) = a
             && !matches!(self.view(), View::Stand)
-            && (self.picker.is_none() || matches!(self.view(), View::Dress { .. }))
-            && self.picker.as_ref().is_none_or(|p| p.dialog.is_none())
         {
             self.room_zoom = (self.room_zoom * 0.88f32.powf(z)).clamp(ROOM_ZOOM.0, ROOM_ZOOM.1);
             return None;
         }
-        if let Act::Catalogue { plus } = a {
-            self.picker = None;
-            self.plus = plus;
-            self.open_catalogue(plus, ctx);
-            if plus {
-                self.room_sel = Some(RoomItem::Plus);
-            }
-            return None;
-        }
-        // The dressing room's tabs and the body (4C *Dressing room*,
-        // v7.96): a tab, a slot of the tab, Tab / LT / RT, a click on a
-        // part of the rider – also while a picker is open (not over its
-        // dialog).
-        if matches!(self.view(), View::Dress { .. })
-            && self.picker.as_ref().is_none_or(|p| p.dialog.is_none())
-        {
-            match a {
-                Act::Section(i) if i < Section::ALL.len() => {
-                    self.dress.select_section(i);
-                    self.dress_open(ctx);
-                    return None;
-                }
-                Act::Tab(i) => {
-                    self.dress.select_slot(i);
-                    self.dress_open(ctx);
-                    return None;
-                }
-                Act::SectionPrev | Act::SectionNext => {
-                    let d = if a == Act::SectionNext { 1 } else { -1 };
-                    self.dress.step_section(d);
-                    // Try on the bike only by its tab or Confirm.
-                    if self.dress.section() == Section::TryOn {
-                        self.dress.step_section(d);
-                    }
-                    self.dress_open(ctx);
-                    return None;
-                }
-                Act::Activate(at) if self.picker.is_some() => {
-                    if let Some(i) = self.rider_hit(ctx, at) {
-                        self.dress.focus(i);
-                        self.dress_open(ctx);
-                    }
-                    return None;
-                }
-                Act::Point(at) if self.picker.is_some() => {
-                    if let Some(i) = self.rider_hit(ctx, at) {
-                        self.dress.hotspot = i;
-                    }
-                    return None;
-                }
-                _ => {}
-            }
-        }
-        // The picker and its dialog.
-        if let Some(p) = &mut self.picker {
-            if let Some(d) = &mut p.dialog {
-                let n = d.buttons.len();
-                match a {
-                    Act::Up | Act::Left => d.focus = (d.focus + n - 1) % n,
-                    Act::Down | Act::Right => d.focus = (d.focus + 1) % n,
-                    Act::Button(i) if i < n => {
-                        d.focus = i;
-                        return self.press_dialog();
-                    }
-                    Act::Confirm => return self.press_dialog(),
-                    Act::Back | Act::BackButton => p.dialog = None,
-                    _ => {}
-                }
+        match a {
+            Act::Catalogue { plus } => {
+                self.plus = plus;
+                self.open_my_bikes(ctx);
                 return None;
             }
-            // The bench catalogue (spec 4D): pages, then the dialogs.
-            if let Some(page) = p.bench {
-                match a {
-                    Act::Up => p.step(-1),
-                    Act::Down => p.step(1),
-                    Act::Row(i) if i < p.rows.len() => p.focus = i,
-                    Act::Compare => p.toggle_pin(),
-                    Act::Confirm | Act::Action | Act::RowClick(_) => {
-                        if let Act::RowClick(i) = a {
-                            if i >= p.rows.len() {
-                                return None;
-                            }
-                            p.focus = i;
-                        }
-                        if let Some(Kind::Page(next)) = p.focused().map(|r| r.kind.clone()) {
-                            self.open_bench(next, ctx);
-                        } else {
-                            self.open_dialog(ctx);
-                        }
-                    }
-                    Act::Back | Act::BackButton => match page.parent() {
-                        Some(up) => {
-                            self.open_bench(up, ctx);
-                            if let Some(p) = &mut self.picker {
-                                // The row of the page we came from.
-                                p.focus = p
-                                    .rows
-                                    .iter()
-                                    .position(|r| r.kind == Kind::Page(page))
-                                    .unwrap_or(0);
-                            }
-                        }
-                        None => self.picker = None,
-                    },
-                    _ => {}
-                }
+            Act::OpenRow(row, group) => {
+                self.open_row(row, group, ctx);
                 return None;
             }
-            // A kit picker's swatch row above its tiles (4N Q30 (a)): the
-            // arrows move between the row and the tiles and along each,
-            // the selected colour shows live on the rider; Confirm on the
-            // row applies it (free), the pointer's hover selects, a click
-            // applies.
-            if p.swatches.is_some() {
-                use ocw_client::part_tiles::Dir;
-                let dir = match a {
-                    Act::Up => Some(Dir::Up),
-                    Act::Down => Some(Dir::Down),
-                    Act::Left => Some(Dir::Left),
-                    Act::Right => Some(Dir::Right),
-                    _ => None,
-                };
-                let apply = |w: &mut Self| {
-                    let p = w.picker.as_mut()?;
-                    // The colour only (the focused tile is a preview).
-                    let draft = p.design.map(|(_, l)| l)?;
-                    let field = p.swatches.as_ref()?.field;
-                    // The press makes the colour the rider's (spec 4R).
-                    p.swatch_chosen();
-                    w.caption =
-                        Some("Colour applied – free, looks only, and seen by everyone.".into());
-                    w.line(field.apply_line(&draft))
-                };
-                match a {
-                    _ if dir.is_some() => {
-                        p.step_swatched(dir.expect("checked"));
-                        return None;
-                    }
-                    Act::Swatch(i) => {
-                        p.focus_swatch(i);
-                        return None;
-                    }
-                    Act::SwatchClick(i) => {
-                        p.focus_swatch(i);
-                        return apply(self);
-                    }
-                    Act::Confirm | Act::Action if p.on_swatches() => return apply(self),
-                    Act::Row(i) if i < p.rows.len() => {
-                        p.focus_tile(i);
-                        return None;
-                    }
-                    Act::RowClick(i) if i < p.rows.len() => p.focus_tile(i),
-                    _ => {}
-                }
+            Act::OpenTab(tab) => {
+                self.open_tab(tab);
+                return None;
             }
-            // The jersey designer: ← / → change the focused field.
-            if let Some((_, draft)) = p.design.filter(|_| p.swatches.is_none()) {
-                let on_field = p.design_field().is_some();
-                // A field's value is changed on purpose (← / →, ‹ ›, typed),
-                // never by a hover: it stays a preview while the pointer
-                // moves about – to √, to the on-screen keys – and goes back
-                // to the saved look when another row is chosen or on Back
-                // (spec 4R, 4C *Race number*).
-                if p.is_designer() {
-                    match a {
-                        Act::RowLeave | Act::Compare => return None,
-                        Act::Row(_) if p.keypad || p.field_previewed() => return None,
-                        Act::Back | Act::BackButton if p.keypad => {
-                            p.restore_saved();
-                            p.end_typing();
-                            return None;
-                        }
-                        _ => {}
-                    }
-                }
-                let moves = match a {
-                    Act::Up | Act::Down | Act::RowLeave => true,
-                    Act::Row(i) | Act::RowClick(i) | Act::RowStep(i, _) | Act::RowShow(i) => {
-                        i != p.focus
-                    }
-                    _ => false,
-                };
-                if moves && p.is_designer() {
-                    p.restore_saved();
-                    p.end_typing();
-                }
-                // A press on the row whose value is previewed chooses it,
-                // as Confirm; so does the on-screen OK.
-                let press = match a {
-                    Act::Confirm | Act::Action => on_field,
-                    Act::RowClick(i) => i == p.focus && p.field_previewed(),
-                    Act::NumberOk => {
-                        let changed = p.on_number() && p.field_previewed();
-                        if !changed {
-                            p.end_typing();
-                        }
-                        changed
-                    }
-                    _ => false,
-                };
-                if press {
-                    let number = draft.design.number;
-                    let numbered = p.saved_look.is_some_and(|s| s.design.number != number);
-                    p.saved_look = Some(draft);
-                    p.end_typing();
-                    self.caption = Some(if p.slot.is_kit() {
-                        "Colour applied – free, looks only, and seen by everyone.".into()
-                    } else if numbered && number == 0 {
-                        "No race number any more.".into()
-                    } else if numbered {
-                        format!(
-                            "Race number {number} – on your back and both hips, seen by everyone."
-                        )
-                    } else {
-                        "Design applied – free, and seen by everyone.".into()
-                    });
-                    return self.line(super::designer::line(&draft));
-                }
-                match a {
-                    Act::Left if on_field => {
-                        p.step_design(-1);
-                        return None;
-                    }
-                    Act::Right if on_field => {
-                        p.step_design(1);
-                        return None;
-                    }
-                    // ‹ › of a row step it, as ← / →.
-                    Act::RowStep(i, d)
-                        if i < p.rows.len() && matches!(p.rows[i].kind, Kind::Design(_)) =>
-                    {
-                        p.focus = i;
-                        p.step_design(d);
-                        return None;
-                    }
-                    Act::Digit(d) if p.on_number() => {
-                        p.type_digit(d);
-                        return None;
-                    }
-                    Act::Erase => {
-                        p.erase_digit();
-                        return None;
-                    }
-                    Act::NoNumber if p.on_number() => {
-                        p.clear_number();
-                        return None;
-                    }
-                    Act::Hold(h) if p.on_number() => {
-                        p.hold_number(h);
-                        return None;
-                    }
-                    // A click selects the row; it no longer steps its value
-                    // (spec 4R: stepping is ← / → and ‹ ›, as a preview). On
-                    // the race number it opens the on-screen keys.
-                    Act::RowClick(i)
-                        if i < p.rows.len() && matches!(p.rows[i].kind, Kind::Design(_)) =>
-                    {
-                        p.focus = i;
-                        p.keypad = p.on_number() && !p.keypad;
-                        return None;
-                    }
-                    _ => {}
-                }
-            }
-            match a {
-                // The tiles (spec 4B *Tiles*): the focus moves over the
-                // grid; the stand bike previews the focused tile.
-                Act::Up | Act::Down | Act::Left | Act::Right if p.tiles() => {
-                    use ocw_client::part_tiles::Dir;
-                    p.step_tiles(match a {
-                        Act::Up => Dir::Up,
-                        Act::Down => Dir::Down,
-                        Act::Left => Dir::Left,
-                        _ => Dir::Right,
-                    });
-                }
-                Act::Up => p.step(-1),
-                Act::Down => p.step(1),
-                Act::Row(i) | Act::RowShow(i) if i < p.rows.len() => p.focus = i,
-                Act::RowClick(i) if i < p.rows.len() => {
-                    p.focus = i;
-                    // A free choice's tile applies at once, as Confirm.
-                    if let Some(f) = p.preview_free() {
-                        return self.line(f.line());
-                    }
-                    if let Some(l) = p.pattern_line() {
-                        self.caption =
-                            Some("Jersey design applied – free, and seen by everyone.".into());
-                        return self.line(l);
-                    }
-                    self.open_dialog(ctx);
-                }
-                Act::Confirm | Act::Action => {
-                    // A free choice applies at once (no dialog, nothing to pay).
-                    if let Some(f) = p.preview_free() {
-                        return self.line(f.line());
-                    }
-                    if let Some(l) = p.pattern_line() {
-                        self.caption =
-                            Some("Jersey design applied – free, and seen by everyone.".into());
-                        return self.line(l);
-                    }
-                    self.open_dialog(ctx)
-                }
-                Act::Compare => p.toggle_pin(),
-                // The pointer left the tiles: the previews end and the
-                // rider's own choice is shown again (spec 4R).
-                Act::RowLeave => {
-                    p.restore_saved();
-                    if !p.on_swatches()
-                        && let Some(i) = p.chosen_row(&ctx.look)
-                    {
-                        p.focus_tile(i);
-                    }
-                }
-                Act::SlotPrev | Act::SlotNext if self.dressing() => {
-                    let d = if a == Act::SlotNext { 1 } else { -1 };
-                    self.dress.step(d);
-                    if self.dress.slot() == MirrorSlot::TryOn {
-                        self.dress.step(d);
-                    }
-                    self.open_mirror_picker(ctx);
-                }
-                Act::SlotPrev | Act::SlotNext => {
-                    let n = ctx.anchors.len().max(1);
-                    let d = if a == Act::SlotNext { 1 } else { n - 1 };
-                    self.hotspot = (self.hotspot + d) % n;
-                    self.open_picker(ctx);
-                }
-                Act::Orbit(d, _) if self.dressing() => self.dress.yaw += d.x,
-                Act::Back | Act::BackButton => {
-                    // Leaving the picker restores the equipped part (the
-                    // look: what the rider wears).
-                    self.picker = None;
-                    if self.dressing() {
-                        let v = self.dress_view();
-                        self.go(v, l);
-                    } else {
-                        self.go(View::Stand, l);
-                    }
-                }
-                _ => {}
-            }
-            return None;
+            _ => {}
         }
         match (self.view(), a) {
             // The character editor (spec 4C): Back goes to the room (the
@@ -2125,6 +1617,7 @@ impl Workshop {
                 | View::Mirror
                 | View::Dress { .. }
                 | View::TryOn
+                | View::Page(_)
                 | View::PhotoWall
                 | View::Photo(_)
                 | View::Home
@@ -2168,7 +1661,7 @@ impl Workshop {
                 let d = if a == Act::SlotNext { 1 } else { n - 1 };
                 self.hotspot = (self.hotspot + d) % n;
             }
-            (View::Stand, Act::Confirm) => self.open_picker(ctx),
+            (View::Stand, Act::Confirm) => self.open_part(ctx),
             (View::Stand, Act::Point(at)) => {
                 if let Some(i) = nav::hit(&self.hotspot_points(ctx), at, 0.0) {
                     self.to_dressing_focus = false;
@@ -2179,7 +1672,7 @@ impl Workshop {
             (View::Stand, Act::Activate(at)) => {
                 if let Some(i) = nav::hit(&self.hotspot_points(ctx), at, 0.0) {
                     self.hotspot = i;
-                    self.open_picker(ctx);
+                    self.open_part(ctx);
                 }
             }
             (View::Stand, Act::Orbit(d, dt)) => self.orbit.turn(d, dt),
@@ -2223,10 +1716,10 @@ impl Workshop {
                 };
                 self.enter_zone(z, l);
             }
-            (View::Bench, Act::Confirm) => self.open_catalogue(false, ctx),
+            (View::Bench, Act::Confirm) => self.open_my_bikes(ctx),
             (View::Overview | View::Wall(_), Act::Confirm) => {
                 if self.plus {
-                    self.open_catalogue(true, ctx);
+                    self.open_my_bikes(ctx);
                 } else if self.focus == self.stand {
                     self.open_stand(l);
                 } else {
@@ -2264,21 +1757,10 @@ impl Workshop {
         None
     }
 
-    /// A tab or a slot chosen in the dressing room: its picker (or *Try
-    /// on the bike*).
-    fn dress_open(&mut self, ctx: &Ctx) {
-        self.caption = None;
-        self.dress_confirm(ctx);
-    }
-
-    /// Confirm in the editor: the slot's picker, or *Try on the bike*.
+    /// Confirm in the editor: the page the slot is on.
     fn dress_confirm(&mut self, ctx: &Ctx) {
-        if self.dress.slot() == MirrorSlot::TryOn {
-            self.picker = None;
-            self.go(View::TryOn, ctx.layout);
-        } else {
-            self.open_mirror_picker(ctx);
-        }
+        let (row, group) = pages::row_of_slot(self.dress.slot());
+        self.open_row(row, Some(group), ctx);
     }
 
     fn plus_rect(&self, ctx: &Ctx) -> Option<Rect> {
@@ -2286,33 +1768,8 @@ impl Workshop {
         self.zone_rect(ctx, h.bike.0, Vec3::new(0.4, 0.6, 0.3))
     }
 
-    fn open_dialog(&mut self, ctx: &Ctx) {
-        let Some(bike) = self.stand_bike(ctx.garage) else {
-            return;
-        };
-        let Some(p) = &mut self.picker else { return };
-        let Some(row) = p.focused().cloned() else {
-            return;
-        };
-        p.dialog = if p.bench.is_some() {
-            bench::dialog(ctx.cat, ctx.garage, Some(bike), &row, ctx.balance)
-        } else {
-            picker::dialog(ctx.cat, ctx.garage, bike, p.slot, &row, ctx.balance)
-        };
-        if p.dialog.is_none() && matches!(row.kind, Kind::Shop | Kind::Frameset | Kind::Build(_)) {
-            self.caption = Some("Not enough hearts yet: they are earned by riding.".into());
-        }
-    }
-
-    fn press_dialog(&mut self) -> Option<Out> {
-        let p = self.picker.as_mut()?;
-        let d = p.dialog.take()?;
-        let line = d.buttons.get(d.focus)?.line.clone()?;
-        self.line(line)
-    }
-
     /// The parts' models and paint to show on the stand bike: what is on
-    /// it, with the picker's focused row in its slot (the live preview).
+    /// it, with what is tried on in its slot.
     pub fn stand_look(&self, ctx: &Ctx) -> (Vec<String>, Option<Rgb>) {
         let Some(bike) = self.stand_bike(ctx.garage) else {
             return (Vec::new(), None);
@@ -2325,15 +1782,19 @@ impl Workshop {
             })
             .collect();
         let mut paint = bike.paint();
-        // The bench's rows are no preview on the stand bike (a frameset is
-        // a new bike).
-        if let Some(p) = self.picker.as_ref().filter(|p| p.bench.is_none()) {
-            if let Some(c) = p.preview_paint() {
-                paint = c;
-            } else if let Some(part) = p.preview().and_then(|id| ctx.cat.get(id)) {
-                models.retain(|(s, _)| *s != part.slot);
-                models.push((part.slot, part.model.clone()));
+        let part = |id: &str| ctx.cat.get(id).filter(|p| !p.slot.is_kit());
+        let tried = match self.page.as_ref().and_then(Open::shown) {
+            Some(What::Paint(c)) => {
+                paint = *c;
+                None
             }
+            Some(What::Part(id)) => part(id),
+            Some(What::GearSetsCrank) => self.gear_sets_crank(ctx),
+            _ => None,
+        };
+        if let Some(part) = tried {
+            models.retain(|(s, _)| *s != part.slot);
+            models.push((part.slot, part.model.clone()));
         }
         (models.into_iter().map(|(_, m)| m).collect(), paint)
     }
@@ -2377,15 +1838,21 @@ pub fn inside_room(eye: Vec3, target: Vec3, layout: &Layout) -> Vec3 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::workshop::designer::Field;
+    use crate::workshop::camera::Shot;
     use crate::workshop::wallet::Wallet;
     use ocw_core::ProfileId;
+    use ocw_render::workshop_page::Target;
 
     pub(crate) struct World {
         pub wallet: Wallet,
         pub layout: Layout,
         pub anchors: Vec<(Slot, Vec3)>,
         pub spots: Vec<Vec3>,
+        pub look: ocw_core::RiderLook,
+        pub size: Vec2,
+        pub access: Access,
+        pub undo: bool,
+        pub offer: Option<(String, bool)>,
     }
 
     impl World {
@@ -2410,6 +1877,29 @@ pub(crate) mod tests {
                 layout,
                 anchors,
                 spots,
+                look: ocw_core::RiderLook::default(),
+                size: Vec2::new(1920.0, 1080.0),
+                access: Access::Open,
+                undo: true,
+                offer: None,
+            }
+        }
+
+        pub fn ctx<'a>(&'a self, boxes: &'a [[Vec3; 8]]) -> Ctx<'a> {
+            Ctx {
+                cat: ocw_assets::shipped::catalogue(),
+                garage: self.wallet.get("Ann").unwrap(),
+                balance: self.wallet.balance("Ann"),
+                layout: &self.layout,
+                size: self.size,
+                anchors: &self.anchors,
+                boxes,
+                character: self.look.character,
+                look: self.look,
+                rider_spots: &self.spots,
+                access: self.access,
+                undo: self.undo,
+                offer: self.offer.as_ref().map(|(s, u)| (s.as_str(), *u)),
             }
         }
 
@@ -2440,18 +1930,7 @@ pub(crate) mod tests {
         /// One frame: the actions, then 1/60 s.
         pub fn step(&self, w: &mut Workshop, acts: &[Act]) -> Vec<Out> {
             let boxes = self.boxes(w);
-            let ctx = Ctx {
-                cat: ocw_assets::shipped::catalogue(),
-                garage: self.wallet.get("Ann").unwrap(),
-                balance: self.wallet.balance("Ann"),
-                layout: &self.layout,
-                size: Vec2::new(1920.0, 1080.0),
-                anchors: &self.anchors,
-                boxes: &boxes,
-                character: ocw_core::Character::default(),
-                look: ocw_core::RiderLook::default(),
-                rider_spots: &self.spots,
-            };
+            let ctx = self.ctx(&boxes);
             let mut out = w.update(acts, &ctx);
             out.extend(w.tick(1.0 / 60.0));
             out
@@ -2469,35 +1948,13 @@ pub(crate) mod tests {
         /// `f` with the frame's context.
         pub fn with_ctx<T>(&self, w: &Workshop, f: impl FnOnce(&Workshop, &Ctx) -> T) -> T {
             let boxes = self.boxes(w);
-            let ctx = Ctx {
-                cat: ocw_assets::shipped::catalogue(),
-                garage: self.wallet.get("Ann").unwrap(),
-                balance: self.wallet.balance("Ann"),
-                layout: &self.layout,
-                size: Vec2::new(1920.0, 1080.0),
-                anchors: &self.anchors,
-                boxes: &boxes,
-                character: ocw_core::Character::default(),
-                look: ocw_core::RiderLook::default(),
-                rider_spots: &self.spots,
-            };
+            let ctx = self.ctx(&boxes);
             f(w, &ctx)
         }
 
         pub fn ctx_points(&self, w: &Workshop) -> (Vec<Option<Vec2>>, Vec<Option<Rect>>) {
             let boxes = self.boxes(w);
-            let ctx = Ctx {
-                cat: ocw_assets::shipped::catalogue(),
-                garage: self.wallet.get("Ann").unwrap(),
-                balance: self.wallet.balance("Ann"),
-                layout: &self.layout,
-                size: Vec2::new(1920.0, 1080.0),
-                anchors: &self.anchors,
-                boxes: &boxes,
-                character: ocw_core::Character::default(),
-                look: ocw_core::RiderLook::default(),
-                rider_spots: &self.spots,
-            };
+            let ctx = self.ctx(&boxes);
             (w.hotspot_points(&ctx), w.bike_rects(&ctx))
         }
     }
@@ -2599,221 +2056,115 @@ pub(crate) mod tests {
         );
     }
 
-    /// The face close-up at the mirror (spec §14 Phase 4, 4N): a picker
-    /// of a head slot (helmet, glasses, hair, beard, age …, and the skin)
-    /// frames the head, the body's and the kit's below the head frame the
-    /// whole rider; closing the picker goes back to the whole rider.
+    /// Every slot of the dressing room opens the page it is on, the camera at
+    /// what the page is about: the head for the hair, the face, the glasses
+    /// (the helmet hangs on its hook then, Q28; the glasses are off too
+    /// where the face itself is chosen) and the helmet, the legs, the feet,
+    /// the hands and the torso for theirs.
     #[test]
-    fn head_pickers_frame_the_face_in_the_mirror() {
+    fn every_dressing_room_slot_opens_its_page_with_the_camera_there() {
+        use crate::workshop::picker::CharSlot as C;
         let world = World::new();
         let mut w = world.open();
         world.step(&mut w, &[Act::Station(4)]);
         world.step(&mut w, &[Act::Confirm]);
         world.settle(&mut w);
-        for slot in MirrorSlot::ALL.iter() {
-            if *slot == MirrorSlot::TryOn {
+        for slot in MirrorSlot::ALL {
+            if slot == MirrorSlot::TryOn {
                 continue;
             }
-            assert!(w.dress.set(None, *slot), "{slot:?}");
-            // The helmet off for the hair, the face and the glasses, on for
-            // the helmet's and the cap's own pickers and the rest (Q28).
-            let bare = matches!(
-                slot,
-                MirrorSlot::Char(
-                    picker::CharSlot::Glasses
-                        | picker::CharSlot::GlassesFrame
-                        | picker::CharSlot::Hair
-                        | picker::CharSlot::HairColour
-                        | picker::CharSlot::Greying
-                        | picker::CharSlot::Hairline
-                        | picker::CharSlot::Moustache
-                        | picker::CharSlot::Beard
-                        | picker::CharSlot::FacialHairColour
-                        | picker::CharSlot::Face
-                        | picker::CharSlot::Eyes
-                        | picker::CharSlot::Age
-                        | picker::CharSlot::Skin
-                        | picker::CharSlot::FaceSlider
-                        | picker::CharSlot::Lips
-                        | picker::CharSlot::Eyeliner
-                        | picker::CharSlot::Fringe
-                        | picker::CharSlot::HairTie
-                ) | MirrorSlot::Kit(Slot::Lens)
-            );
-            assert_eq!(w.helmet_off(), bare, "{slot:?}");
+            assert!(w.dress.set(None, slot), "{slot:?}");
+            assert!(!w.helmet_off(), "{slot:?}: no page open");
             world.step(&mut w, &[Act::Confirm]);
-            assert!(w.picker.is_some(), "{slot:?}");
-            assert_eq!(w.helmet_off(), bare, "{slot:?} picker");
-            let face = matches!(
-                slot,
-                MirrorSlot::Kit(Slot::Helmet | Slot::Cap | Slot::Lens)
-                    | MirrorSlot::Char(
-                        picker::CharSlot::Glasses
-                            | picker::CharSlot::GlassesFrame
-                            | picker::CharSlot::Hair
-                            | picker::CharSlot::HairColour
-                            | picker::CharSlot::Greying
-                            | picker::CharSlot::Hairline
-                            | picker::CharSlot::Moustache
-                            | picker::CharSlot::Beard
-                            | picker::CharSlot::FacialHairColour
-                            | picker::CharSlot::Face
-                            | picker::CharSlot::Eyes
-                            | picker::CharSlot::Age
-                            | picker::CharSlot::Skin
-                            | picker::CharSlot::FaceSlider
-                            | picker::CharSlot::Lips
-                            | picker::CharSlot::Eyeliner
-                            | picker::CharSlot::Fringe
-                            | picker::CharSlot::HairTie
-                    )
-            );
-            assert!(
-                matches!(w.view(), View::Dress { front: false, face: f, .. } if f == face),
-                "{slot:?}"
-            );
-            world.settle(&mut w);
-            let pose = w.pose(&world.layout);
-            if face {
-                assert!(
-                    pose.fov < crate::workshop::camera::FOV_Y,
-                    "{slot:?}: closer"
-                );
+            let (row, _) = pages::row_of_slot(slot);
+            let o = w.page.as_ref().unwrap();
+            // (Without a cap or bought glasses there is nothing to choose.)
+            if o.row.is_none() {
+                assert!(o.said.is_some(), "{slot:?}: it says so");
+                world.step(&mut w, &[Act::Back]);
+                continue;
             }
-            // Back closes the picker: the whole rider again.
-            world.step(&mut w, &[Act::Back]);
-            assert!(w.picker.is_none(), "{slot:?}");
-            assert_eq!(
-                w.view(),
-                View::Dress {
-                    front: false,
-                    face: false,
-                    part: None,
-                },
-                "{slot:?}"
+            assert_eq!(o.row, Some(row), "{slot:?}");
+            let glasses = matches!(
+                slot,
+                MirrorSlot::Char(C::Glasses | C::GlassesFrame) | MirrorSlot::Kit(Slot::Lens)
             );
+            let face = matches!(row, RowId::Face | RowId::Eyes | RowId::Hair | RowId::Beard);
+            assert_eq!(w.bare_head(), (face || glasses, face), "{slot:?}");
+            let shot = match w.view() {
+                View::Page(s) => s,
+                v => panic!("{slot:?}: {v:?}"),
+            };
+            let want = match slot {
+                MirrorSlot::Kit(Slot::Shorts) => Shot::Legs,
+                MirrorSlot::Kit(Slot::Socks | Slot::Shoes) => Shot::Feet,
+                MirrorSlot::Kit(Slot::Gloves) => Shot::Hands,
+                MirrorSlot::Kit(Slot::Jersey) | MirrorSlot::Pattern => Shot::Torso,
+                MirrorSlot::Kit(Slot::Helmet | Slot::Lens)
+                | MirrorSlot::Char(C::Glasses | C::Eyes | C::Beard | C::Face) => Shot::Head,
+                MirrorSlot::Char(C::Hair | C::HairColour) => Shot::Hair,
+                _ => shot,
+            };
+            assert_eq!(shot, want, "{slot:?}");
+            world.settle(&mut w);
+            // Back: the list, Back again: the dots, the whole rider.
+            world.step(&mut w, &[Act::Back]);
+            assert_eq!(w.page.as_ref().unwrap().row, None, "{slot:?}");
+            world.step(&mut w, &[Act::Back]);
+            assert!(w.page.is_none(), "{slot:?}");
+            assert!(matches!(w.view(), View::Dress { .. }), "{slot:?}");
             world.settle(&mut w);
         }
     }
 
-    /// The dressing room's body and tabs (4C *Dressing room*, v7.96; the
-    /// user, 2026-12-01: "link that all onto the torso in the dressing
-    /// room"): a click or a tap anywhere on a part of the rider opens its
-    /// choices – the torso the jerseys with their colour, the legs the
-    /// shorts, the feet the socks with their colour, the face the glasses
-    /// with their lenses – also while a picker is open; hovering marks the
-    /// part; a click under the open panel is the panel's; the tabs (a
-    /// click, Tab / LT / RT) and their slots open the rest, the Character
-    /// tab the whole editor; LB / RB walk on through the tabs.
+    /// A click or a tap anywhere on a part of the rider opens its page – the
+    /// torso the jerseys, the legs the shorts, the feet the socks, the face
+    /// the glasses – also while another page is open; hovering marks the
+    /// part and leaves the page; a click on the panel is not the body's.
     #[test]
-    fn a_click_on_the_body_opens_its_choices_and_the_tabs_the_rest() {
+    fn a_click_on_the_body_opens_its_page() {
         let world = World::new();
         let mut w = world.open();
         world.step(&mut w, &[Act::Station(4)]);
         world.step(&mut w, &[Act::Confirm]);
         world.settle(&mut w);
         assert!(matches!(w.view(), View::Dress { .. }));
-        assert_eq!(w.dress.section(), Section::Torso, "the torso's tab first");
         let at = |w: &Workshop, r: Region| {
             let i = Region::ALL.iter().position(|x| *x == r).unwrap();
             world.with_ctx(w, |w, ctx| w.rider_points(ctx))[i].expect("on the screen")
         };
-        let slot_of = |w: &Workshop| w.picker.as_ref().map(|p| (p.slot, p.character));
-        // The torso, a little off its marker (the chest, not the dot).
-        let torso = at(&w, Region::Torso) + Vec2::new(18.0, 30.0);
-        world.step(&mut w, &[Act::Activate(torso)]);
-        let p = w.picker.as_ref().expect("the jerseys");
-        assert_eq!((p.slot, p.character), (Slot::Jersey, None));
-        assert_eq!(p.swatches.as_ref().map(|s| s.field), Some(Field::First));
-        world.settle(&mut w);
-        // Hover on the legs marks them; a click opens the shorts.
+        let row = |w: &Workshop| w.page.as_ref().and_then(|o| o.row);
+        // Hover on the legs marks them.
         let legs = at(&w, Region::Legs);
         world.step(&mut w, &[Act::Point(legs)]);
         assert_eq!(Region::ALL[w.dress.hotspot], Region::Legs);
-        assert_eq!(slot_of(&w), Some((Slot::Jersey, None)), "hover only marks");
-        world.step(&mut w, &[Act::Activate(legs)]);
-        assert_eq!(slot_of(&w), Some((Slot::Shorts, None)));
+        assert_eq!(row(&w), None);
+        // The torso, a little off its marker (the chest, not the dot).
+        let torso = at(&w, Region::Torso) + Vec2::new(18.0, 30.0);
+        world.step(&mut w, &[Act::Activate(torso)]);
+        assert_eq!(row(&w), Some(RowId::Jersey));
         world.settle(&mut w);
-        // The socks' button: the socks and their colour.
-        let feet = at(&w, Region::Socks);
-        world.step(&mut w, &[Act::Activate(feet)]);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(p.slot, Slot::Socks);
-        assert_eq!(p.swatches.as_ref().map(|s| s.field), Some(Field::Socks));
-        world.settle(&mut w);
-        // A click under the panel (right) is not the body's.
-        world.step(&mut w, &[Act::Activate(Vec2::new(1700.0, 600.0))]);
-        assert_eq!(slot_of(&w), Some((Slot::Socks, None)));
-        // The face: the glasses with their lenses (the camera on the head).
-        let face = at(&w, Region::Glasses);
-        world.step(&mut w, &[Act::Activate(face)]);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(p.character, Some(picker::CharSlot::Glasses));
-        assert_eq!(p.swatches.as_ref().map(|s| s.field), Some(Field::Lens));
-        assert_eq!(w.dress.section(), Section::Face);
-        world.settle(&mut w);
-        assert!(matches!(w.view(), View::Dress { face: true, .. }));
-        // A lens on the colour row: live on the rider, Confirm applies.
-        world.step(&mut w, &[Act::Swatch(6)]);
-        let lens = world.with_ctx(&w, |w, ctx| w.rider_look(ctx).0.lens);
-        assert_eq!(lens, Some(ocw_core::character::LENSES[5].1), "live");
-        let out = world.step(&mut w, &[Act::Confirm]);
-        assert_eq!(out, vec![Out::Line("character --lens mirror-blue".into())]);
-        // The tabs: the Character tab is the whole editor.
-        world.step(&mut w, &[Act::Section(0)]);
-        assert_eq!(w.dress.section(), Section::Character);
-        assert_eq!(
-            w.picker.as_ref().unwrap().character,
-            Some(picker::CharSlot::Body)
-        );
-        for (i, s) in Section::Character.slots().iter().enumerate() {
-            world.step(&mut w, &[Act::Tab(i)]);
-            // (The self-tinting lens is bought: a kit slot, last.)
-            if *s == MirrorSlot::Kit(Slot::Lens) {
-                assert_eq!(w.picker.as_ref().unwrap().slot, Slot::Lens);
-                continue;
-            }
-            let MirrorSlot::Char(c) = s else {
-                panic!("{s:?}")
-            };
-            assert_eq!(w.picker.as_ref().unwrap().character, Some(*c), "{s:?}");
+        for (region, want) in [
+            (Region::Legs, RowId::Shorts),
+            (Region::Socks, RowId::Socks),
+            (Region::Glasses, RowId::Glasses),
+            (Region::Helmet, RowId::Helmet),
+        ] {
+            world.step(&mut w, &[Act::Back, Act::Back]);
+            world.settle(&mut w);
+            let p = at(&w, region);
+            world.step(&mut w, &[Act::Activate(p)]);
+            assert_eq!(row(&w), Some(want), "{region:?}");
+            world.settle(&mut w);
         }
-        // Tab (keyboard) / RT (pad): the next tab, its first slot open.
-        world.step(&mut w, &[Act::SectionNext]);
-        assert_eq!(w.dress.section(), Section::Head);
-        assert_eq!(slot_of(&w), Some((Slot::Helmet, None)));
-        world.step(&mut w, &[Act::SectionPrev, Act::SectionPrev]);
-        assert_eq!(w.dress.section(), Section::Feet, "past Try on");
-        // The torso's second slot: the jersey designs with the newk.it kit.
-        let torso = Section::ALL
-            .iter()
-            .position(|s| *s == Section::Torso)
-            .unwrap();
-        world.step(&mut w, &[Act::Section(torso), Act::Tab(1)]);
-        let p = w.picker.as_ref().unwrap();
-        assert!(p.is_patterns());
-        let newkit = p
-            .rows
-            .iter()
-            .position(|r| r.kind == Kind::Pattern(ocw_core::KitPattern::Newkit))
-            .unwrap();
-        world.step(&mut w, &[Act::Row(newkit)]);
-        let shown = w.design_preview().unwrap();
-        assert_eq!(shown.pattern, ocw_core::KitPattern::Newkit, "live");
-        let out = world.step(&mut w, &[Act::RowClick(newkit)]);
-        assert!(
-            matches!(&out[..], [Out::Line(l)] if l.starts_with("kit.design --pattern newkit")),
-            "{out:?}"
-        );
-        // LB / RB walk on into the next tab.
-        let n = Section::Torso.slots().len();
-        world.step(&mut w, &[Act::Tab(n - 1), Act::SlotNext]);
-        assert_eq!(w.dress.section(), Section::Hands);
-        assert_eq!(slot_of(&w), Some((Slot::Gloves, None)));
-        // Back closes the picker; the tabs stay.
-        world.step(&mut w, &[Act::Back]);
-        assert!(w.picker.is_none());
-        assert!(matches!(w.view(), View::Dress { .. }));
+        // From the helmet's page straight to the glasses.
+        let face = at(&w, Region::Glasses);
+        assert!(face.x > 964.0, "right of the panel: {face}");
+        world.step(&mut w, &[Act::Activate(face)]);
+        assert_eq!(row(&w), Some(RowId::Glasses));
+        // A click on the panel is the panel's.
+        world.step(&mut w, &[Act::Activate(Vec2::new(300.0, 500.0))]);
+        assert_eq!(row(&w), Some(RowId::Glasses));
     }
 
     #[test]
@@ -2939,17 +2290,18 @@ pub(crate) mod tests {
             assert!(matches!(w.view(), View::Dress { .. }));
         };
         to_dress(&mut w);
-        // A marker opens its picker; a tap beside closes it, still dressing.
+        // A marker opens its page; taps beside close the page and the list,
+        // still dressing.
         let pts = world.with_ctx(&w, |w, ctx| w.rider_points(ctx));
         world.step(&mut w, &[Act::Activate(pts[2].unwrap())]);
         world.settle(&mut w);
-        assert!(w.picker.is_some());
+        assert!(w.page.is_some());
         let beside = world.with_ctx(&w, |w, ctx| {
             let size = ctx.size;
             [
                 Vec2::new(8.0, 8.0),
                 Vec2::new(size.x - 8.0, 8.0),
-                Vec2::new(8.0, size.y * 0.45),
+                Vec2::new(size.x - 8.0, size.y * 0.45),
             ]
             .into_iter()
             .find(|p| w.beside(ctx, *p))
@@ -2957,9 +2309,12 @@ pub(crate) mod tests {
         let beside = beside.expect("a point beside the body");
         world.step(&mut w, &[Act::Activate(beside)]);
         world.settle(&mut w);
-        assert!(w.picker.is_none());
+        assert_eq!(w.page.as_ref().unwrap().row, None);
+        world.step(&mut w, &[Act::Activate(beside)]);
+        world.settle(&mut w);
+        assert!(w.page.is_none());
         assert!(matches!(w.view(), View::Dress { .. }));
-        // Beside again (no picker): the room, never out of it.
+        // Beside again (no page): the room, never out of it.
         let beside = world.with_ctx(&w, |w, ctx| {
             (0..40)
                 .flat_map(|i| (0..20).map(move |j| (i, j)))
@@ -3006,14 +2361,20 @@ pub(crate) mod tests {
         world.step(&mut w, &[Act::Confirm]);
         world.settle(&mut w);
         assert_eq!(w.view(), View::Stand);
-        // A tap on a marker opens its picker.
+        // A tap on a marker opens its page.
         let (pts, _) = world.ctx_points(&w);
         world.step(&mut w, &[Act::Activate(pts[2].unwrap())]);
-        assert!(w.picker.is_some());
+        assert!(w.page.is_some());
         world.settle(&mut w);
-        // A tap beside the panel and the bike: the picker closes …
+        // A tap on the panel is the panel's; taps beside it and the bike:
+        // the page closes, then the list …
         world.step(&mut w, &[Act::Activate(Vec2::new(30.0, 1000.0))]);
-        assert!(w.picker.is_none());
+        assert!(w.page.as_ref().unwrap().row.is_some());
+        for _ in 0..2 {
+            world.step(&mut w, &[Act::Activate(Vec2::new(1910.0, 1070.0))]);
+            world.settle(&mut w);
+        }
+        assert!(w.page.is_none());
         world.settle(&mut w);
         assert_eq!(w.view(), View::Stand);
         // … a tap on the stand bike (not a marker) stays …
@@ -3153,20 +2514,18 @@ pub(crate) mod tests {
         if to != from {
             assert!(at(&w, to).x < at(&w, from).x, "to the left as seen now");
         }
-        // Enter on the bench flies there; Enter again opens the catalogue.
+        // Enter on the bench flies there; Enter again opens My bikes.
         w.room_sel = Some(RoomItem::Bench);
         world.step(&mut w, &[Act::Confirm]);
         world.settle(&mut w);
         assert_eq!(w.view(), View::Bench);
         assert_eq!(w.room_sel, Some(RoomItem::Bench), "the bench in the middle");
         world.step(&mut w, &[Act::Confirm]);
-        assert!(
-            w.picker.as_ref().is_some_and(|p| p.bench.is_some()),
-            "the catalogue"
-        );
-        // Back: the bench's view again.
-        world.step(&mut w, &[Act::Back]);
-        assert!(w.picker.is_none());
+        let o = w.page.as_ref().unwrap();
+        assert_eq!((o.row, o.more), (Some(RowId::MyBikes), true), "new bikes");
+        // Back: the list, the stand.
+        world.step(&mut w, &[Act::Back, Act::Back]);
+        assert!(w.page.is_none());
         // Enter on a hung bike flies to it on the wall; Enter again swaps.
         world.step(&mut w, &[Act::Station(0)]);
         world.settle(&mut w);
@@ -3203,6 +2562,19 @@ pub(crate) mod tests {
             View::Mirror,
             View::TryOn,
         ];
+        views.extend(
+            [
+                Shot::Bike,
+                Shot::Body,
+                Shot::Torso,
+                Shot::Hands,
+                Shot::Legs,
+                Shot::Feet,
+                Shot::Head,
+                Shot::Hair,
+            ]
+            .map(View::Page),
+        );
         views.extend((0..world.layout.hooks.len()).map(View::Wall));
         views.extend(world.anchors.iter().map(|(_, a)| View::Part(*a)));
         for front in [false, true] {
@@ -3391,6 +2763,19 @@ pub(crate) mod tests {
         targets.extend(world.anchors.iter().map(|(_, a)| *a));
         targets.extend(world.layout.rider_hotspots(w.rider_scale));
         let mut views = vec![View::Overview, View::Bench, View::Mirror, View::TryOn];
+        views.extend(
+            [
+                Shot::Bike,
+                Shot::Body,
+                Shot::Torso,
+                Shot::Hands,
+                Shot::Legs,
+                Shot::Feet,
+                Shot::Head,
+                Shot::Hair,
+            ]
+            .map(View::Page),
+        );
         views.extend((0..world.layout.hooks.len()).map(View::Wall));
         views.extend(world.anchors.iter().map(|(_, a)| View::Part(*a)));
         for front in [false, true] {
@@ -3542,7 +2927,7 @@ pub(crate) mod tests {
     }
 
     /// `?open=mirror` in the browser: the fly-in, the mirror and the
-    /// dressing room by script, a picker opened and closed – the camera
+    /// dressing room by script, a page opened and closed – the camera
     /// comes to rest every time (the body markers need it at rest).
     #[test]
     fn the_dressing_room_comes_to_rest_after_the_fly_in() {
@@ -3559,79 +2944,56 @@ pub(crate) mod tests {
         world.step(&mut w, &[Act::Confirm]);
         world.settle(&mut w);
         assert!(!w.cam.moving(), "at rest at the legs");
-        world.step(&mut w, &[Act::Back]);
+        world.step(&mut w, &[Act::Back, Act::Back]);
         world.settle(&mut w);
-        assert!(w.picker.is_none());
+        assert!(w.page.is_none());
         assert!(!w.cam.moving(), "at rest again: {:?}", w.view());
     }
 
     /// Selected, the camera flies to the item (the user, 2026-12-01:
-    /// "and when selected, have the camera fly there"): a part marker to
-    /// the part's close-up, a body marker to its region's close-up – the
-    /// item beside the picker (left third; upright above the panel).
+    /// "and when selected, have the camera fly there"): a part of the bike
+    /// and a part of the rider in the middle of what the panel leaves free –
+    /// right of it, on an upright window above it.
     #[test]
-    fn a_selected_marker_flies_the_camera_to_its_item() {
-        let world = World::new();
+    fn a_page_shows_its_item_beside_the_panel() {
+        let mut world = World::new();
         let mut w = world.open();
         world.step(&mut w, &[Act::Confirm]);
         world.settle(&mut w);
-        let (pts, _) = world.ctx_points(&w);
-        world.step(&mut w, &[Act::Activate(pts[3].unwrap())]);
-        world.settle(&mut w);
-        assert!(w.picker.is_some());
-        let anchor = world.anchors[3].1;
-        let n = w.pose(&world.layout).project(16.0 / 9.0, anchor).unwrap();
-        assert!(
-            (n.x + 0.35).abs() < 0.08 && n.y.abs() < 0.1,
-            "left third: {n}"
-        );
-        // Upright: above the panel.
-        w.aspect = 390.0 / 844.0;
-        let n = w
-            .pose(&world.layout)
-            .project(390.0 / 844.0, anchor)
+        let wheels = (world.anchors.iter())
+            .position(|(s, _)| *s == Slot::Wheels)
             .unwrap();
-        assert!(
-            n.x.abs() < 0.08 && (n.y - 0.48).abs() < 0.08,
-            "upper quarter: {n}"
-        );
-        w.aspect = 16.0 / 9.0;
-        world.step(&mut w, &[Act::Back]);
+        let (pts, _) = world.ctx_points(&w);
+        world.step(&mut w, &[Act::Activate(pts[wheels].unwrap())]);
+        world.settle(&mut w);
+        let anchor = world.anchors[wheels].1;
+        let legs = Vec3::new(0.0, 0.0, 0.0) + world.layout.mirror_rider().0;
+        for (size, mid) in [
+            (Vec2::new(1920.0, 1080.0), Vec2::new(0.502, 0.0)),
+            (Vec2::new(390.0, 844.0), Vec2::new(0.0, 0.62)),
+        ] {
+            world.size = size;
+            world.step(&mut w, &[Act::OpenRow(RowId::Wheels, None)]);
+            world.settle(&mut w);
+            assert_eq!(w.view(), View::Page(Shot::Part(anchor)));
+            let n = (w.pose(&world.layout).project(size.x / size.y, anchor)).unwrap();
+            assert!((n - mid).length() < 0.02, "{size}: {n} not at {mid}");
+            // The rider's legs: their middle there, turned by a drag.
+            world.step(&mut w, &[Act::OpenRow(RowId::Shorts, None)]);
+            world.settle(&mut w);
+            let at = legs + Vec3::Y * 0.8;
+            let n = (w.pose(&world.layout).project(size.x / size.y, at)).unwrap();
+            assert!((n.x - mid.x).abs() < 0.03, "{size}: {n}");
+            let yaw = w.rider_yaw();
+            world.step(&mut w, &[Act::Orbit(Vec2::new(0.4, 0.0), 0.0)]);
+            assert!((w.rider_yaw() - yaw - 0.4).abs() < 1e-5);
+            world.step(&mut w, &[Act::ResetView]);
+            assert!((w.rider_yaw() - yaw).abs() < 1e-5);
+        }
+        world.step(&mut w, &[Act::OpenRow(RowId::Wheels, None)]);
+        world.step(&mut w, &[Act::Back, Act::Back]);
         world.settle(&mut w);
         assert_eq!(w.view(), View::Stand, "Back flies back");
-        // The dressing room: the legs' marker → the legs framed, the shorts.
-        world.step(&mut w, &[Act::Station(4)]);
-        world.settle(&mut w);
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        let whole = w.pose(&world.layout);
-        let legs = Region::ALL.iter().position(|r| *r == Region::Legs).unwrap();
-        let p = world.with_ctx(&w, |w, ctx| w.rider_points(ctx)[legs].unwrap());
-        world.step(&mut w, &[Act::Activate(p)]);
-        world.settle(&mut w);
-        assert!(
-            matches!(w.view(), View::Dress { part: Some(i), .. } if i == legs),
-            "{:?}",
-            w.view()
-        );
-        let close = w.pose(&world.layout);
-        let spot = world.spots[legs];
-        assert!(
-            close.eye.distance(spot) < whole.eye.distance(spot) - 0.3,
-            "closer"
-        );
-        let n = close.project(16.0 / 9.0, spot).unwrap();
-        assert!((n.x + 0.35).abs() < 0.1, "beside the picker: {n}");
-        world.step(&mut w, &[Act::Back]);
-        world.settle(&mut w);
-        assert!(matches!(
-            w.view(),
-            View::Dress {
-                part: None,
-                face: false,
-                ..
-            }
-        ));
     }
 
     #[test]
@@ -3654,21 +3016,23 @@ pub(crate) mod tests {
         let to = w.hotspot;
         assert_ne!(to, from);
         assert!(pts[to].unwrap().x < pts[from].unwrap().x);
-        // Mouse hover focuses, a click opens the picker on that slot.
+        // Mouse hover focuses, a click opens that part's page.
         let (pts, _) = world.ctx_points(&w);
-        let target = (from + 3) % n;
+        let target = (world.anchors.iter())
+            .position(|(s, _)| *s == Slot::Tyres)
+            .unwrap();
         world.step(
             &mut w,
             &[Act::Point(pts[target].unwrap() + Vec2::new(5.0, 0.0))],
         );
         assert_eq!(w.hotspot, target);
         world.step(&mut w, &[Act::Activate(pts[target].unwrap())]);
-        let p = w.picker.as_ref().expect("picker open");
-        assert_eq!(p.slot, world.anchors[target].0);
-        assert!(matches!(w.view(), View::Part(_)));
-        // Back closes the picker: the stand view again.
-        world.step(&mut w, &[Act::Back]);
-        assert!(w.picker.is_none());
+        let row = w.page.as_ref().expect("a page").row;
+        assert_eq!(row, Some(pages::row_of_part(world.anchors[target].0).0));
+        assert!(matches!(w.view(), View::Page(_)));
+        // Back closes the page and the list: the stand view again.
+        world.step(&mut w, &[Act::Back, Act::Back]);
+        assert!(w.page.is_none());
         assert_eq!(w.view(), View::Stand);
         // Orbit and zoom only move the camera.
         let before = w.orbit;
@@ -3707,717 +3071,65 @@ pub(crate) mod tests {
         assert_eq!(w.view(), View::Stand);
     }
 
-    /// The bench (spec 4D): Confirm there opens the catalogue; its pages
-    /// open with Confirm and close with Back; a frameset's dialog buys it
-    /// as a new bike, which hangs on a new hook where the "+" was.
+    /// The bench (spec 4D): Confirm there opens *My bikes* with the new
+    /// ones; a frameset is pressed, then bought as a new bike, which hangs
+    /// on a new hook where the "+" was; the "+" opens the same page.
     #[test]
-    fn the_bench_catalogue_buys_a_bike_onto_a_new_hook() {
+    fn the_bench_buys_a_bike_onto_a_new_hook() {
         let mut world = World::new();
         world.wallet.grant("Ann", 5_000);
         let mut w = world.open();
         world.step(&mut w, &[Act::Station(3)]);
         assert_eq!(w.view(), View::Bench);
         world.step(&mut w, &[Act::Confirm]);
-        let p = w.picker.as_ref().expect("the catalogue");
-        assert_eq!(p.bench, Some(BenchPage::Top));
-        assert!(p.rows.len() <= 6);
-        // Road bikes: the framesets page.
-        world.step(&mut w, &[Act::Confirm]);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(p.bench, Some(BenchPage::Type(ocw_core::BikeType::Road)));
-        let carbon = p
-            .rows
-            .iter()
-            .position(|r| r.part.as_deref() == Some("frame.road.upper"))
-            .unwrap();
-        world.step(&mut w, &[Act::Row(carbon), Act::Confirm]);
-        let d = w
-            .picker
-            .as_ref()
-            .unwrap()
-            .dialog
-            .clone()
-            .expect("buy dialog");
-        assert_eq!(d.buttons[d.focus].label, "Cancel");
-        let out = world.step(&mut w, &[Act::Up, Act::Confirm]);
+        let named = |w: &Workshop, n: &str| {
+            world_ctx(&world, w, |w, ctx| w.target_named(ctx, n)).unwrap_or_else(|| panic!("{n}"))
+        };
+        let t = named(&w, "frame.road.upper");
+        assert!(world.step(&mut w, &[Act::Press(t)]).is_empty());
+        let out = world.step(&mut w, &[Act::Action, Act::Press(Target::Yes)]);
         assert_eq!(out, vec![Out::Line("bikes.buy frame.road.upper".into())]);
         // The app runs the line: the garage has the bike, the wall a hook.
-        world
-            .wallet
-            .buy_bike(
-                ocw_assets::shipped::catalogue(),
-                "Ann",
-                "frame.road.upper",
-                &[],
-            )
+        let cat = ocw_assets::shipped::catalogue();
+        let mut world = world;
+        (world.wallet)
+            .buy_bike(cat, "Ann", "frame.road.upper", &[])
             .unwrap();
         world.step(&mut w, &[]);
         assert_eq!(w.bikes.len(), 8);
         assert_eq!(w.bikes[7], "road-2");
         assert_eq!(w.stand, 0, "the stand keeps its bike");
-        assert!(w.caption.as_deref().unwrap().contains("new hook"));
-        // Back: the top page (on the Road row), Back: closed, at the bench.
-        world.step(&mut w, &[Act::Back]);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!((p.bench, p.focus), (Some(BenchPage::Top), 0));
-        world.step(&mut w, &[Act::Back]);
-        assert!(w.picker.is_none());
-        assert_eq!(w.view(), View::Bench);
-        // The "+" hook opens the same catalogue, the camera on the hook.
+        world.step(&mut w, &[Act::Back, Act::Back]);
+        assert!(w.page.is_none());
+        // The "+" hook opens the same page.
         world.step(&mut w, &[Act::Catalogue { plus: true }]);
-        assert_eq!(w.view(), View::Wall(8));
-        assert_eq!(w.picker.as_ref().unwrap().bench, Some(BenchPage::Top));
-        // Selling it from the bench's last page frees the hook.
-        let sell = w.picker.as_ref().unwrap().rows.len() - 1;
-        world.step(&mut w, &[Act::RowClick(sell)]);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(p.bench, Some(BenchPage::Sell));
-        assert_eq!(p.rows[0].kind, Kind::SellBike("road-2".into()));
-        world.step(&mut w, &[Act::Confirm, Act::Up]);
-        let out = world.step(&mut w, &[Act::Confirm]);
+        let o = w.page.as_ref().unwrap();
+        assert_eq!((o.row, o.more), (Some(RowId::MyBikes), true));
+        // Selling it frees the hook: it goes on the stand first.
+        let t = world_ctx(&world, &w, |w, ctx| w.target_named(ctx, "road-2")).unwrap();
+        world.step(&mut w, &[Act::Press(t)]);
+        let out = world.settle(&mut w);
+        assert_eq!(out, vec![Out::Line("bikes.select road-2".into())]);
+        world.wallet.select("Ann", "road-2").unwrap();
+        world.step(&mut w, &[Act::Press(Target::Sell)]);
+        let mark = w.page.as_ref().unwrap().mark;
+        assert_eq!(mark, Target::No, "selling asks, keeping it is marked");
+        let out = world.step(&mut w, &[Act::Press(Target::Yes)]);
         assert_eq!(out, vec![Out::Line("bikes.sell road-2".into())]);
         world.wallet.sell_bike("Ann", "road-2").unwrap();
         world.step(&mut w, &[]);
         assert_eq!(w.bikes.len(), 7);
     }
 
-    /// Opens the mirror's picker of kit `slot`.
-    fn open_kit(world: &World, w: &mut Workshop, slot: Slot) {
-        world.step(w, &[Act::Station(4), Act::Confirm]);
-        world.settle(w);
-        assert!(w.dress.set(None, MirrorSlot::Kit(slot)));
-        world.step(w, &[Act::Confirm]);
-    }
-
-    /// The kit's colours (spec §14 Phase 4, 4N Q30 (a)): the shorts,
-    /// socks, shoes and gloves are picked from item tiles with a row of
-    /// colour swatches above them – ↑ from the first tile row to the
-    /// swatches, ← / → along them (a draft shown live on the rider),
-    /// Confirm applies it as a `kit.design` line, ↓ back to the same
-    /// tile; the pointer's hover selects a swatch, a click applies it; the
-    /// item tiles still preview and buy; Back restores the saved look.
-    #[test]
-    fn kit_pickers_are_tiles_with_a_swatch_row() {
-        use super::super::designer::Field;
-        use ocw_core::bike::PALETTE;
-        for (slot, field) in [
-            (Slot::Shorts, Field::Shorts),
-            (Slot::Socks, Field::Socks),
-            (Slot::Shoes, Field::Shoes),
-            (Slot::Gloves, Field::Gloves),
-        ] {
-            let world = World::new();
-            let mut w = world.open();
-            open_kit(&world, &mut w, slot);
-            let p = w.picker.as_ref().expect("kit picker");
-            assert!(
-                p.tiles() && p.of_the_rider() && !p.is_designer(),
-                "{slot:?}"
-            );
-            let s = p.swatches.as_ref().expect("a swatch row");
-            assert_eq!(s.field, field);
-            assert_eq!(s.colours.len(), PALETTE.len() + 1, "standard + palette");
-            assert_eq!(s.focus.swatch, 0, "the standard colour selected");
-            assert!(!p.on_swatches(), "the focus starts on the worn item");
-            assert!(
-                p.rows.iter().all(|r| r.part.is_some()),
-                "{slot:?}: only items among the tiles"
-            );
-        }
-        // Each tile's picture frames the item: the shorts' legs, the
-        // socks' and shoes' feet, the gloves' hands.
-        use ocw_render::thumbs::RiderShot;
-        for (slot, shot) in [
-            (Slot::Shorts, RiderShot::Legs),
-            (Slot::Socks, RiderShot::Feet),
-            (Slot::Shoes, RiderShot::Feet),
-            (Slot::Gloves, RiderShot::Hands),
-        ] {
-            assert_eq!(MirrorSlot::Kit(slot).shot(), shot, "{slot:?}");
-        }
-        let world = World::new();
-        let mut w = world.open();
-        open_kit(&world, &mut w, Slot::Gloves);
-        let gloves = |w: &Workshop| w.design_preview().unwrap().design.gloves;
-        let focus = |w: &Workshop| w.picker.as_ref().unwrap().focus;
-        // → on the tiles moves over the items, the colour stays.
-        world.step(&mut w, &[Act::Right]);
-        assert_eq!(focus(&w), 1);
-        assert_eq!(gloves(&w), None);
-        let worn = world.with_ctx(&w, |w, ctx| w.rider_look(ctx).1);
-        let item = w.picker.as_ref().unwrap().rows[1].part.clone().unwrap();
-        let model = &ocw_assets::shipped::catalogue().get(&item).unwrap().model;
-        assert!(
-            worn.contains(model),
-            "the focused item on the rider: {worn:?}"
-        );
-        // ↑ to the swatches, → twice: the second palette colour, live.
-        world.step(&mut w, &[Act::Up]);
-        assert!(w.picker.as_ref().unwrap().on_swatches());
-        world.step(&mut w, &[Act::Right, Act::Right]);
-        assert_eq!(gloves(&w), Some(PALETTE[1]));
-        world.step(&mut w, &[Act::Left]);
-        assert_eq!(gloves(&w), Some(PALETTE[0]));
-        // ↓ back to the same item tile: the colour was only a preview, the
-        // saved one (the standard) is back (spec 4R).
-        world.step(&mut w, &[Act::Down]);
-        let p = w.picker.as_ref().unwrap();
-        assert!(!p.on_swatches());
-        assert_eq!(p.focus, 1);
-        assert_eq!(gloves(&w), None);
-        // Confirm on the swatch row applies the colour.
-        world.step(&mut w, &[Act::Up, Act::Right, Act::Right]);
-        let out = world.step(&mut w, &[Act::Confirm]);
-        let [Out::Line(l)] = out.as_slice() else {
-            panic!("{out:?}")
-        };
-        assert!(
-            l.starts_with("kit.design ") && l.contains(&format!("--gloves {}", PALETTE[1])),
-            "{l}"
-        );
-        // The view: the selected swatch outlined, the row focused, named.
-        let v =
-            super::super::swatch_row_view(w.picker.as_ref().unwrap().swatches.as_ref().unwrap());
-        assert_eq!((v.selected, v.focused), (2, true));
-        assert_eq!(v.colours.len(), 13);
-        assert_eq!(v.colours[2], PALETTE[1]);
-        assert_eq!(v.colours[0], Field::Gloves.standard_colour());
-        assert_eq!(v.standard, Some(0), "the standard swatch marked");
-        assert_eq!(v.label, format!("Colour of the gloves: {}", PALETTE[1]));
-        // The pointer: hovering a swatch selects it, a click applies it.
-        world.step(&mut w, &[Act::Swatch(5)]);
-        assert_eq!(gloves(&w), Some(PALETTE[4]));
-        let out = world.step(&mut w, &[Act::SwatchClick(7)]);
-        let [Out::Line(l)] = out.as_slice() else {
-            panic!("{out:?}")
-        };
-        assert!(l.contains(&format!("--gloves {}", PALETTE[6])), "{l}");
-        // Hovering an item tile moves the focus there; a click on a shop
-        // tile opens its buy dialog as before.
-        let shop = w
-            .picker
-            .as_ref()
-            .unwrap()
-            .rows
-            .iter()
-            .position(|r| r.kind == Kind::Shop)
-            .expect("gloves in the shop");
-        world.step(&mut w, &[Act::Row(shop)]);
-        let p = w.picker.as_ref().unwrap();
-        assert!(!p.on_swatches());
-        assert_eq!(p.focus, shop);
-        world.step(&mut w, &[Act::RowClick(shop)]);
-        assert!(w.picker.as_ref().unwrap().dialog.is_some());
-        world.step(&mut w, &[Act::Back]);
-        assert!(w.picker.as_ref().unwrap().dialog.is_none());
-        // Back restores the saved look (no draft).
-        world.step(&mut w, &[Act::Back]);
-        assert!(w.picker.is_none());
-        assert!(w.design_preview().is_none());
-        // The helmet and the jersey have their colour rows too since the
-        // dressing room (4C, v7.96): the shell's and the jersey's colour.
-        let helmet = Picker::kit(Slot::Helmet, Vec::new(), ocw_core::RiderLook::default());
-        assert_eq!(
-            helmet.swatches.as_ref().map(|s| s.field),
-            Some(crate::workshop::designer::Field::Helmet)
-        );
-        assert!(helmet.tiles());
-        let jersey = Picker::kit(Slot::Jersey, Vec::new(), ocw_core::RiderLook::default());
-        assert_eq!(
-            jersey.swatches.as_ref().map(|s| s.field),
-            Some(crate::workshop::designer::Field::First)
-        );
-        let helmet = picker::kit_rows(
-            ocw_assets::shipped::catalogue(),
-            world.wallet.get("Ann").unwrap(),
-            Slot::Helmet,
-        );
-        assert!(helmet.iter().all(|r| !matches!(r.kind, Kind::Design(_))));
-    }
-
-    /// A colour already chosen is the selected swatch when the picker
-    /// opens (4N Q30 (a)).
-    #[test]
-    fn the_swatch_row_selects_the_worn_colour() {
-        use super::super::designer::Field;
-        let mut look = ocw_core::RiderLook::default();
-        look.design.socks = Some(ocw_core::bike::PALETTE[3]);
-        let p = Picker::kit(Slot::Socks, Vec::new(), look);
-        let s = p.swatches.as_ref().unwrap();
-        assert_eq!(s.focus.swatch, 4);
-        assert_eq!(s.selected(), Some(ocw_core::bike::PALETTE[3]));
-        assert_eq!(s.field, Field::Socks);
-        assert_eq!(s.name(0), "standard (white)");
-    }
-
-    #[test]
-    fn picker_preview_buy_and_dialog_flow() {
-        let mut world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        let tyres = world
-            .anchors
-            .iter()
-            .position(|(s, _)| *s == Slot::Tyres)
-            .unwrap();
-        w.hotspot = tyres;
-        world.step(&mut w, &[Act::Confirm]);
-        let base_look = {
-            let boxes = world.boxes(&w);
-            let ctx = Ctx {
-                cat: ocw_assets::shipped::catalogue(),
-                garage: world.wallet.get("Ann").unwrap(),
-                balance: 500,
-                layout: &world.layout,
-                size: Vec2::new(1920.0, 1080.0),
-                anchors: &world.anchors,
-                boxes: &boxes,
-                character: ocw_core::Character::default(),
-                look: ocw_core::RiderLook::default(),
-                rider_spots: &world.spots,
-            };
-            w.stand_look(&ctx)
-        };
-        // Down: the first shop row, previewed on the bike.
-        world.step(&mut w, &[Act::Down]);
-        let p = w.picker.as_ref().unwrap();
-        let part = p.preview().unwrap().to_string();
-        let boxes = world.boxes(&w);
-        let ctx = Ctx {
-            cat: ocw_assets::shipped::catalogue(),
-            garage: world.wallet.get("Ann").unwrap(),
-            balance: 500,
-            layout: &world.layout,
-            size: Vec2::new(1920.0, 1080.0),
-            anchors: &world.anchors,
-            boxes: &boxes,
-            character: ocw_core::Character::default(),
-            look: ocw_core::RiderLook::default(),
-            rider_spots: &world.spots,
-        };
-        let model = ocw_assets::shipped::catalogue()
-            .get(&part)
-            .unwrap()
-            .model
-            .clone();
-        let (models, _) = w.stand_look(&ctx);
-        assert!(
-            models.contains(&model) && !base_look.0.contains(&model),
-            "live preview"
-        );
-        // Confirm: the buy dialog with Cancel focused; Confirm on Cancel
-        // does nothing; Up + Confirm buys.
-        world.step(&mut w, &[Act::Confirm]);
-        let d = w.picker.as_ref().unwrap().dialog.clone().expect("dialog");
-        assert_eq!(d.buttons[d.focus].label, "Cancel");
-        assert!(world.step(&mut w, &[Act::Confirm]).is_empty());
-        assert!(w.picker.as_ref().unwrap().dialog.is_none());
-        world.step(&mut w, &[Act::Action]);
-        let out = world.step(&mut w, &[Act::Up, Act::Confirm]);
-        assert_eq!(
-            out,
-            vec![Out::Line(format!("workshop.buy {part} --bike road"))]
-        );
-        world
-            .wallet
-            .buy(ocw_assets::shipped::catalogue(), "Ann", "road", &part)
-            .unwrap();
-        world.step(&mut w, &[]);
-        assert!(w.changed);
-        // Compare: pin, move, unpin.
-        world.step(&mut w, &[Act::Compare, Act::Down]);
-        assert!(w.picker.as_ref().unwrap().pinned.is_some());
-        world.step(&mut w, &[Act::Compare]);
-        assert!(w.picker.as_ref().unwrap().pinned.is_none());
-        // LB / RB in the picker: the next slot's picker.
-        world.step(&mut w, &[Act::SlotNext]);
-        assert_eq!(w.picker.as_ref().unwrap().slot, world.anchors[tyres + 1].0);
-        // Back twice: picker closed, overview; leaving applies.
-        world.step(&mut w, &[Act::Back, Act::Back]);
-        assert_eq!(w.view(), View::Overview);
-        assert_eq!(
-            world.step(&mut w, &[Act::Back]),
-            vec![Out::Leave {
-                apply: true,
-                then: None
-            }]
-        );
-    }
-
-    /// The models and paint on the stand bike (with the live preview).
-    fn stand_models(world: &World, w: &Workshop) -> (Vec<String>, Option<Rgb>) {
-        let boxes = world.boxes(w);
-        let ctx = Ctx {
-            cat: ocw_assets::shipped::catalogue(),
-            garage: world.wallet.get("Ann").unwrap(),
-            balance: world.wallet.balance("Ann"),
-            layout: &world.layout,
-            size: Vec2::new(1920.0, 1080.0),
-            anchors: &world.anchors,
-            boxes: &boxes,
-            character: ocw_core::Character::default(),
-            look: ocw_core::RiderLook::default(),
-            rider_spots: &world.spots,
-        };
-        w.stand_look(&ctx)
-    }
-
-    /// Opens the stand bike's picker of `slot`.
-    fn open_slot(world: &World, w: &mut Workshop, slot: Slot) {
-        world.step(w, &[Act::Confirm]);
-        world.settle(w);
-        w.hotspot = world.anchors.iter().position(|(s, _)| *s == slot).unwrap();
-        world.step(w, &[Act::Confirm]);
-    }
-
-    /// The bike stand's tiles (spec 4B *Tiles*): the part pickers and the
-    /// paint are tile grids, the kit, the bench and the character lists;
-    /// the focus moves over the grid with the arrows (keyboard and the
-    /// gamepad's pad / stick give the same actions), the mouse's hover and
-    /// a click or tap; the stand bike shows the focused tile at once, a
-    /// confirm (or click / tap) applies through the dialog, Cancel keeps
-    /// the picker, Back restores the fitted part.
-    #[test]
-    fn tiles_move_preview_apply_and_cancel_with_every_input() {
-        let world = World::new();
-        let mut w = world.open();
-        open_slot(&world, &mut w, Slot::Wheels);
-        let p = w.picker.as_ref().unwrap();
-        assert!(p.tiles());
-        // Equipped base wheels, then four road wheelsets in the shop.
-        assert_eq!(p.rows.len(), 5, "{:?}", p.rows);
-        let fitted = stand_models(&world, &w);
-        let model_of = |w: &Workshop| {
-            let id = w.picker.as_ref().unwrap().preview().unwrap().to_string();
-            ocw_assets::shipped::catalogue()
-                .get(&id)
-                .unwrap()
-                .model
-                .clone()
-        };
-        // Keyboard / gamepad: → one tile, ↓ one row (3 columns), ← back,
-        // ↑ at the top stays.
-        world.step(&mut w, &[Act::Right]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 1);
-        assert!(
-            stand_models(&world, &w).0.contains(&model_of(&w)),
-            "preview"
-        );
-        world.step(&mut w, &[Act::Down]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 4);
-        world.step(&mut w, &[Act::Down]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 4, "the last row holds");
-        world.step(&mut w, &[Act::Left]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 3);
-        world.step(&mut w, &[Act::Up]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 0);
-        world.step(&mut w, &[Act::Up]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 0);
-        assert_eq!(stand_models(&world, &w), fitted, "the base tile");
-        // Mouse hover: focus and preview at once.
-        world.step(&mut w, &[Act::Row(2)]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 2);
-        let previewed = model_of(&w);
-        assert!(stand_models(&world, &w).0.contains(&previewed));
-        // A click / tap on a tile: focused and the dialog (apply); Cancel
-        // keeps the picker and the preview.
-        world.step(&mut w, &[Act::RowClick(1)]);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(p.focus, 1);
-        let d = p.dialog.clone().expect("the buy dialog");
-        assert_eq!(d.buttons[d.focus].label, "Cancel");
-        world.step(&mut w, &[Act::Confirm]);
-        assert!(w.picker.as_ref().unwrap().dialog.is_none());
-        assert!(stand_models(&world, &w).0.contains(&model_of(&w)));
-        // Confirm on the focused tile, then the buy button: applied.
-        let part = w.picker.as_ref().unwrap().preview().unwrap().to_string();
-        world.step(&mut w, &[Act::Confirm]);
-        let out = world.step(&mut w, &[Act::Up, Act::Confirm]);
-        assert_eq!(
-            out,
-            vec![Out::Line(format!("workshop.buy {part} --bike road"))]
-        );
-        // Back: the fitted part again (nothing was bought in this test).
-        world.step(&mut w, &[Act::Right, Act::Back]);
-        assert!(w.picker.is_none());
-        assert_eq!(stand_models(&world, &w), fitted, "cancel restores");
-    }
-
-    /// The paint is tiles too, previewed on the frame; the bench and the
-    /// jersey designer stay lists; the mirror's kit and character pickers
-    /// are tiles of the rider (spec §14 Phase 4, 4N).
-    #[test]
-    fn paint_tiles_preview_the_colour() {
-        let world = World::new();
-        let mut w = world.open();
-        open_slot(&world, &mut w, Slot::Paint);
-        let p = w.picker.as_ref().unwrap();
-        assert!(p.tiles());
-        let before = stand_models(&world, &w).1;
-        world.step(&mut w, &[Act::Right]);
-        let after = stand_models(&world, &w).1;
-        assert_ne!(before, after);
-        assert_eq!(
-            Some(after),
-            w.picker.as_ref().unwrap().preview_paint(),
-            "the focused colour on the frame"
-        );
-        world.step(&mut w, &[Act::Back]);
-        assert_eq!(stand_models(&world, &w).1, before);
-        let kit = Picker::kit(Slot::Helmet, Vec::new(), ocw_core::RiderLook::default());
-        assert!(kit.tiles() && kit.of_the_rider());
-        let mut catalogue = Picker::new(Slot::Frame, Vec::new());
-        catalogue.bench = Some(bench::BenchPage::Top);
-        assert!(!catalogue.tiles());
-        let body = Picker::character(picker::CharSlot::Body, &ocw_core::RiderLook::default());
-        assert!(body.tiles() && body.of_the_rider());
-        let designer = Picker::designer(
-            super::super::designer::DesignPage::Jersey,
-            ocw_core::RiderLook::default(),
-        );
-        assert!(!designer.tiles());
-    }
-
-    /// The mirror's pickers as tiles (spec §14 Phase 4, 4N), with every
-    /// input: the arrows (keyboard and pad: three columns) move the focus
-    /// over the hair styles and the rider shows the focused one at once;
-    /// the pointer's hover focuses and previews; Confirm and a click keep
-    /// a choice (one `character` line each); Back restores the saved look.
-    /// Each tile's look is the rider's with that row (the picture's key).
-    #[test]
-    fn the_mirror_picker_is_tiles_with_every_input() {
-        let world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Station(4)]);
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert!(w.dress.set(None, MirrorSlot::Char(picker::CharSlot::Hair)));
-        world.step(&mut w, &[Act::Confirm]);
-        let ctx_char = ocw_core::Character::default();
-        let shown = |w: &Workshop| world.with_ctx(w, |w, ctx| w.rider_look(ctx).0.hair);
-        let p = w.picker.as_ref().unwrap();
-        assert!(p.tiles() && p.of_the_rider());
-        assert_eq!(p.rows.len(), ocw_core::character::HAIR_STYLES.len());
-        assert_eq!(p.focus, ctx_char.hair as usize, "the current style");
-        // Each tile's own look: that row's style.
-        for (i, r) in p.rows.iter().enumerate() {
-            let c = world.with_ctx(&w, |w, ctx| w.rider_look_with(ctx, Some(r)).0);
-            assert_eq!(c.hair as usize, i);
-        }
-        // Keyboard / pad arrows on the grid.
-        world.step(&mut w, &[Act::Right]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 1);
-        assert_eq!(shown(&w), 1, "previewed at once");
-        world.step(&mut w, &[Act::Down]);
-        assert_eq!(
-            w.picker.as_ref().unwrap().focus,
-            1 + ocw_client::part_tiles::COLUMNS
-        );
-        world.step(&mut w, &[Act::Left, Act::Up]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 0);
-        // Hover: focus and preview.
-        world.step(&mut w, &[Act::Row(9)]);
-        assert_eq!(shown(&w), 9);
-        // Confirm keeps it.
-        let out = world.step(&mut w, &[Act::Confirm]);
-        assert_eq!(out.len(), 1);
-        assert!(
-            matches!(&out[0], Out::Line(l) if l.starts_with("character --hair")),
-            "{out:?}"
-        );
-        // A click on a tile keeps that one.
-        let out = world.step(&mut w, &[Act::RowClick(5)]);
-        assert_eq!(w.picker.as_ref().unwrap().focus, 5);
-        assert!(
-            matches!(&out[0], Out::Line(l) if l.starts_with("character --hair")),
-            "{out:?}"
-        );
-        // Back: the picker closes, the saved look shows again.
-        world.step(&mut w, &[Act::Right, Act::Back]);
-        assert!(w.picker.is_none());
-        assert_eq!(shown(&w), ctx_char.hair, "Back restores");
-        // The helmets' picker is tiles too: each row its helmet on the rider.
-        assert!(w.dress.set(None, MirrorSlot::Kit(Slot::Helmet)));
-        world.step(&mut w, &[Act::Confirm]);
-        let p = w.picker.as_ref().unwrap();
-        assert!(p.tiles());
-        let kits: Vec<Vec<String>> = p
-            .rows
-            .iter()
-            .filter(|r| r.part.is_some())
-            .map(|r| world.with_ctx(&w, |w, ctx| w.rider_look_with(ctx, Some(r)).1))
-            .collect();
-        assert!(kits.len() > 1);
-        assert!(kits.windows(2).any(|k| k[0] != k[1]), "{kits:?}");
-    }
-
-    /// Spec 4R, P1: a focus, a hover or ← / → only previews; a press
-    /// chooses; leaving the item (the pointer away, the focus on) and Back
-    /// bring the saved choice back. The hair tiles stand for every free
-    /// character choice (body shapes, beards, skin …).
-    #[test]
-    fn a_tile_is_only_previewed_until_it_is_pressed() {
-        let world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Station(4)]);
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert!(w.dress.set(None, MirrorSlot::Char(picker::CharSlot::Hair)));
-        world.step(&mut w, &[Act::Confirm]);
-        let look = ocw_core::RiderLook::default();
-        let saved = ocw_core::Character::default().hair as usize;
-        let shown = |w: &Workshop| world.with_ctx(w, |w, ctx| w.rider_look(ctx).0.hair);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(
-            p.chosen_row(&look),
-            Some(saved),
-            "the saved style is chosen"
-        );
-        assert!(!p.previewing(&look), "nothing previewed on opening");
-        // ← / → and the hover move the focus: no line, a preview.
-        let mut lines = Vec::new();
-        for a in [Act::Right, Act::Right, Act::Row(9), Act::Left, Act::Down] {
-            lines.extend(world.step(&mut w, &[a]));
-        }
-        assert!(lines.is_empty(), "no press, no change: {lines:?}");
-        let p = w.picker.as_ref().unwrap();
-        assert_ne!(p.focus, saved);
-        assert!(p.is_previewed(p.focus, &look) && p.previewing(&look));
-        assert!(p.is_chosen(saved, &look) && !p.is_chosen(p.focus, &look));
-        assert_eq!(shown(&w) as usize, p.focus, "the rider shows the preview");
-        // The pointer leaves: the saved choice is shown again.
-        let out = world.step(&mut w, &[Act::Row(9), Act::RowLeave]);
-        assert!(out.is_empty());
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(p.focus, saved);
-        assert!(!p.previewing(&look));
-        assert_eq!(shown(&w) as usize, saved);
-        // A press chooses: one `character` line, nothing before it.
-        let out = world.step(&mut w, &[Act::Row(5), Act::Confirm]);
-        assert!(
-            matches!(&out[..], [Out::Line(l)] if l.starts_with("character --hair")),
-            "{out:?}"
-        );
-        // Back: the preview of another tile is gone with the picker.
-        world.step(&mut w, &[Act::Right, Act::Back]);
-        assert!(w.picker.is_none());
-        assert_eq!(shown(&w) as usize, saved, "Back restores");
-    }
-
-    /// Spec 4R, P1: the jersey designer's ← / → preview a field; a click
-    /// selects a row and no longer steps its value; the focus moving on
-    /// puts the field back; a press applies the whole design line.
-    #[test]
-    fn the_designer_previews_with_the_arrows_and_a_click_only_selects() {
-        use super::super::designer::{DesignPage, Field};
-        let world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Station(4)]);
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert!(w.dress.set(None, MirrorSlot::Design(DesignPage::Kit)));
-        world.step(&mut w, &[Act::Confirm]);
-        let p = w.picker.as_ref().unwrap();
-        assert!(p.is_designer());
-        let saved = ocw_core::RiderLook::default();
-        let socks = p
-            .rows
-            .iter()
-            .position(|r| r.kind == Kind::Design(Field::Socks))
-            .unwrap();
-        // A click selects the row; its value stays.
-        let out = world.step(&mut w, &[Act::RowClick(socks)]);
-        let p = w.picker.as_ref().unwrap();
-        assert!(out.is_empty());
-        assert_eq!(p.focus, socks);
-        assert_eq!(p.design.unwrap().1, saved, "a click does not step");
-        assert!(!p.field_previewed());
-        // → previews the next colour: the draft, no line.
-        let out = world.step(&mut w, &[Act::Right]);
-        let p = w.picker.as_ref().unwrap();
-        assert!(out.is_empty());
-        assert_ne!(p.design.unwrap().1.design.socks, saved.design.socks);
-        assert!(p.field_previewed() && p.previewing(&saved));
-        // A hover over another row, the pointer leaving: the preview stays
-        // (it was stepped on purpose; the way to √ crosses other rows).
-        let before = p.design.unwrap().1;
-        world.step(&mut w, &[Act::Row(socks + 1), Act::RowLeave]);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!((p.focus, p.design.unwrap().1), (socks, before));
-        // The focus moves on: the field is back to the saved one.
-        world.step(&mut w, &[Act::Down]);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(p.design.unwrap().1, saved);
-        assert!(!p.previewing(&saved));
-        // Preview again, a click on another row: restored too.
-        world.step(&mut w, &[Act::Up, Act::Right]);
-        assert!(w.picker.as_ref().unwrap().field_previewed());
-        world.step(&mut w, &[Act::RowClick(socks + 1), Act::RowClick(socks)]);
-        assert_eq!(w.picker.as_ref().unwrap().design.unwrap().1, saved);
-        // A press applies the design with the previewed socks.
-        let out = world.step(&mut w, &[Act::Right, Act::Confirm]);
-        assert!(
-            matches!(&out[..], [Out::Line(l)] if l.starts_with("kit.design ") && l.contains("--socks #")),
-            "{out:?}"
-        );
-        assert!(
-            !w.picker.as_ref().unwrap().field_previewed(),
-            "now the saved one"
-        );
-        // Back with a new preview: nothing is applied, the picker is gone.
-        let out = world.step(&mut w, &[Act::Right, Act::Back]);
-        assert!(out.iter().all(|o| !matches!(o, Out::Line(_))), "{out:?}");
-        assert!(w.picker.is_none());
-    }
-
-    /// Spec 4R, P1: the swatch row of a kit picker (socks): ← / → and the
-    /// hover preview a colour, leaving the row puts the saved colour back,
-    /// only a press (Confirm, a click) chooses it.
-    #[test]
-    fn a_colour_swatch_is_only_previewed_until_it_is_pressed() {
-        let world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Station(4)]);
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert!(w.dress.set(None, MirrorSlot::Kit(Slot::Socks)));
-        world.step(&mut w, &[Act::Confirm]);
-        let saved = ocw_core::RiderLook::default();
-        let p = w.picker.as_ref().unwrap();
-        let s = p.swatches.as_ref().expect("the socks' colour row");
-        assert_eq!(s.saved, s.focus.swatch);
-        let home = s.saved;
-        // The hover previews, no line.
-        let out = world.step(&mut w, &[Act::Swatch(4)]);
-        assert!(out.is_empty());
-        let p = w.picker.as_ref().unwrap();
-        assert!(p.swatch_previewed() && p.previewing(&saved));
-        assert_eq!(
-            p.design.unwrap().1.design.socks,
-            Some(ocw_core::bike::PALETTE[3])
-        );
-        // Hovering a tile (leaving the row) puts the colour back.
-        world.step(&mut w, &[Act::Row(0)]);
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(p.swatches.as_ref().unwrap().focus.swatch, home);
-        assert_eq!(p.design.unwrap().1, saved);
-        // A press on a swatch chooses it: the line, and it is the saved one.
-        let out = world.step(&mut w, &[Act::SwatchClick(4)]);
-        assert!(
-            matches!(&out[..], [Out::Line(l)] if l.contains("--socks")),
-            "{out:?}"
-        );
-        let p = w.picker.as_ref().unwrap();
-        assert_eq!(p.swatches.as_ref().unwrap().saved, 4);
-        assert!(!p.swatch_previewed());
+    fn world_ctx<T>(world: &World, w: &Workshop, f: impl FnOnce(&Workshop, &Ctx) -> T) -> T {
+        world.with_ctx(w, f)
     }
 
     /// "Dressing room ›" at the right edge of the stand and the room (the
     /// user's iPhone, 2026-12-02: "similar to the workshop switch arrow,
     /// make one for the dressing room to go there from the bike stand"):
     /// shown at the stand and in the room, not during the fly-in, not over
-    /// a picker, not in the dressing room; the rightmost item of the
+    /// the panel, not in the dressing room; the rightmost item of the
     /// arrows' ring at the stand and in the room; Enter on it, or its tap
     /// (`Act::ToDressing`), flies into the dressing room.
     #[test]
@@ -4459,14 +3171,14 @@ pub(crate) mod tests {
         assert!(!w.shows_to_dressing(), "not in the dressing room");
         world.settle(&mut w);
         assert!(matches!(w.view(), View::Dress { .. }));
-        // Back to the stand: a part's picker hides it; its tap (the
+        // Back to the stand: a part's page hides it; its tap (the
         // pointer event) from the stand flies there.
         world.step(&mut w, &[Act::Station(2)]);
         world.settle(&mut w);
         world.step(&mut w, &[Act::Confirm]);
-        if w.picker.is_some() {
-            assert!(!w.shows_to_dressing(), "not over the stand's picker");
-            world.step(&mut w, &[Act::Back]);
+        if w.page.is_some() {
+            assert!(!w.shows_to_dressing(), "not over an open page");
+            world.step(&mut w, &[Act::Back, Act::Back]);
             world.settle(&mut w);
         }
         assert!(w.shows_to_dressing());
@@ -4503,7 +3215,7 @@ pub(crate) mod tests {
         world.step(&mut w, &[Act::Activate(Vec2::new(1700.0, 700.0))]);
         assert!(!w.dressing(), "below the button: not it");
         world.settle(&mut w);
-        if w.picker.is_some() {
+        if w.page.is_some() {
             world.step(&mut w, &[Act::Back]);
             world.settle(&mut w);
         }
@@ -4599,7 +3311,7 @@ pub(crate) mod tests {
             ride,
             "a tap on it rides"
         );
-        // Not in the dressing room, not over a picker, not from the
+        // Not in the dressing room, not over a page, not from the
         // account page.
         let mut w = world.open();
         world.settle(&mut w);
@@ -4612,9 +3324,8 @@ pub(crate) mod tests {
         world.step(&mut w, &[Act::Station(2)]);
         world.settle(&mut w);
         world.step(&mut w, &[Act::Confirm]);
-        if w.picker.is_some() {
-            assert!(!w.shows_go_ride(), "not over the stand's picker");
-        }
+        assert!(w.page.is_some());
+        assert!(!w.shows_go_ride(), "not over an open page");
         let mut w = world.open();
         world.settle(&mut w);
         w.page_back = true;
@@ -4639,16 +3350,9 @@ pub(crate) mod tests {
         size: Vec2,
     ) -> Ctx<'a> {
         Ctx {
-            cat: ocw_assets::shipped::catalogue(),
-            garage: world.wallet.get("Ann").unwrap(),
-            balance: world.wallet.balance("Ann"),
-            layout: &world.layout,
             size,
             anchors,
-            boxes,
-            character: ocw_core::Character::default(),
-            look: ocw_core::RiderLook::default(),
-            rider_spots: &world.spots,
+            ..world.ctx(boxes)
         }
     }
 
@@ -4783,7 +3487,7 @@ pub(crate) mod tests {
                     );
                 }
                 w.orbit.yaw = start;
-                // A click on each marker opens its slot's picker.
+                // A click on each marker opens its page.
                 for (i, anchor) in anchors.iter().enumerate() {
                     let at = w.hotspot_points(&ctx)[i].unwrap();
                     if at.x < 0.0 || at.y < 0.0 || at.x > size.x || at.y > size.y {
@@ -4791,15 +3495,15 @@ pub(crate) mod tests {
                     }
                     w.update(&[Act::Activate(at)], &ctx);
                     assert_eq!(
-                        w.picker.as_ref().map(|x| x.slot),
-                        Some(anchor.0),
+                        w.page.as_ref().and_then(|o| o.row),
+                        Some(pages::row_of_part(anchor.0).0),
                         "{p:?} {size}: the click at {at} (dressing room button there: {}, Go Ride: {}, view {:?}, hit {:?})",
                         to_dressing_hit(size, at),
                         go_ride_hit(&w.pose(&world.layout), &world.layout, size, at),
                         w.view(),
                         nav::hit(&w.hotspot_points(&ctx), at, 0.0)
                     );
-                    w.update(&[Act::Back], &ctx);
+                    w.update(&[Act::Back, Act::Back], &ctx);
                     for _ in 0..90 {
                         w.update(&[], &ctx);
                         w.tick(1.0 / 60.0);
@@ -4812,9 +3516,8 @@ pub(crate) mod tests {
 
     /// The rider's side of the same rule: a button for every category
     /// (`Region`), each on the window in the whole-rider view, a click on
-    /// each opens its category, the directions reach every one; in the
-    /// whole view and in every close-up the buttons do not overlap and
-    /// stay near their parts.
+    /// each opens its page, the directions reach every one; the buttons do
+    /// not overlap and stay near their parts.
     #[test]
     fn every_rider_category_has_its_button_apart_from_the_others() {
         let world = World::new();
@@ -4833,11 +3536,6 @@ pub(crate) mod tests {
             w.update(&[Act::Confirm], &ctx);
             settle(&mut w);
             assert!(matches!(w.view(), View::Dress { .. }), "{size}");
-            // Close the first picker: the whole rider.
-            if w.picker.is_some() {
-                w.update(&[Act::Back], &ctx);
-                settle(&mut w);
-            }
             let whole = w.view();
             let drawn = w.rider_points(&ctx);
             let parts = w.rider_anchor_points(&ctx);
@@ -4853,24 +3551,16 @@ pub(crate) mod tests {
                 drawn.len(),
                 "{size}: the directions reach {reached:?}"
             );
-            // Each button opens its category; its close-up keeps the
-            // buttons apart too.
+            // Each button opens its category's page.
             for (i, r) in Region::ALL.into_iter().enumerate() {
                 let at = w.rider_points(&ctx)[i].unwrap();
                 w.update(&[Act::Activate(at)], &ctx);
                 assert_eq!(w.dress.slot(), r.slot(), "{size}: {r:?}");
                 assert_eq!(Region::ALL[w.dress.hotspot], r);
-                let p = w.picker.as_ref().expect("its picker");
-                match r.slot() {
-                    MirrorSlot::Kit(s) => assert_eq!(p.slot, s, "{r:?}"),
-                    MirrorSlot::Char(c) => assert_eq!(p.character, Some(c), "{r:?}"),
-                    s => panic!("{s:?}"),
-                }
+                let (row, _) = pages::row_of_slot(r.slot());
+                assert_eq!(w.page.as_ref().unwrap().row, Some(row), "{size}: {r:?}");
                 settle(&mut w);
-                let drawn = w.rider_points(&ctx);
-                let parts = w.rider_anchor_points(&ctx);
-                assert_apart(&drawn, &parts, size, &format!("{r:?} close-up {size}"));
-                w.update(&[Act::Back], &ctx);
+                w.update(&[Act::Back, Act::Back], &ctx);
                 settle(&mut w);
                 assert_eq!(w.view(), whole, "{size}: back to the whole rider");
             }

@@ -713,7 +713,7 @@ fn publish_console(
 /// The workshop's scene as JSON for the page (`window.ocw.workshop()`; 4C
 /// *Dressing room*, v7.96 – the browser tests tap the body with it): open,
 /// the dressing room's tab and slot, the hotspots (label, focused, CSS px),
-/// the picker's title and rows, the rider's jersey and pattern, the hint.
+/// the open page and what it shows, the rider's jersey and pattern, the hint.
 static WORKSHOP_JSON: Mutex<String> = Mutex::new(String::new());
 
 pub fn workshop_json() -> String {
@@ -723,13 +723,6 @@ pub fn workshop_json() -> String {
 pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
     serde_json::json!({
         "open": v.open,
-        "tabs": v.tabs.as_ref().map(|t| serde_json::json!({
-            "section": t.sections.get(t.section),
-            "slot": t.slots.get(t.slot),
-            "open": t.open,
-            "sections": t.sections,
-            "slots": t.slots,
-        })),
         "hotspots": v.hotspots.iter().map(|h| serde_json::json!({
             "label": h.label,
             "focused": h.focused,
@@ -750,12 +743,8 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
         "rider_yaw": v.rider.as_ref().map(|r| r.yaw),
         "eye": [v.eye.x, v.eye.y, v.eye.z],
         "target": [v.target.x, v.target.y, v.target.z],
-        "picker": v.picker.as_ref().map(|p| serde_json::json!({
-            "title": p.title,
-            "rows": p.rows.iter().map(|r| r.left.clone()).collect::<Vec<_>>(),
-            "focus": p.focus,
-            "dialog": p.dialog.is_some(),
-        })),
+        // The open page of the panel (4T), and what a press can hit now.
+        "page": ocw_ui::workshop::page_json(v),
         "rider": v.rider.as_ref().map(|r| serde_json::json!({
             "jersey": r.look.jersey.to_string(),
             "pattern": r.look.pattern.id(),

@@ -402,22 +402,13 @@ pub fn state(world: &World) -> serde_json::Value {
         "open": ws.is_some_and(|s| s.scene.is_some()),
         "view": ws.and_then(|s| s.scene.as_ref()).map(|s| format!("{:?}", s.view())),
         "connecting": ws.is_some_and(|s| s.connecting),
-        "tabs": view.and_then(|v| v.tabs.as_ref()).map(|t| serde_json::json!({
-            "section": t.sections.get(t.section),
-            "slot": t.slots.get(t.slot),
-            "open": t.open,
-        })),
         "hotspots": view.map(|v| v.hotspots.iter().map(|h| serde_json::json!({
             "label": h.label,
             "at": h.screen.map(|p| [p.x, p.y]),
         })).collect::<Vec<_>>()),
-        // The open picker's rows and what a press can hit now (name →
+        // The open page of the panel (4T); what a press can hit now (name →
         // left, top, width, height in window logical px).
-        "picker": view.and_then(|v| v.picker.as_ref()).map(|p| serde_json::json!({
-            "title": p.title,
-            "rows": p.rows.iter().map(|r| [&r.left, &r.right]).collect::<Vec<_>>(),
-            "focus": p.focus,
-        })),
+        "page": view.and_then(ocw_ui::workshop::page_json),
         "targets": world
             .get_resource::<ocw_render::workshop::WorkshopMarkersDrawn>()
             .map(|d| d.targets.iter().cloned().collect::<std::collections::BTreeMap<_, _>>()),

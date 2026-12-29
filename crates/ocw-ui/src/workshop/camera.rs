@@ -224,6 +224,9 @@ pub enum View {
         face: bool,
         part: Option<usize>,
     },
+    /// Beside the open panel (4T): the bike, a part of it, the rider or a
+    /// part of theirs in the middle of what the panel leaves free.
+    Page(Shot),
     /// *Try on the bike*: the rider on the stand bike, from the side.
     TryOn,
     /// The photo wall (spec 14 Phase 4, 4P W-P5): square on to the front
@@ -239,6 +242,57 @@ pub enum View {
     Rooms,
     /// ... with *Planned rides* (stage 7): its calendar.
     Planned,
+}
+
+/// What [`View::Page`] shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shot {
+    Bike,
+    /// A part of the stand's bike (world).
+    Part(Vec3),
+    Body,
+    Torso,
+    Hands,
+    Legs,
+    Feet,
+    Head,
+    /// The head from further to the side: a ponytail hides behind it.
+    Hair,
+}
+
+impl Shot {
+    /// Of the rider, who then stands turned to the camera.
+    pub fn of_the_rider(self) -> bool {
+        !matches!(self, Shot::Bike | Shot::Part(_))
+    }
+
+    /// How the rider stands for it (rad about the vertical), from the way
+    /// they face at the mirror.
+    pub fn yaw(self) -> f32 {
+        let to = PAGE_FROM;
+        (-to.z).atan2(to.x) + if self == Shot::Hair { 0.7 } else { 0.2 }
+    }
+}
+
+/// From where the rider is seen beside the panel: from the room's front,
+/// the wall of bikes behind them.
+const PAGE_FROM: Vec3 = Vec3::new(-0.42, 0.0, 0.91);
+
+/// Where a camera at `eye` looks so that `subject` is at `at` of its picture
+/// (−1 … 1, right and up); `tan`: of half its field of view.
+pub fn aimed(eye: Vec3, subject: Vec3, at: Vec2, tan: f32, aspect: f32) -> Vec3 {
+    let mut target = subject;
+    for _ in 0..12 {
+        let ahead = (target - eye).normalize();
+        let side = ahead.cross(Vec3::Y).normalize();
+        let up = side.cross(ahead);
+        let v = subject - eye;
+        let d = v.dot(ahead);
+        let seen = Vec2::new(v.dot(side) / (d * tan * aspect), v.dot(up) / (d * tan));
+        let off = (seen - at) * tan * d;
+        target = eye + ahead * d + side * (off.x * aspect) + up * off.y;
+    }
+    target
 }
 
 impl View {
@@ -280,12 +334,14 @@ pub struct Poses<'a> {
     /// beside the picker – left of the panel on a wide window, above it
     /// on an upright phone (the panel from 52 % of the height down).
     pub aspect: f32,
+    /// How near [`View::Page`] is (< 1 closer).
+    pub zoom: f32,
 }
 
 /// A close-up: the eye at `eye`, `item` placed beside the picker (left
 /// third on a window of `a` = width / height ≥ 1, the upper quarter on an
 /// upright one).
-pub fn frame_beside_picker(eye: Vec3, item: Vec3, fov: f32, a: f32) -> Pose {
+pub fn frame_beside_panel(eye: Vec3, item: Vec3, fov: f32, a: f32) -> Pose {
     let d = eye.distance(item).max(0.05);
     let half_h = (fov * 0.5).tan() * d;
     let fwd = (item - eye).normalize_or(Vec3::NEG_Z);
@@ -328,7 +384,7 @@ impl Poses<'_> {
                 // picker (left third; upright: above the panel).
                 let dir = (orbit.eye(stand) - stand).normalize_or(Vec3::Z);
                 let eye = anchor + dir * PART_DIST;
-                frame_beside_picker(eye, anchor, FOV_Y, self.aspect)
+                frame_beside_panel(eye, anchor, FOV_Y, self.aspect)
             }
             View::Bench => from(l.bench_view()),
             View::Mirror => from(l.mirror_view()),
@@ -355,6 +411,7 @@ impl Poses<'_> {
                 }
                 p
             }
+            View::Page(shot) => self.beside_panel(shot, orbit),
             View::TryOn => from(l.try_on_view()),
             View::PhotoWall => {
                 // The whole board across the window (upright: further back).
@@ -367,6 +424,58 @@ impl Poses<'_> {
             View::Home => self.home(),
             View::Rooms => self.beside_page(ocw_render::room_board::PLACE),
             View::Planned => self.beside_page(ocw_render::wall_calendar::PLACE),
+        }
+    }
+
+    /// [`View::Page`]: `shot` in the middle of the free area – right of the
+    /// panel, or above it on an upright window.
+    fn beside_panel(&self, shot: Shot, orbit: &Orbit) -> Pose {
+        use ocw_render::workshop_page::{UPRIGHT_TOP, WIDE_RIGHT};
+        let aspect = self.aspect.max(0.1);
+        let stand = self.stand_centre();
+        // The free area (shares of the window) and its middle.
+        let (free, mid) = if aspect < 1.0 {
+            (
+                Vec2::new(1.0, UPRIGHT_TOP),
+                Vec2::new(0.0, 1.0 - UPRIGHT_TOP),
+            )
+        } else {
+            let panel = (WIDE_RIGHT / 720.0 / aspect).min(0.6);
+            (Vec2::new(1.0 - panel, 1.0), Vec2::new(panel, 0.0))
+        };
+        // What is looked at, from where, and half of its width and height.
+        let (subject, eye, half) = if shot.of_the_rider() {
+            let head = ocw_render::thumbs::head_centre(self.scale, 0.0).y;
+            let s = self.scale;
+            let (y, half, far) = match shot {
+                Shot::Head | Shot::Hair => (head - 0.03, 0.24, 1.5),
+                Shot::Torso => (head - 0.33 * s, 0.52 * s, 2.6),
+                Shot::Hands => (head - 0.78 * s, 0.42 * s, 2.4),
+                Shot::Legs => (head * 0.45, 0.5 * s, 2.6),
+                Shot::Feet => (0.22, 0.34, 2.2),
+                _ => (head * 0.53, head * 0.66, 3.0),
+            };
+            let (feet, _) = self.layout.mirror_rider();
+            let eye = feet + PAGE_FROM * far + Vec3::Y * (y.max(0.5) + 0.08);
+            (
+                feet + Vec3::Y * y,
+                eye,
+                Vec2::new((half * 0.6).min(0.36), half),
+            )
+        } else {
+            let dir = (orbit.eye(stand) - stand).normalize_or(Vec3::Z);
+            match shot {
+                Shot::Part(at) => (at, at + dir * 1.7, Vec2::new(0.42, 0.42)),
+                _ => (stand, stand + dir * 2.6, Vec2::new(1.0, 0.62)),
+            }
+        };
+        let d = eye.distance(subject);
+        let half = half * self.zoom;
+        let tan = (half.y / free.y).max(half.x / free.x / aspect) / d;
+        Pose {
+            eye,
+            target: aimed(eye, subject, mid, tan, aspect),
+            fov: 2.0 * tan.atan(),
         }
     }
 
@@ -483,7 +592,7 @@ impl Poses<'_> {
         let a = self.aspect;
         if a < 1.0 {
             // Upright: the face above the panel.
-            return frame_beside_picker(eye, head, FACE_FOV_Y, a);
+            return frame_beside_panel(eye, head, FACE_FOV_Y, a);
         }
         let d = eye.distance(head);
         let right = (head - eye).cross(Vec3::Y).normalize_or(Vec3::Z);
@@ -504,7 +613,7 @@ impl Poses<'_> {
         let whole = self.layout.dress_view(front);
         let dir = (whole.eye - whole.target).normalize_or(Vec3::X);
         let dist = if i + 1 >= spots.len() { 1.2 } else { 1.5 };
-        frame_beside_picker(spot + dir * dist, spot, FOV_Y, self.aspect)
+        frame_beside_panel(spot + dir * dist, spot, FOV_Y, self.aspect)
     }
 }
 
@@ -652,6 +761,7 @@ mod tests {
                     scale: 1.0,
                     yaw,
                     aspect: size.x / size.y,
+                    zoom: 1.0,
                 };
                 let pose = p.pose(
                     View::Dress {
@@ -680,6 +790,7 @@ mod tests {
             scale: 1.0,
             yaw: 0.0,
             aspect: 16.0 / 9.0,
+            zoom: 1.0,
         };
         let o = Orbit::default();
         let mut m = CameraMachine::new(View::Overview, p.pose(View::Overview, &o));
@@ -710,6 +821,7 @@ mod tests {
             scale: 1.0,
             yaw: 0.0,
             aspect,
+            zoom: 1.0,
         }
     }
 
@@ -922,6 +1034,7 @@ mod tests {
             scale: 1.0,
             yaw: 0.0,
             aspect: 16.0 / 9.0,
+            zoom: 1.0,
         };
         let o = Orbit::default();
         let aspect = 16.0 / 9.0;
@@ -964,6 +1077,7 @@ mod tests {
                 scale,
                 yaw: 0.0,
                 aspect,
+                zoom: 1.0,
             };
             let head = p.head();
             for front in [false, true] {

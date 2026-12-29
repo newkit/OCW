@@ -123,11 +123,11 @@ fn the_app_starts_into_the_workshop_and_the_dressing_room() {
     let mut app = app_on(&storage, Open::Mirror);
     frames(&mut app, 60);
     let s = state_of(&app);
-    let view = s["view"].as_str().unwrap_or_default().to_owned();
-    assert!(
-        view.starts_with("Mirror") || view.starts_with("Dress"),
-        "the dressing room: {s}"
+    assert_eq!(
+        s["view"], "Page(Body)",
+        "the rider in the dressing room: {s}"
     );
+    assert_eq!(s["page"]["tab"], "Rider", "{s}");
     // The same rider as before (kept in the page's storage).
     assert_eq!(s["rider"]["name"], name.as_str());
 }
@@ -400,36 +400,44 @@ fn the_colour_row_shows_a_custom_jersey_colour() {
     run(&mut app, "kit.design --jersey #1565C0 --pattern stripes");
     run(&mut app, "workshop.dress torso jersey-designs");
     frames(&mut app, 10);
+    let own = ocw_core::Rgb(0x1565C0);
     let view = app.world().resource::<ocw_render::workshop::WorkshopView>();
-    let s = view
-        .picker
-        .as_ref()
-        .and_then(|p| p.swatches.as_ref())
-        .expect("a swatch row");
-    assert!(s.label.contains("#1565C0"), "{}", s.label);
-    assert_eq!(s.colours[s.selected], ocw_core::Rgb(0x1565C0));
+    // It has a square of its own beside the standard ones, and is on.
+    use ocw_render::workshop_page::BlockView;
+    let page = view.page.as_ref().expect("the jersey's page");
+    let on = page.blocks.iter().find_map(|b| match b {
+        BlockView::Colours {
+            squares, fields, ..
+        } => Some((
+            squares.iter().find(|q| q.on)?.colour,
+            fields.iter().find(|f| f.on)?.clone(),
+        )),
+        _ => None,
+    });
+    let (square, field) = on.expect("the jersey's colours");
+    assert_eq!((square, field.colour), (own, own));
+    assert!(!ocw_core::bike::PALETTE.contains(&own));
 }
 
 /// Types race number `n` on the designer's on-screen keys and chooses it.
 fn press_number(app: &mut App, n: &str) {
     use ocw_render::workshop::{NumberKey, WorkshopPointer, WorkshopPointerEvent as E};
+    use ocw_render::workshop_page::{BlockView, Target};
     run(app, "workshop.dress torso jersey-designer");
     frames(app, 60);
-    let rows = app
-        .world()
-        .resource::<ocw_render::workshop::WorkshopView>()
-        .picker
-        .as_ref()
-        .expect("the designer")
-        .rows
-        .clone();
-    let row = rows.iter().position(|r| r.left == "Race number").unwrap();
-    let mut events = vec![E::RowClick(row)];
+    let view = app.world().resource::<ocw_render::workshop::WorkshopView>();
+    let page = view.page.as_ref().expect("the jersey's page");
+    let group = page.blocks.iter().find_map(|b| match b {
+        BlockView::Value { group, title, .. } if title == "Race number" => Some(*group),
+        _ => None,
+    });
+    let mut events = vec![E::Page(Target::Value(group.expect("the race number")))];
+    let key = |k| E::Page(Target::Key(k));
     events.extend(
         n.bytes()
-            .map(|b| E::Key(NumberKey::Digit(b.wrapping_sub(b'0')))),
+            .map(|b| key(NumberKey::Digit(b.wrapping_sub(b'0')))),
     );
-    events.push(E::Key(NumberKey::Ok));
+    events.push(key(NumberKey::Ok));
     for e in events {
         app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
         frames(app, 3);
@@ -612,7 +620,7 @@ fn back_goes_to_the_return_address_or_the_menu() {
         assert_eq!(state_of(&app)["open"], true);
         assert_eq!(app.world().resource::<PageNavigation>().0, None);
         // Back until the scene closes.
-        for _ in 0..4 {
+        for _ in 0..6 {
             if state_of(&app)["open"] == false {
                 break;
             }
