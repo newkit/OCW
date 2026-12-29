@@ -36,7 +36,7 @@ flight_pass() {
   local exe=$1 preset=$2 out root gps
   local route first
   case "${3:-valley}" in
-    valley) route=alb-ridge; first='5450 485 7850 230 -8' ;;
+    valley|distant) route=alb-ridge; first='5450 485 7850 230 -8' ;;
     crest) route=alb-crest; first='2505.521 726.38 8253.129 -9.052 6.821' ;;
     *) return 2 ;;
   esac
@@ -49,10 +49,13 @@ flight_pass() {
   curl -fsS "$root" -o "$out/root.json" || return
   echo "17ebb89e326bf4b9631a66fd8ac19706834c558ac977a4b69d23579d86ab6d48  $out/root.json" |
     sha256sum -c - || return
-  local -a entry checks
+  local -a entry checks present
+  present=(--no-vsync)
+  if [[ ${4-} == vsync ]]; then present=(); fi
   local view materials t
   case "$preset" in
     low)
+      [[ ${3-} != distant ]] || return 2
       entry=(--start-room --at "0.5=world.open $root#$gps --at $gps")
       view=preset
       materials=off
@@ -60,6 +63,7 @@ flight_pass() {
     high)
       entry=(--world "$root#$gps" --start-at "$gps" --free-ride)
       view=8
+      if [[ ${3-} == distant ]]; then view=120; fi
       materials=${OCW_MATERIALS:?Set OCW_MATERIALS to the material library}
       ;;
     *) return 2 ;;
@@ -69,7 +73,7 @@ flight_pass() {
   OCW_CONFIG_DIR="$out/config" OCW_AUDIO=off OCW_MATERIALS="$materials" \
   OCW_WEATHER_OFFLINE=1 OCW_ROUTE_LIBRARY=off OCW_TEST_OUTPUT=off \
   OCW_WORLD_CATALOGUE=http://127.0.0.1:9/worlds/catalogue.json \
-  "$exe" --fullscreen --no-vsync --no-args-file --virtual --no-audio --no-ant \
+  "$exe" --fullscreen "${present[@]}" --no-args-file --virtual --no-audio --no-ant \
     --account-server off --real-weather false --record false --name "OCW Valley Test" \
     --power 0 --bots 0 --random-start false --log-fps 10 "${entry[@]}" \
     --gpu-times on --perf-log "$out/gpu" --cmd "quality $preset" \
@@ -107,6 +111,10 @@ flight_pass target/release/ocw-desktop low
 For High, export `OCW_MATERIALS` with the path to the same material
 library for both builds and call `flight_pass target/release/ocw-desktop high`.
 For the slower flight call `flight_pass target/release/ocw-desktop high crest`.
+To request 120 km on the same fast route, use
+`flight_pass target/release/ocw-desktop high distant`. Repeat the standard
+High flight with the desktop’s usual presentation mode by adding
+`valley vsync` after `high`.
 
 Check the GPU name, quality, selected distance and stream counts in
 `app.log`. Reject a run with failed fetches, a camera tile missing in
@@ -129,103 +137,162 @@ frames too. In particular inspect the large uploads near 25.25, 37.35 and
 short-lived renderer counter was missed between samples. Compare the
 whole interval as well as those three locations.
 
-## Isolating main-thread costs
+The recorder measures wall time between successive ends of the game
+loop (`ocw_ui::perf::record_frame`). A pipelined renderer can alternate
+long and short frames. The desktop compositor may present those frames
+at different intervals. The main experiment leaves VSync off.
+The separate VSync comparison uses the default presentation mode.
 
-On 29 December 2026, four Low passes compared `334b1669c` with just the
-new leaf sampling and worker changes. Both used the original vertex
-writer. The desktop ran in fullscreen on a Radeon RX 7700S with RADV
-(Mesa 26.3.2, Vulkan). The renderer reported 2560 × 1600 physical pixels.
-`perf.json` reports the logical window size, 1920 × 1200.
+## How the pauses were traced
 
-All four passes loaded 169 tiles and dropped 92. The camera positions
-differed by at most 0.58 m across the nine checkpoints. The 70-second
-windows contained 58,094 frames with matching GPU samples. Each had
-32 main-thread `tile` markers.
+The first trials used upstream `334b1669c`, before the water changes
+in #15. The packing and priority trials used `14d6c99cb`. Each trial
+had its own control and used the same computer, fixture, camera paths
+and scoring window.
 
-| Pass | FPS | p95 (ms) | p99 (ms) | Frames over 16.67 ms | Tile work (ms) | Longest tile (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Main | 209.09 | 5.61 | 7.61 | 7 | 87.54 | 7.55 |
-| Workers | 207.06 | 5.86 | 7.31 | 5 | 9.05 | 0.54 |
-| Workers | 207.45 | 5.79 | 7.25 | 5 | 8.71 | 0.42 |
-| Main | 206.34 | 5.94 | 7.59 | 7 | 82.25 | 7.08 |
+### Streaming into the valley
 
-The workers do the conversion while building the meshes. Main-thread
-tile work fell 89.5% and average FPS changed by −0.2%. The worst
-frame around the climb at 37.35 seconds still took 24–28 ms.
+Four Low flights compared main with the leaf sampler and the mesh
+workers. Each flight had 32 main-thread `tile` markers. Total marker
+time per flight fell from 84.9 to 8.9 ms. Average FPS stayed within
+0.3% of main. The climb at 37.35 seconds still took 24–28 ms for its
+slowest frame.
 
-In separate diagnostic runs, applying world details across ten updates
-took 16.52 ms on the baseline and 6.01 ms with the new sampler. On
-206 streamed tiles, all 515,000 leaf cells matched the prior algorithm.
+On 206 streamed tiles, all 515,000 leaf cells matched the direct lookup.
 The mean of the per-tile median times over eight interleaved rounds
 on the same machine fell from 314 to 78 microseconds.
 
-## Flight with the one-pass vertex writer
+The next four Low flights added the one-pass vertex writer. Over
+140 seconds per build the number of frames over 16.67 ms dropped from
+15 to 3. At three large uploads selected before this comparison,
+I took the longest frame within a window starting 0.26 seconds before
+the upload and ending 0.31 seconds after it. The table averages the
+two passes per build.
 
-The next four Low passes added the vertex writer and compared with the
-same upstream build. Both executables kept the 8 km view, original
-vegetation, materials and lighting of that preset. No screenshots
-or CPU stack samples were taken during the timed interval.
-
-| Pass | FPS | p95 (ms) | p99 (ms) | Frames over 16.67 ms | Tile work (ms) | Longest tile (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Patched | 207.75 | 5.79 | 6.95 | 2 | 8.85 | 0.41 |
-| Main | 207.49 | 5.80 | 7.58 | 7 | 81.96 | 6.96 |
-| Main | 207.59 | 5.78 | 7.50 | 8 | 85.51 | 7.67 |
-| Patched | 208.73 | 5.60 | 6.72 | 1 | 9.14 | 0.51 |
-
-The 58,209 measured frames all had GPU samples. The nine camera
-checkpoints agreed within 0.44 m. All four runs loaded 169 tiles,
-dropped 92 and passed the built-in checks. Each build contributed
-140 seconds. Frames over the 60 FPS budget fell from 15 to 3, with
-no frames over the 30 FPS budget. Mean FPS was 207.5 and 208.2.
-
-For each of three upload locations selected before the comparison,
-take the longest wall-clock frame from 0.26 seconds before to 0.31
-seconds after it. Averaging the two passes per build gives the
-following times.
-
-| Time in recording | Main (ms) | Patched (ms) |
+| Time in recording | Main (ms) | With workers and vertex writer (ms) |
 | --- | ---: | ---: |
 | 25.25 s | 22.83 | 7.42 |
 | 37.35 s | 23.60 | 14.90 |
 | 75.66 s | 23.14 | 17.17 |
 
-The largest remaining pause occurred near 27 seconds in both patched
-runs. These measurements cover one fast traversal of a warmed local
-mirror on one GPU. They do not predict download time or other hardware.
+### A regression at the crest
 
-## What changed on High
-
-The first High comparison kept the same three changes as the second
-Low test. The route and speed mattered. Across the fast valley flights
-the worst frame **grew in every pair**, even while the 99th percentile
-improved. The slower flight had no such regression in either pair.
-
-| Route and build | Passes | Mean FPS | p50 (ms) | p99 (ms) | Mean of worst frames (ms) | Over 16.67 ms | Over 33.33 ms |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Valley, main | 4 | 104.89 | 10.52 | 21.88 | 45.10 | 830 | 34 |
-| Valley, workers and vertex writer | 4 | 107.00 | 11.05 | 15.29 | 58.12 | 117 | 15 |
-| Crest, main | 2 | 123.83 | 5.87 | 18.11 | 35.90 | 216 | 3 |
-| Crest, workers and vertex writer | 2 | 125.09 | 5.88 | 15.03 | 24.09 | 21 | 0 |
-
-These are averages of per-pass rates and frame statistics. Counts in
-the last two columns are totals. The valley ran A, B, B, A then B, A,
-A, B. The crest ran A, B, B, A. A was upstream. Each crest pass loaded
-121 tiles and dropped 37. The same nine checkpoints agreed within
-0.51 m on the crest and within 3.05 m in each valley series.
-
-### Looking inside a slow frame
+With those first three changes on High, the mean p99 on the fast
+path fell from 21.88 to 15.29 ms. **The worst frame got longer in
+every pair**, from 45.10 to 58.12 ms on average. The longest frames
+clustered near 58 seconds. On the slower path the mean worst frame
+fell from 35.90 to 24.09 ms. The valley ran A, B, B, A then B, A, A, B.
+The crest ran A, B, B, A.
 
 Two separate CPU sampling runs covered the same 13 seconds over the
 ridge. The mesh allocator appeared in 496 of 14,258 samples on main
-and 140 of 14,630 with the changes. Reallocations appeared in 188 of
+and 140 of 14,630 with those changes. Reallocations appeared in 188 of
 434 and 208 of 448 samples inside `draw_close`, respectively. These
-are inclusive samples across threads. They overlap and cannot be
-added to estimate a frame time.
+are inclusive samples across threads. They overlap.
 
-On the fast route the longest frames of the four trial runs landed
-near 58 seconds. The game loop took 55–62 ms there. With additional
-timers the slow frames moved. Three frames over 33 ms included
-27–33 ms inside `close_plants`. When the camera catches a background
-build, a missing tree inside the visible radius forces a synchronous
-build of the entire group to prevent a gap.
+Timers moved the longest pauses. Three long frames included 27–33 ms
+inside `close_plants`. If a tree enters the visible radius before
+its mesh is ready, the game builds the group synchronously to avoid
+a gap. Moving the trigger forward with instantaneous camera speed
+reduced the number of synchronous builds, but long frames remained
+and peak graphics memory rose. The trigger stayed at its original
+distance.
+
+Reserving space for the whole group cut the median time to build and
+pack 144 spruce trees from 37.35 to 24.22 ms in 22 interleaved rounds.
+All 108 tested combinations of tree, season and scale gave identical
+vertex and index bytes. In two further High pairs, the mean worst
+frame went from 41.79 ms on main to 36.07 ms with the reservation
+and the earlier changes.
+
+### Looking past the next junction
+
+Extending the 1,500 m elevation profile could spend 18 ms on the
+first visit to a junction. After a worker prepared another 400 m,
+the slowest preview update in a Low diagnostic pass took 1.53 ms,
+down from 17.84 ms. The foreground code still chooses the path and
+renders the current turn. The worker discards its preview once the
+shared road network caches are warm.
+
+I repeated the original High comparison with both the tree and HUD
+changes. Across four pairs, frames over 16.67 ms fell from 816 to 114
+and frames over 33.33 ms fell from 19 to two. The median rose from
+10.51 to 11.03 ms. The worst frame improved in two of four pairs.
+The patched runs still had pauses of 31.6–42.9 ms near 63 seconds.
+
+### Packing tree geometry on x86-64
+
+The baseline x86-64 build called `roundf` for each normal and colour
+component. Keeping the original product in `f32`, adding half a unit
+away from zero in `f64` and truncating gives the same integer. The
+wider addition matters for values just below a half. A separate local
+check compared both expressions for every `f32` bit pattern for normals
+and every accepted colour value. The regression test samples either
+side of every rounding boundary.
+
+On the Radeon laptop, I measured just this conversion on groups of
+1, 32, 144 and 210 trees, with 25 interleaved rounds per group after
+two warm-ups. The 16 groups used spruce, beech, winter and mixed
+vegetation. The result matched for all 3,238,136 vertices. The median
+packing time fell in all 16 cases, by 25–36%. For 144 mixed trees
+it fell from 3.75 to 2.40 ms. These are CPU timings for packing,
+one part of preparing a tree mesh.
+
+The four High flights that isolated this change from the first five
+on `14d6c99cb` ran in B, A, A, B order, with B using the new conversion.
+Main-thread tile work per pass fell from 53.58 to 49.80 ms. Median GPU
+utilisation stayed at 100%. FPS was 106.99 before and 106.52 after,
+p99 was 15.33 and 15.39 ms, and the mean of the longest frames fell
+from 37.84 to 34.92 ms. This test showed no gain in average frame rate.
+
+### When the camera catches a queued task
+
+To separate building from waiting, I timed seven extra High flights
+on `14d6c99cb` with the five changes above. These diagnostics are
+separate from the release timings. In 35 cases a pending group covered
+the missing trees. In 34 of them its worker had yet to start. Waiting
+for an active worker helped once. The request to wait had no effect
+when the job was still queued.
+
+In the two control flights the app reported 3,319 and 3,363 MiB in
+upload markers. Asking for close trees five metres earlier raised that
+to 4,987 MiB, with six synchronous rebuilds and a worst frame of
+40.44 ms. The markers estimate mesh and texture uploads on frames
+of at least 256 KiB. The build keeps the 4 m trigger and 14 m build
+margin. It never waits on the game thread for a pending close mesh.
+
+### Letting urgent work start sooner
+
+In four release passes at High and 8 km, I changed only which pool
+prepares a missing tree group. I used the builds with the new packing
+on `14d6c99cb`, in A, B, B, A order. A kept the background queue.
+B gave imminent work access to the compute pool. The 4 m and 14 m
+margins stayed the same.
+
+Frames over 16.67 ms fell from 54 to 38. The mean worst frame fell
+from 34.87 to 28.20 ms. All five frames over 33.33 ms came from one
+control pass, and one patched frame took 33.26 ms. FPS was 106.93
+and 107.16 respectively. Median GPU time stayed at 9.06 ms. Mean
+peak VRAM rose from 2,153 to 2,222 MiB in this comparison.
+
+Four separate diagnostic flights logged when each group was queued,
+when work began and when the mesh was ready. The laptop had four
+background and eight compute threads. The table counts requests made
+during the measured intervals. Queue times only cover completed jobs.
+The maximum excludes any job that never logged a finish.
+
+| Urgent tree groups | Background queue | With priority |
+| --- | ---: | ---: |
+| Requested | 984 | 991 |
+| Completed | 975 | 991 |
+| Median wait (ms) | 0.068 | 0.061 |
+| Longest wait (ms) | 52.027 | 0.172 |
+| Longest build (ms) | 33.08 | 33.17 |
+| Immediate rebuilds on the game thread | 9 | 0 |
+| Game-thread time in those builds (ms) | 76.91 | 0 |
+
+The long builds remain. The change lets them start before the camera
+needs their trees. Slower machines or abrupt camera moves can still
+require an immediate rebuild. I compared the vertex and index bytes
+with those of an immediate build in separate processes restricted to
+1, 2, 3, 4, 8 and 14 logical CPUs. Both paths matched in all six tests.
