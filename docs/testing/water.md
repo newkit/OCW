@@ -35,8 +35,10 @@ to check that the inspection detects an unbridged crossing and that
 settling the road leaves stream sections on both sides.
 
 The diagnostic checks winding and independently probes the nearest
-up-facing carriageway at each triangle's corners, edge midpoints and
-centre. It allows 1 mm for rounding. A shared point counts for every
+up-facing road at each triangle's corners, edge midpoints and centre:
+the lanes with the sidewalks, and separately the shoulders with the
+kerbs. It also counts where the ground lies over a stream, with straight
+faces between its points and laid on the ground as the apps draw it. It allows 1 mm for rounding. A shared point counts for every
 triangle using it. Counts are samples, not distinct crossings. It returns
 an error for invalid faces or remaining close samples. It sees only the
 road mesh in that tile. Also check tile boundaries in a ride with both
