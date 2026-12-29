@@ -340,14 +340,16 @@ fn wall_quad(
 }
 
 /// The lid over the cut behind a wall: one wall-coded quad `v` (as
-/// [`wall_quad`]'s), its upper side only.
-fn lid_quad(m: &mut MeshArrays, v: [Vec3; 4], uv: [[f32; 2]; 4], colour: [f32; 3], half: f32) {
+/// [`wall_quad`]'s; `s`: metres along the wall), its upper side only.
+fn lid_quad(m: &mut MeshArrays, v: [Vec3; 4], s: f32, colour: [f32; 3], half: f32) {
     let n = (v[2] - v[0]).cross(v[1] - v[0]).normalize_or_zero();
     let up = n.y > 0.0;
-    let base = m.positions.len() as u32;
     let marks = [code_b(KERB_LAYER, Kind::Wall, 0), road_walls::wall(0.0)];
-    for k in 0..4 {
-        vertex(m, v[k], if up { n } else { -n }, colour, half, uv[k], marks);
+    let base = m.positions.len() as u32;
+    for p in v {
+        // (Its picture is laid by its place, `road_walls::take`.)
+        let uv = [0.0, s + (p - v[1]).xz().length()];
+        vertex(m, p, if up { n } else { -n }, colour, half, uv, marks);
     }
     let tris = match up {
         true => [[0, 2, 1], [1, 2, 3]],
@@ -728,12 +730,10 @@ pub fn opening_mesh(
                 // The cut behind the wall: its lid, and the ends of the run.
                 let (la, lb) = (lid[i].unwrap_or(ta), lid[i + 1].unwrap_or(tb));
                 let wide = (INTO_WALL_M + LID_M) as f32;
-                let [oa, ob] = [(qa, ra, ta, la), (qb, rb, tb, lb)]
-                    .map(|(q, r, t, l)| v(q, t).distance(v(r, l)));
                 lid_quad(
                     m,
                     [v(ra, la), v(qa, ta), v(rb, lb), v(qb, tb)],
-                    [[oa, sa], [0.0, sa], [ob, sb], [0.0, sb]],
+                    sa,
                     colour,
                     half,
                 );

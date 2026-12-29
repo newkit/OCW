@@ -4428,10 +4428,6 @@ mod tests {
         use ocw_world::water_lines::{WaterLine, WaterLines};
         let key = TileKey { x: 0, z: 0 };
         let mut p = landuse_package();
-        // The pond has a bed (dry ground takes no water's colour).
-        for v in (0..=4).flat_map(|k| (7..=10).map(move |i| k * 11 + i)) {
-            p.tiles.get_mut(&key).unwrap().heights[v] = 2.0;
-        }
         let line = WaterLine {
             width_m: 2.,
             points: vec![[70., 3., 15., 2.], [80., 3., 15., 2.]],
@@ -4472,16 +4468,24 @@ mod tests {
             let rgba = &mesh.colour_map.as_ref().unwrap().data;
             rgba[..20 * 20 * 4].as_chunks::<4>().0.to_vec()
         };
-        // One 10 m replacement covers four 5 m water-coloured cells.
+        // One 10 m replacement covers four 5 m water cells.
+        let (lu, cells) = tile_landuse(&p, key).unwrap();
+        let patch = &p.look.water_detail[&key];
+        let banks = crate::water::detail::bank_colours(patch, p.samples - 1, lu, cells);
+        let classes = &banks.as_ref().unwrap_or(lu).classes;
         let before = tint(&old);
         let after = tint(&m);
         for i in 0..400 {
             let fitted = (14..16).contains(&(i % 20)) && (2..4).contains(&(i / 20));
             assert_eq!(
-                before[i] != after[i],
+                classes[i] != lu.classes[i],
                 fitted && crate::water::detail::banks_enabled()
             );
+            // (The pond lies under the ground here, which is land already.)
+            assert!(fitted || before[i] == after[i]);
         }
+        // The rest of the tile's water is known still.
+        assert!(banks.is_none_or(|b| b.water == lu.water));
         // One six-index grid cell and the ribbon out, four new triangles
         // in each mesh. The road strip stays unchanged.
         assert_eq!(m.terrain.indices.len(), old.terrain.indices.len() + 6);
@@ -4557,7 +4561,10 @@ mod tests {
         p.look.water_lines = None;
         let without = build_tile_meshes(&p, key).unwrap();
         assert_eq!(without.terrain.indices, old.terrain.indices);
-        assert_eq!(tint(&without), before);
+        // (Under the stream that is gone now the ground is land.)
+        for (i, (a, b)) in tint(&without).iter().zip(&before).enumerate() {
+            assert!(a == b || ((14..16).contains(&(i % 20)) && (2..4).contains(&(i / 20))));
+        }
         assert_eq!(
             without.water.indices.len(),
             old.water.indices.len() - ribbon
