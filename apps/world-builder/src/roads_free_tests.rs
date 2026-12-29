@@ -318,13 +318,9 @@ fn water_drying_up_leaves_no_tile_to_settle_again() {
     assert!(had.changed(&pkg).is_empty());
 }
 
-/// The ground in front of a portal is cut away when drawn as far as it lies
-/// over the road: laid under a road crossing there it ends sooner, and what
-/// lies behind the crossing is settled too, on a tunnel's way in a cutting
-/// (no strip of the package's; Andorra, 2026-12-26:
-/// 44 m² on way 124674263).
-#[test]
-fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
+/// A road crossing between the portals of two tunnels, under a slope of 45
+/// degrees, with `more` lines.
+fn between_two_portals(more: &str) -> WorldPackage {
     let level = |n: usize| "100 ".repeat(n);
     let mut text =
         String::from("v 400 502.5\nv 500 502.5\nv 508 502.5\nv 600 502.5\nv 508 450\nv 508 555\n");
@@ -352,6 +348,7 @@ fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
     for k in 86..=115 {
         text += &format!("h {k} 76 {hill}\n");
     }
+    text += more;
     let mut pkg = cut_out(&text);
     use ocw_world::tunnels::{Section, SectionKind, TunnelSections};
     let whole = |kind| {
@@ -368,12 +365,59 @@ fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
         ]
         .into(),
     });
+    pkg
+}
+
+/// The ground in front of a portal is cut away when drawn as far as it lies
+/// over the road: laid under a road crossing there it ends sooner, and what
+/// lies behind the crossing is settled too, on a tunnel's way in a cutting
+/// (no strip of the package's; Andorra, 2026-12-26:
+/// 44 m² on way 124674263).
+#[test]
+fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
+    let mut pkg = between_two_portals("");
     assert!(area(&pkg, TERRAIN) > 10.0);
     settle_under_drawn_roads(&mut pkg);
     assert_eq!(area(&pkg, TERRAIN), 0.0);
     // Not dug down in front of the portal.
     let h = pkg.surface_height(500.0, 502.5).expect("ground");
     assert!(h > 99.8, "{h}");
+}
+
+/// The ground on a tube's floor is laid once, however often the ground is
+/// looked at again for a bank elsewhere: each look ate one grid cell more of
+/// the hill behind the portal (Tenerife, way 25344485, 2026-12-28: 10 m).
+#[test]
+fn a_bank_elsewhere_does_not_eat_into_the_hill_over_a_tunnel() {
+    // A path on a plain of its own, 2 m under a lake.
+    let mut lake = String::from("v 700 700\nv 800 700\n");
+    let level = "100 ".repeat(21);
+    lake += &format!("e 6 7 Path 1.8 0 0 No 67;700 700 800 700;{level}\n");
+    for k in 125..=155 {
+        lake += &format!("h {k} 135 {}\n", "100 ".repeat(31));
+        for i in 135..=165 {
+            lake += &format!("w {i} {k} 102\n");
+        }
+    }
+    let hill = |mut pkg: WorldPackage| {
+        let lines = settle_changed(&mut pkg, &mut Marks::default());
+        let looks = (lines.iter())
+            .filter(|l| l.contains("terrain settled under"))
+            .count();
+        let h = &pkg.tiles[&KEY].heights;
+        let near: Vec<f32> = (86..=115)
+            .flat_map(|k| h[k * N + 76..=k * N + 100].to_vec())
+            .collect();
+        (looks, near)
+    };
+    let (once, alone) = hill(between_two_portals(""));
+    let (again, beside) = hill(between_two_portals(&lake));
+    assert!(once == 1 && again > 1, "{once} and {again} looks");
+    let other: Vec<_> = (alone.iter().zip(&beside).enumerate())
+        .filter(|(_, (a, b))| a != b)
+        .map(|(at, (a, b))| (76 + at % 25, 86 + at / 25, *a, *b))
+        .collect();
+    assert!(other.is_empty(), "column, row, alone, beside: {other:?}");
 }
 
 /// The post-steps settle what they leave: run as the build runs them, on a

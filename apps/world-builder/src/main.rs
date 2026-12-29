@@ -3808,8 +3808,10 @@ fn settle_changed(pkg: &mut ocw_world::WorldPackage, had: &mut ground_marks::Mar
     const BANK_ROUNDS: usize = 6;
     let mut out = Vec::new();
     let mut shores = ocw_worldgen::water_under_roads::Shores::default();
-    for _ in 0..BANK_ROUNDS {
-        let (lines, banks) = settle_once(pkg, had, &mut shores);
+    for look in 0..BANK_ROUNDS {
+        // What lies on a tube's floor is laid once: again and again it ate
+        // into the hill behind the portal (Tenerife, way 25344485: 10 m).
+        let (lines, banks) = settle_once(pkg, had, &mut shores, look == 0);
         out.extend(lines);
         if !banks {
             // (The last look may have dried up some water, which puts
@@ -3822,10 +3824,12 @@ fn settle_changed(pkg: &mut ocw_world::WorldPackage, had: &mut ground_marks::Mar
 }
 
 /// One look of [`settle_changed`]: its lines, and whether it raised a bank.
+/// With `roofed` the ground on the floors of tubes is laid too.
 fn settle_once(
     pkg: &mut ocw_world::WorldPackage,
     had: &mut ground_marks::Marks,
     shores: &mut ocw_worldgen::water_under_roads::Shores,
+    roofed: bool,
 ) -> (Vec<String>, bool) {
     use ocw_render::road_rules::drawn;
     use ocw_worldgen::water_under_roads as wr;
@@ -3839,7 +3843,7 @@ fn settle_once(
     let mut looked = tiles.clone();
     for round in 0..SETTLE_ROUNDS {
         *had = ground_marks::Marks::of(pkg);
-        let ground = drawn::buried(pkg, Some(&tiles), 0.05, round == 0);
+        let ground = drawn::buried(pkg, Some(&tiles), 0.05, roofed && round == 0);
         let r = ocw_worldgen::clean::settle_terrain_in(pkg, 0.05, &ground, Some(&tiles));
         // The next round looks only where this one laid the ground.
         tiles = had.changed(pkg);
