@@ -63,8 +63,9 @@ fn ponds(rings: Vec<Vec<Point>>) -> Plan {
     .unwrap();
     Plan {
         ponds: vec![pond],
-        streams: streams::Sources::new(&Network::default(), Vec::new()),
+        streams: streams::Sources::new(&Network::default(), Default::default()),
         unsolved: 0,
+        plain_ponds: BTreeMap::new(),
     }
 }
 
@@ -91,7 +92,8 @@ fn the_complete_pond_and_island_survive_a_verified_earth_tile_and_eviction() {
     let report = plan.bake(&mut pkg, &HashSet::new());
     assert_eq!(report.ponds, 1, "{report:?}");
     let w = WaterTile::of(&pkg, KEY).unwrap();
-    assert!((wet_area(w) - 384.).abs() < 0.05);
+    // The corners of both rings are rounded, by up to a metre.
+    assert!((378. ..384.).contains(&wet_area(w)), "{}", wet_area(w));
     let at = |x, z| w.sample(201, x, z).unwrap();
     assert_eq!(at(100., 100.).level, None);
     let wet = at(93., 97.);
@@ -132,7 +134,7 @@ fn a_subcell_pond_has_a_dry_apron_and_rejects_protected_or_mixed_cells() {
     let t = WaterTile::of(&pkg, KEY).unwrap();
     assert_eq!(t.cells.len(), 9);
     assert!(t.cells.values().all(|c| c.replace_area));
-    assert!((wet_area(t) - 4.).abs() < 0.01);
+    assert!((3.0..4.0).contains(&wet_area(t)), "{}", wet_area(t));
     assert_eq!(t.sample(201, 102., 102.).unwrap().level, Some(398.));
     assert!(t.sample(201, 96., 96.).unwrap().level.is_none());
     let saved = pkg.to_bytes();
@@ -154,7 +156,7 @@ fn a_subcell_pond_has_a_dry_apron_and_rejects_protected_or_mixed_cells() {
     assert_eq!(b.retained.get(&Skip::Border), Some(&1));
 }
 
-fn stream(pkg: &mut WorldPackage, a: Point, b: Point) -> Plan {
+fn plan_network(a: Point, b: Point) -> Network {
     let mut net = Network::default();
     for (id, point) in [(1, a), (2, b)] {
         net.nodes.insert(
@@ -183,6 +185,11 @@ fn stream(pkg: &mut WorldPackage, a: Point, b: Point) -> Plan {
             tidal: false,
         },
     );
+    net
+}
+
+fn stream(pkg: &mut WorldPackage, a: Point, b: Point) -> Plan {
+    let net = plan_network(a, b);
     let ground = |[x, _]: Point| Some(400. - x * 0.02);
     let pts = crate::profile::resample(&[a, b], crate::shore::RIBBON_STEP_M);
     pkg.look.water_lines = Some(WaterLines::from_lines(
@@ -315,7 +322,7 @@ fn the_bank_keeps_all_original_cells_at_a_tributary() {
     // At Rennbach an unmodified tributary crossed the top of a new bank.
     // Even a small lift can completely cover its last few metres.
     let mut pkg = earth();
-    let plan = stream(&mut pkg, [100., 100.], [220., 100.]);
+    let plan = stream(&mut pkg, [70., 100.], [250., 100.]);
     let other = WaterLine {
         width_m: 2.,
         points: vec![
@@ -409,4 +416,83 @@ fn the_pilot_is_limited_to_the_earth_grid() {
     pkg.set_projection(UtmFrame::around(48.79, 8.42).into());
     pkg.samples = 101;
     assert_eq!(plan.bake(&mut pkg, &HashSet::new()).ponds, 0);
+}
+
+#[test]
+fn an_isolated_short_run_stays_plain_and_one_at_the_streams_end_does_not() {
+    // A road crosses 40 m below the source: that part ends where the
+    // stream itself begins, the 40 m between two roads do not.
+    let mut pkg = earth();
+    let plan = stream(&mut pkg, [100., 102.], [300., 102.]);
+    let report = plan.bake(&mut pkg, &HashSet::from([(29, 20), (39, 20)]));
+    let w = WaterTile::of(&pkg, KEY).unwrap();
+    let bed = |x| w.sample(201, x, 102.).is_some_and(|s| s.level.is_some());
+    assert!(bed(115.), "{report:?}");
+    assert!(!bed(170.), "{report:?}");
+    assert!(bed(250.), "{report:?}");
+    assert!(report.plain_m[&Plain::Short] > 20., "{report:?}");
+    assert!(report.plain_m[&Plain::Protected] > 10.);
+    let all = report.detailed_m + report.plain_m.values().sum::<f64>();
+    assert!((all - 200.).abs() < 0.1, "{all}");
+    let listed: f64 = report.list.iter().map(|r| r.length_m).sum();
+    assert!((all - report.detailed_m - listed).abs() < 0.1);
+    assert!(report.list.iter().all(|r| r.way == Some(42)));
+}
+
+#[test]
+fn a_run_grows_out_of_the_plain_ribbon_without_a_step() {
+    // Banks, surface and bed leave the ground gradually.
+    let mut pkg = earth();
+    let plan = stream(&mut pkg, [103., 102.], [203., 102.]);
+    plan.bake(&mut pkg, &HashSet::new());
+    let w = WaterTile::of(&pkg, KEY).unwrap();
+    let over = |x: f32, z: f32| {
+        let at = w.sample(201, x, z).unwrap();
+        let h = pkg.surface_height(f64::from(x), f64::from(z)).unwrap() as f32;
+        (at.bed - h, at.level.unwrap_or(h) - h)
+    };
+    for z in [100.46, 101.02, 102., 102.98, 103.54] {
+        let mut last = over(103.05, z);
+        for i in 1..30 {
+            let now = over(103.05 + i as f32 * 0.5, z);
+            assert!(
+                (now.0 - last.0).abs() < 0.05,
+                "bed at {i} {z}: {last:?} {now:?}"
+            );
+            assert!(
+                (now.1 - last.1).abs() < 0.05,
+                "level at {i} {z}: {last:?} {now:?}"
+            );
+            last = now;
+        }
+    }
+    let ends = w.ends();
+    assert!(ends.shows(103., 102.) < 0.01 && ends.shows(203., 102.) < 0.01);
+    assert!((0.3..0.7).contains(&ends.shows(108., 102.)));
+    assert_eq!(ends.shows(150., 102.), 1.);
+}
+
+#[test]
+fn a_ridge_across_the_stream_costs_only_its_own_stretch() {
+    let mut pkg = earth();
+    stream(&mut pkg, [100., 100.], [400., 100.]);
+    // The source heights have a 3 m dam at 250 m, the final ground too.
+    let ground =
+        |[x, _]: Point| Some(400. - x * 0.02 + if (x - 250.).abs() < 4. { 3. } else { 0. });
+    let net = plan_network([100., 100.], [400., 100.]);
+    let bodies = WaterBodies::default();
+    let levels = WaterLevels::new(&bodies, 5., &ground);
+    let plan = Plan::survey(&net, &levels, &ground, &|_, _, _| false);
+    let report = plan.bake(&mut pkg, &HashSet::new());
+    assert_eq!(report.reaches, 2, "{report:?}");
+    assert!(report.detailed_m > 260., "{report:?}");
+    let w = WaterTile::of(&pkg, KEY).unwrap();
+    assert!(w.sample(201, 250., 100.).is_none_or(|s| s.level.is_none()));
+    assert!(
+        report
+            .plain_m
+            .keys()
+            .any(|k| matches!(k, Plain::Unsolved(_))),
+        "{report:?}"
+    );
 }

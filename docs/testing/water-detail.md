@@ -42,7 +42,10 @@ diff -qr control/grid/blocks enhanced/grid/blocks
 Use the same builder, profile and source data in both runs. The flag
 requires area import and the regular cleaning and safety checks. Inspect
 the build findings and the reported counts of ponds, runs, spans,
-unsolved inputs and rejected candidates. Byte counts in the builder
+unsolved inputs and rejected candidates. The line `water detail:` gives
+the kilometres with a bed and those left plain by reason, and
+`build.water-detail.tsv` lists every stretch left plain with its way,
+reason, length and place. Byte counts in the builder
 report are before compression. Compare the sizes of the actual tiles too.
 
 To check the old reader, cut both intermediate results with an unmodified
@@ -75,6 +78,10 @@ the arrival order and checks that the second pass uses cached objects.
   and at pond 912451858. Check from above and obliquely. Look for an
   uncovered bed, a triangular gap at a transition, a duplicated surface,
   water on a road and a pond extending beyond the mapped shore.
+* Look at the ends of the runs from a rider's height. Over the last 10 m
+  the bank, stones, colour and current fade into the plain ribbon. No
+  isolated run is shorter than 50 m. `world-builder plants-check` counts
+  the plants in detailed water (0, a gate) and on plain streams.
 * Check the same views after eviction and after changing which neighbour
   loads first. Compare old and new clients. Test a zone cut, an island,
   a culvert and a steep bank. Keep the existing safety gates enabled.

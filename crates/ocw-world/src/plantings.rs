@@ -459,7 +459,8 @@ pub fn stand_clear(
     z: f64,
     cs: f64,
 ) -> bool {
-    if stand_blocked(pkg, x, z) {
+    // A stream is narrower than the cell: its corners can miss it.
+    if stand_blocked(pkg, x, z) || roads.water_in([x, z], cs) {
         return false;
     }
     let shape = crate::road_clear::PlantShape::hedge(crate::road_clear::STAND_M, 0.0);

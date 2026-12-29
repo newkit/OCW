@@ -364,6 +364,9 @@ pub(crate) fn landuse_trees_in(
     sites
 }
 
+/// No tree's trunk is thicker (its radius, m).
+const MAX_TRUNK_M: f64 = 1.5;
+
 /// Whether the grid's tree of land class `class` at `foot` with the grid's
 /// scale `s` stands off every road surface of `roads`, drawn as the
 /// renderer draws it ([`crate::flora::GridTrees::tree`]; the rule of
@@ -377,7 +380,8 @@ fn road_clear_tree(
     s: f32,
 ) -> bool {
     let p = [f64::from(foot[0]), f64::from(foot[2])];
-    if !roads.near(p, crate::road_clear::MAX_REACH_M) {
+    // The widest trunk first: only what stands at the water needs its own.
+    if !roads.in_water(p, MAX_TRUNK_M) && !roads.near(p, crate::road_clear::MAX_REACH_M) {
         return true;
     }
     let (sp, scale) = gt.tree(pkg, class, foot, s);

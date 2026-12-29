@@ -11,7 +11,7 @@ use ocw_world::road_clear::RoadSpace;
 use ocw_world::water_detail::{Cell, Face, Surface, Vertex, WaterTile};
 
 use super::WaterLevels;
-use super::channel::{Point, Survey};
+use super::channel::{Exception, Point, Survey};
 use super::network::Network;
 use super::pond::Pond;
 
@@ -28,14 +28,87 @@ pub enum Skip {
     Transition,
 }
 
+/// Why a stretch of a stream keeps its plain ribbon.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Plain {
+    /// No bed and level could be fitted to the reach.
+    Unsolved(Exception),
+    /// The ribbon belongs to no single mapped stream of its width.
+    Unmatched,
+    /// A road, a building or other kept ground is too near.
+    Protected,
+    /// The outermost cells of a tile.
+    Border,
+    /// Another stream's ribbon crosses the same cells.
+    Neighbour,
+    /// A run too short to be worth a bed ([`streams::MIN_RUN_M`]).
+    Short,
+    /// The run was solved, but does not fit the final ground.
+    Rejected(Skip),
+}
+
 #[derive(Default, Debug)]
 pub struct Report {
     pub ponds: usize,
     pub reaches: usize,
     pub spans: usize,
     pub unsolved: usize,
+    /// Metres of streams with a bed, and of plain ones by the reason.
+    pub detailed_m: f64,
+    pub plain_m: BTreeMap<Plain, f64>,
+    /// One line per stretch left plain: way, reason, length and middle.
+    pub list: Vec<PlainRun>,
+    /// Ponds left to the grid, by reason.
+    pub plain_ponds: BTreeMap<String, usize>,
     pub retained: BTreeMap<Skip, usize>,
     pub bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlainRun {
+    pub way: Option<i64>,
+    pub why: Plain,
+    pub length_m: f64,
+    pub at: Point,
+}
+
+impl Report {
+    fn plain(&mut self, run: PlainRun) {
+        *self.plain_m.entry(run.why).or_default() += run.length_m;
+        match self.list.last_mut() {
+            // The next span of the same stretch.
+            Some(last)
+                if (last.way, last.why) == (run.way, run.why)
+                    && DVec2::from(last.at).distance(run.at.into())
+                        <= 0.5 * last.length_m + run.length_m + 1. =>
+            {
+                let t = run.length_m / (last.length_m + run.length_m);
+                last.at = DVec2::from(last.at).lerp(run.at.into(), t).into();
+                last.length_m += run.length_m;
+            }
+            _ => self.list.push(run),
+        }
+    }
+
+    /// The streams' kilometres with a bed and without, the largest reason
+    /// first.
+    pub fn summary(&self) -> String {
+        let plain: f64 = self.plain_m.values().sum();
+        let mut by: Vec<_> = self.plain_m.iter().collect();
+        by.sort_by(|a, b| b.1.total_cmp(a.1));
+        let by: Vec<_> = by
+            .into_iter()
+            .map(|(why, m)| format!("{why:?} {:.1} km", m / 1000.))
+            .collect();
+        format!(
+            "water detail: {:.1} of {:.1} km of streams have a bed ({:.1} %); plain: {}; ponds left to the grid: {:?}",
+            self.detailed_m / 1000.,
+            (self.detailed_m + plain) / 1000.,
+            100. * self.detailed_m / (self.detailed_m + plain).max(1.),
+            by.join(", "),
+            self.plain_ponds
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -270,6 +343,7 @@ pub struct Plan {
     ponds: Vec<Pond>,
     streams: streams::Sources,
     unsolved: usize,
+    plain_ponds: BTreeMap<String, usize>,
 }
 
 impl Plan {
@@ -287,13 +361,17 @@ impl Plan {
             .collect();
         let mut anchors = BTreeMap::new();
         let mut ponds = Vec::new();
+        let mut plain_ponds = BTreeMap::<String, usize>::new();
         for basin in &network.basins {
             let level = heights.get(&basin.id).copied().flatten();
-            if let Ok(pond) = basin.pond(level, |a, b| blocked(a, b, 0.)) {
-                for &id in &basin.connections {
-                    anchors.insert(id, pond.level);
+            match basin.pond(level, |a, b| blocked(a, b, 0.)) {
+                Ok(pond) => {
+                    for &id in &basin.connections {
+                        anchors.insert(id, pond.level);
+                    }
+                    ponds.push(pond);
                 }
-                ponds.push(pond);
+                Err(why) => *plain_ponds.entry(format!("{why:?}")).or_default() += 1,
             }
         }
         ponds.sort_by_key(|p| p.id);
@@ -305,7 +383,8 @@ impl Plan {
         Self {
             unsolved: profiles.skipped.len() + network.basins.len() - ponds.len(),
             ponds,
-            streams: streams::Sources::new(network, profiles.reaches),
+            plain_ponds,
+            streams: streams::Sources::new(network, profiles),
         }
     }
 
@@ -315,6 +394,7 @@ impl Plan {
         pkg.look.water_detail.clear();
         let mut report = Report {
             unsolved: self.unsolved,
+            plain_ponds: self.plain_ponds.clone(),
             ..Report::default()
         };
         if pkg.tile_size_m != 1000.
@@ -352,12 +432,21 @@ impl Plan {
                     }
                     Err(reason) => *report.retained.entry(reason).or_default() += 1,
                 }
+                result.map(|_| ())
             };
             for p in by_tile.get(&key).into_iter().flatten() {
-                add(g.pond(p));
+                let _ = add(g.pond(p));
             }
+            let mut left = Vec::new();
             if let Some(lines) = lines {
-                self.streams.add_runs(&g, lines, add);
+                left = self.streams.add_runs(&g, lines, add);
+            }
+            for (run, detailed) in left {
+                if detailed {
+                    report.detailed_m += run.length_m;
+                } else {
+                    report.plain(run);
+                }
             }
             if !out.cells.is_empty() {
                 debug_assert!(out.check(pkg.samples).is_ok());

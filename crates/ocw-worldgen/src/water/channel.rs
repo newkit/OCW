@@ -62,12 +62,15 @@ impl Section {
 pub struct Reach {
     pub way: i64,
     pub ends: [i64; 2],
+    /// Whether the water itself begins or ends there: a source, a pond's
+    /// shore or a stream that runs out.
+    pub open: [bool; 2],
     pub sections: Vec<Section>,
     /// Spans touching a protected footprint stay on the original mesh.
     pub protected: Vec<bool>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Exception {
     Ambiguous,
     Seasonal,
@@ -84,7 +87,20 @@ pub struct Profiles {
     pub reaches: Vec<Reach>,
     /// Way ID, start and end nodes, and why the original surface stays.
     pub skipped: Vec<(i64, [i64; 2], Exception)>,
+    /// The parts of a reach left out between its fitted parts: way, course
+    /// and reason.
+    pub gaps: Vec<(i64, Vec<Point>, Exception)>,
 }
+
+/// A part of a reach shorter than this is not worth a bed (m).
+const MIN_PART_M: f64 = 25.;
+
+type Fit = (
+    Vec<DVec2>,
+    Vec<Part>,
+    Vec<(std::ops::Range<usize>, Exception)>,
+);
+type Part = (std::ops::Range<usize>, Vec<Section>, Vec<bool>);
 
 /// Terrain height at a point, explicit water level at a control node
 /// (for example a pond inlet), and protected space around a segment.
@@ -114,12 +130,29 @@ impl Network {
                 let ids = &line.nodes[start..=i];
                 let ends = [line.nodes[start], line.nodes[i]];
                 match self.fit(line, ids, &nearby, survey) {
-                    Ok((sections, protected)) => out.reaches.push(Reach {
-                        way: line.way,
-                        ends,
-                        sections,
-                        protected,
-                    }),
+                    Ok((path, parts, gaps)) => {
+                        let open = [
+                            self.nodes[&ends[0]].incoming.is_empty(),
+                            self.nodes[&ends[1]].outgoing.is_empty(),
+                        ];
+                        let shore = ends.map(|n| self.nodes[&n].control == Some(Control::Shore));
+                        for (at, sections, protected) in parts {
+                            out.reaches.push(Reach {
+                                way: line.way,
+                                ends,
+                                open: [
+                                    at.start == 0 && (open[0] || shore[0]),
+                                    at.end == path.len() && (open[1] || shore[1]),
+                                ],
+                                sections,
+                                protected,
+                            });
+                        }
+                        for (at, why) in gaps {
+                            let course = path[at].iter().map(DVec2::to_array).collect();
+                            out.gaps.push((line.way, course, why));
+                        }
+                    }
                     Err(reason) => out.skipped.push((line.way, ends, reason)),
                 }
                 start = i;
@@ -134,7 +167,7 @@ impl Network {
         ids: &[i64],
         nearby: &bends::Obstacles,
         survey: &Survey<'_>,
-    ) -> Result<(Vec<Section>, Vec<bool>), Exception> {
+    ) -> Result<Fit, Exception> {
         let ends = [ids[0], ids[ids.len() - 1]];
         if line.tidal || ends.iter().any(|id| self.nodes[id].ambiguous()) {
             return Err(Exception::Ambiguous);
@@ -171,7 +204,82 @@ impl Network {
             self.nodes[&ends[0]].control,
             Some(Control::Waterfall | Control::Weir)
         );
-        let levels = downhill(&raw, &station, ends.map(survey.level), fall)?;
+        let levels = ends.map(survey.level);
+        let n = path.len();
+        let part = |at: std::ops::Range<usize>| -> Result<Part, Exception> {
+            let levels = [
+                levels[0].filter(|_| at.start == 0),
+                levels[1].filter(|_| at.end == n),
+            ];
+            let fall = fall && at.start == 0;
+            let (sections, protected) = self.sections(
+                half,
+                &path[at.clone()],
+                &raw[at.clone()],
+                &station[at.clone()],
+                levels,
+                fall,
+                survey,
+            )?;
+            Ok((at, sections, protected))
+        };
+        let why = match part(0..n) {
+            Ok(whole) => return Ok((path, vec![whole], vec![])),
+            Err(why) => why,
+        };
+        // One ridge, step or tight bend does not cost the whole reach its
+        // bed: each part is fitted under the same limits, the rest stays
+        // plain.
+        let (mut parts, mut gaps) = (Vec::new(), Vec::new());
+        let (mut lo, mut from) = (0, 0);
+        while let Some(least) = (lo + 1..n).find(|&i| station[i] - station[lo] >= MIN_PART_M) {
+            let mut best = None;
+            let (mut short, mut far) = (least + 1, n + 1);
+            while short < far {
+                let hi = (short + far) / 2;
+                if let Ok(p) = part(lo..hi) {
+                    best = Some(p);
+                    short = hi + 1;
+                } else {
+                    far = hi;
+                }
+            }
+            let Some(p) = best else {
+                lo += 1;
+                continue;
+            };
+            let end = p.0.end;
+            if lo > from {
+                gaps.push((from..lo + 1, part(from..end).err().unwrap_or(why)));
+            }
+            parts.push(p);
+            // The parts share no span: the step between them stays plain.
+            from = end - 1;
+            lo = end;
+        }
+        if parts.is_empty() {
+            return Err(why);
+        }
+        if from + 1 < n {
+            gaps.push((from..n, part(from..n).err().unwrap_or(why)));
+        }
+        Ok((path, parts, gaps))
+    }
+
+    /// The sections along `path`, or why no bed fits there.
+    #[allow(clippy::too_many_arguments)]
+    fn sections(
+        &self,
+        half: f64,
+        path: &[DVec2],
+        raw: &[f64],
+        station: &[f64],
+        ends: [Option<f64>; 2],
+        fall: bool,
+        survey: &Survey<'_>,
+    ) -> Result<(Vec<Section>, Vec<bool>), Exception> {
+        let radius = half + MARGIN_M;
+        let levels = downhill(raw, station, ends, fall)?;
         let mut sections = Vec::with_capacity(path.len());
         for (i, &centre) in path.iter().enumerate() {
             let incoming = centre - path[i.saturating_sub(1)];
@@ -185,7 +293,7 @@ impl Network {
                 level: levels[i],
                 half_width: half,
                 depth: (half * 0.22).clamp(0.18, 0.45),
-                distance_m: station[i],
+                distance_m: station[i] - station[0],
             });
         }
         let mut protected = Vec::new();
@@ -226,7 +334,7 @@ pub(super) fn downhill(
     if top < bottom {
         return Err(Exception::Uphill);
     }
-    if !fall && top - bottom > MAX_GRADE * distance[last] {
+    if !fall && top - bottom > MAX_GRADE * (distance[last] - distance[0]) {
         return Err(Exception::TooSteep);
     }
     let mut fitted = vec![top];

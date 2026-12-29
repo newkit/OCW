@@ -1044,7 +1044,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                             {
                                 continue;
                             }
-                            if ctx.solid.top_at(x, z).is_some() {
+                            if ctx.solid.top_at(x, z).is_some() || ctx.ground.wet(x, z) {
                                 continue;
                             }
                             if matches!(

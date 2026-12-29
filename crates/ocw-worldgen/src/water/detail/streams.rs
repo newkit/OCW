@@ -5,13 +5,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use glam::DVec2;
-use ocw_world::water_detail::{Surface, WaterTile};
+use ocw_world::water_detail::{Surface, TAPER_M, WaterTile};
 use ocw_world::water_lines::{WaterLine, ribbon_rows};
 
-use super::{Grid, Network, Sample, Skip, Triangle, cells};
+use super::{Grid, Network, Plain, PlainRun, Sample, Skip, Triangle, cells};
 use crate::shore::RIBBON_STEP_M;
 use crate::spatial::foot_on_segment;
-use crate::water::channel::{INSET_M, MARGIN_M, Reach, Section, downhill};
+use crate::water::channel::{Exception, INSET_M, MARGIN_M, Profiles, Reach, Section, downhill};
+
+/// A run shorter than this stays a plain ribbon.
+pub const MIN_RUN_M: f64 = 50.;
+/// The least length of one that joins a pond or the stream's own end.
+pub const MIN_END_RUN_M: f64 = 25.;
+/// So near to the end of a reach a run counts as reaching it.
+const NATURAL_END_M: f64 = 12.;
 
 type Key = [u32; 4];
 
@@ -28,6 +35,8 @@ pub(super) struct Sources {
     ways: BTreeMap<Key, Option<i64>>,
     // Spatial index of fitted sections of each way.
     sections: BTreeMap<(i64, i32, i32), Vec<(usize, usize)>>,
+    /// The mapped course of the reaches without a fit, by way.
+    unsolved: BTreeMap<i64, Vec<(Vec<[f64; 2]>, Exception)>>,
 }
 
 fn bucket([x, z]: [f64; 2]) -> (i32, i32) {
@@ -42,7 +51,12 @@ struct Hit {
 }
 
 impl Sources {
-    pub(super) fn new(network: &Network, reaches: Vec<Reach>) -> Self {
+    pub(super) fn new(network: &Network, profiles: Profiles) -> Self {
+        let Profiles {
+            reaches,
+            skipped,
+            gaps,
+        } = profiles;
         let mut ways = BTreeMap::new();
         let mut sections = BTreeMap::<_, Vec<_>>::new();
         for (r, reach) in reaches.iter().enumerate() {
@@ -56,7 +70,30 @@ impl Sources {
                 sections.entry((reach.way, x, z)).or_default().push((r, i));
             }
         }
-        let wanted: BTreeSet<_> = reaches.iter().map(|r| r.way).collect();
+        let mut unsolved = BTreeMap::<i64, Vec<_>>::new();
+        for (way, course, why) in gaps {
+            unsolved.entry(way).or_default().push((course, why));
+        }
+        for (way, ends, why) in skipped {
+            let nodes = &network.channels[&way].nodes;
+            // A closed way starts and ends at the same node.
+            let from = nodes.iter().position(|&n| n == ends[0]);
+            let to = nodes.iter().rposition(|&n| n == ends[1]);
+            if let (Some(from), Some(to)) = (from, to)
+                && from < to
+            {
+                let course = nodes[from..=to].iter().map(|n| network.nodes[n].point);
+                unsolved
+                    .entry(way)
+                    .or_default()
+                    .push((course.collect(), why));
+            }
+        }
+        let wanted: BTreeSet<_> = reaches
+            .iter()
+            .map(|r| r.way)
+            .chain(unsolved.keys().copied())
+            .collect();
         for id in wanted {
             let points: Vec<_> = network.channels[&id]
                 .nodes
@@ -73,7 +110,22 @@ impl Sources {
             reaches,
             ways,
             sections,
+            unsolved,
         }
+    }
+
+    /// Why a span of `way` has no fitted reach.
+    fn missing(&self, way: i64, a: [f64; 2], b: [f64; 2]) -> Plain {
+        let mid = DVec2::from(a).midpoint(b.into()).to_array();
+        self.unsolved
+            .get(&way)
+            .into_iter()
+            .flatten()
+            .flat_map(|(course, why)| course.windows(2).map(move |w| (w[0], w[1], why)))
+            .map(|(a, b, why)| (foot_on_segment(mid, a, b).0, *why))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|(d, _)| *d < 3.)
+            .map_or(Plain::Unmatched, |(_, why)| Plain::Unsolved(why))
     }
 
     fn find(&self, way: i64, point: [f32; 4]) -> Option<Hit> {
@@ -106,11 +158,23 @@ impl Sources {
         best
     }
 
-    fn span(&self, g: &Grid, id: usize, span: usize, w: &[[f32; 4]]) -> Option<(usize, f64, f64)> {
-        let way = (*self.ways.get(&key(centre(w[0]), centre(w[1])))?)?;
-        let (a, b) = (self.find(way, w[0])?, self.find(way, w[1])?);
+    fn way(&self, w: &[[f32; 4]]) -> Option<i64> {
+        *self.ways.get(&key(centre(w[0]), centre(w[1])))?
+    }
+
+    fn span(
+        &self,
+        g: &Grid,
+        id: usize,
+        span: usize,
+        w: &[[f32; 4]],
+    ) -> Result<(usize, f64, f64), Plain> {
+        let way = self.way(w).ok_or(Plain::Unmatched)?;
+        let (Some(a), Some(b)) = (self.find(way, w[0]), self.find(way, w[1])) else {
+            return Err(self.missing(way, centre(w[0]), centre(w[1])));
+        };
         if a.reach != b.reach || b.station - a.station < 1. {
-            return None;
+            return Err(self.missing(way, centre(w[0]), centre(w[1])));
         }
         let r = &self.reaches[a.reach];
         let first = r
@@ -119,75 +183,94 @@ impl Sources {
             .saturating_sub(1);
         let end = r.sections.partition_point(|s| s.distance_m < b.station);
         if r.protected[first..end].contains(&true) {
-            return None;
+            return Err(Plain::Protected);
         }
         let radius = r.sections[0].half_width + MARGIN_M + 0.6;
         let p = DVec2::from(centre(w[0])) - g.origin;
         let q = DVec2::from(centre(w[1])) - g.origin;
         let [x, z] = ((p.min(q) - radius) / g.step).floor().as_ivec2().to_array();
         let [xx, zz] = ((p.max(q) + radius) / g.step).floor().as_ivec2().to_array();
-        if x < 1
-            || z < 1
-            || xx >= g.n as i32
-            || zz >= g.n as i32
-            || (x..=xx).any(|i| {
-                (z..=zz).any(|j| {
-                    let cell = j as u32 * g.n + i as u32;
-                    g.protected(i as u32, j as u32)
-                        || g.ribbons.get(&cell).is_some_and(|spans| {
-                            spans
-                                .iter()
-                                .any(|&(line, n)| line != id || n.abs_diff(span) > 3)
-                        })
-                })
-            })
-        {
-            return None;
+        if x < 1 || z < 1 || xx + 1 >= g.n as i32 || zz + 1 >= g.n as i32 {
+            return Err(Plain::Border);
         }
-        Some((a.reach, a.station, b.station))
+        for i in x..=xx {
+            for j in z..=zz {
+                if g.protected(i as u32, j as u32) {
+                    return Err(Plain::Protected);
+                }
+                let cell = j as u32 * g.n + i as u32;
+                if g.ribbons.get(&cell).is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|&(line, n)| line != id || n.abs_diff(span) > 3)
+                }) {
+                    return Err(Plain::Neighbour);
+                }
+            }
+        }
+        Ok((a.reach, a.station, b.station))
     }
 
+    /// Whether a run over these stations of a reach begins at a source or a
+    /// pond, or runs out in a pond or where the stream itself ends.
+    fn natural_end(&self, reach: usize, from: f64, to: f64) -> bool {
+        let r = &self.reaches[reach];
+        let last = r.sections[r.sections.len() - 1].distance_m;
+        (r.open[0] && from < NATURAL_END_M) || (r.open[1] && to > last - NATURAL_END_M)
+    }
+
+    /// Adds the runs of every line and returns each span's stretch with
+    /// whether it got a bed, else the reason why it stays plain.
     pub(super) fn add_runs(
         &self,
         g: &Grid,
         lines: &[WaterLine],
-        mut add: impl FnMut(Result<WaterTile, Skip>),
-    ) {
+        mut add: impl FnMut(Result<WaterTile, Skip>) -> Result<(), Skip>,
+    ) -> Vec<(PlainRun, bool)> {
+        let mut out = Vec::new();
         for (id, line) in lines.iter().enumerate() {
+            // The wide rivers have a surface of their own.
+            if f64::from(line.width_m) >= crate::landuse::SURFACE_MIN_WIDTH_M {
+                continue;
+            }
             let spans: Vec<_> = line
                 .points
                 .windows(2)
                 .enumerate()
                 .map(|(i, w)| self.span(g, id, i, w))
                 .collect();
+            let mut state: Vec<Result<(), Plain>> = spans.iter().map(|s| s.map(|_| ())).collect();
             let rows = ribbon_rows(&line.points);
             let mut j = 0;
             while j < spans.len() {
                 let start = j;
                 j += 1;
-                let Some((r, _, mut to)) = spans[start] else {
+                let Ok((r, _, mut to)) = spans[start] else {
                     continue;
                 };
-                while let Some(Some((next, a, b))) = spans.get(j) {
+                while let Some(Ok((next, a, b))) = spans.get(j) {
                     if *next != r || *a != to {
                         break;
                     }
                     to = *b;
                     j += 1;
                 }
-                // A short interruption is less visible left as one ribbon.
-                if j - start < 3 {
-                    continue;
-                }
-                // A conformed road can lift just the end of a valley.
-                // Try up to eight 5 m spans of drape for a poor end
-                // level. Keep the longest valid run. Every candidate
-                // has the same grade, geometry and clearance checks.
-                // Never split inside the channel.
+                let stations = |lo: usize, hi: usize| -> [f64; 2] {
+                    [spans[lo].unwrap().1, spans[hi - 1].unwrap().2]
+                };
+                // An isolated short piece looks like a trough in a meadow.
+                let long = |lo: usize, hi: usize| {
+                    let [from, to] = stations(lo, hi);
+                    let least = if self.natural_end(r, from, to) {
+                        MIN_END_RUN_M
+                    } else {
+                        MIN_RUN_M
+                    };
+                    to - from >= least - 0.01
+                };
                 let build = |lo: usize, hi: usize| {
-                    let from = spans[lo].unwrap().1;
-                    let to = spans[hi - 1].unwrap().2;
-                    let mut t = channel(g, &self.reaches[r], [from, to], [rows[lo], rows[hi]])?;
+                    let at = stations(lo, hi);
+                    let mut t = channel(g, &self.reaches[r], at, [rows[lo], rows[hi]])?;
                     if t.cells.keys().any(|k| {
                         g.ribbons
                             .get(k)
@@ -198,20 +281,68 @@ impl Sources {
                     t.replaced.extend((lo..hi).map(|i| [id as u32, i as u32]));
                     Ok(t)
                 };
-                let mut candidate = build(start, j);
-                if matches!(candidate, Err(Skip::Transition)) {
-                    'retry: for trim in 1..=8.min(j - start - 3) {
-                        for head in 0..=trim {
-                            if let Ok(t) = build(start + head, j - (trim - head)) {
-                                candidate = Ok(t);
-                                break 'retry;
+                // Each candidate has the same grade, geometry and clearance
+                // checks. Where the whole run fails, a road's bank or a
+                // neighbour spoils one place: keep the longest part before
+                // it and go on behind it.
+                state[start..j].fill(Err(Plain::Short));
+                let mut lo = start;
+                let mut refused = None;
+                while lo < j && long(lo, j) {
+                    let mut found = None;
+                    let mut why = Skip::Transition;
+                    match build(lo, j) {
+                        Ok(t) => found = Some((j, t)),
+                        Err(e) => {
+                            why = e;
+                            let mut short = (lo + 1..j).find(|&hi| long(lo, hi)).unwrap_or(j);
+                            let mut far = j;
+                            while short < far {
+                                let hi = (short + far) / 2;
+                                match build(lo, hi) {
+                                    Ok(t) => {
+                                        found = Some((hi, t));
+                                        short = hi + 1;
+                                    }
+                                    Err(_) => far = hi,
+                                }
                             }
                         }
                     }
+                    let done = found.and_then(|(hi, t)| match add(Ok(t)) {
+                        Ok(()) => Some(hi),
+                        Err(e) => {
+                            why = e;
+                            None
+                        }
+                    });
+                    if let Some(hi) = done {
+                        state[lo..hi].fill(Ok(()));
+                        lo = hi + 1;
+                    } else {
+                        state[lo] = Err(Plain::Rejected(why));
+                        refused.get_or_insert(why);
+                        lo += 1;
+                    }
                 }
-                add(candidate);
+                if let Some(why) = refused {
+                    let _ = add(Err(why));
+                }
+            }
+            for (w, state) in line.points.windows(2).zip(state) {
+                let (a, b) = (DVec2::from(centre(w[0])), DVec2::from(centre(w[1])));
+                out.push((
+                    PlainRun {
+                        way: self.way(w),
+                        why: state.err().unwrap_or(Plain::Short),
+                        length_m: a.distance(b),
+                        at: a.midpoint(b).into(),
+                    },
+                    state.is_ok(),
+                ));
             }
         }
+        out
     }
 }
 
@@ -305,11 +436,28 @@ fn channel(
     let levels = downhill(&raw, &distance, [None, None], false).map_err(|_| Skip::Transition)?;
     let mut rows = vec![start];
     for (i, &section) in middle.iter().enumerate() {
+        // Off the last row the bed deepens and the banks rise gradually.
+        let near = distance[i + 1].min(to - from - distance[i + 1]);
+        let t = (near / f64::from(TAPER_M)).min(1.);
+        let share = t * t * (3. - 2. * t);
         let mut s = section;
         s.level = levels[i + 1];
         let slope = (levels[i] - levels[i + 2]) / (distance[i + 2] - distance[i]);
         let speed = (0.12 + slope.sqrt() * 3.5 * s.half_width.sqrt()).min(1.8);
-        rows.push(row(s, speed));
+        let mut samples = row(s, speed * share.max(0.05));
+        for (j, v) in samples.iter_mut().enumerate() {
+            let ground = g.pkg.surface_height(v.p.x, v.p.y).ok_or(Skip::Border)?;
+            let mix = |plain: f64, own: f64| plain + (own - plain) * share;
+            match j {
+                0 | 4 => v.bed = mix(ground - 0.02, v.bed),
+                2 => v.bed = mix(v.level - 0.35, v.bed),
+                _ => {
+                    v.bed = mix(ground - 0.02, v.bed);
+                    v.level = mix(ground + 0.08, v.level);
+                }
+            }
+        }
+        rows.push(samples);
     }
     rows.push(end);
     let mut triangles = Vec::new();

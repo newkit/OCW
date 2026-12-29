@@ -4939,20 +4939,6 @@ fn package(args: PackageArgs) {
     if pkg.obstacles.is_some() {
         area_report.push(cut_barriers(&mut pkg));
     }
-    // The plants last (spec 4.6.1, decision 2026-12-11, S1): the stored
-    // trees (OBST tree cells, planted trees) from the finished package,
-    // after the junction surfaces exist and the barriers are cut at the kerb – placed before them, a trunk
-    // could stand inside a junction patch (Liechtenstein, 2026-12-11).
-    if !no_areas
-        && let Some(st) = stage("plants (OBST trees)", || {
-            ocw_worldgen::plants::finish(&mut pkg)
-        })
-    {
-        area_report.push(format!(
-            "plants (OBST): {} trees in {} tiles, from the finished package",
-            st.trees, st.tree_tiles
-        ));
-    }
     // An official build stops on a patch target that is gone, before the
     // package is written (16H Q7 (a)).
     if strict_patch && let Some(msg) = patch_cmd::strict_failure(&patching.report) {
@@ -4991,6 +4977,23 @@ fn package(args: PackageArgs) {
         area_report.push(format!(
             "water detail (WDET): {} ponds, {} stream runs ({} spans), {} raw bytes in {} tiles, {} unsolved, retained {:?}",
             w.ponds, w.reaches, w.spans, w.bytes, pkg.look.water_detail.len(), w.unsolved, w.retained
+        ));
+        area_report.push(w.summary());
+        water_detail_list(&pkg, &w, &out);
+    }
+    // The plants last (spec 4.6.1, decision 2026-12-11, S1), after the
+    // detailed water too, which they keep out of: the stored
+    // trees (OBST tree cells, planted trees) from the finished package,
+    // after the junction surfaces exist and the barriers are cut at the kerb – placed before them, a trunk
+    // could stand inside a junction patch (Liechtenstein, 2026-12-11).
+    if !no_areas
+        && let Some(st) = stage("plants (OBST trees)", || {
+            ocw_worldgen::plants::finish(&mut pkg)
+        })
+    {
+        area_report.push(format!(
+            "plants (OBST): {} trees in {} tiles, from the finished package",
+            st.trees, st.tree_tiles
         ));
     }
     // Every invariant on the finished package, the findings and the
@@ -5037,6 +5040,31 @@ fn package(args: PackageArgs) {
     if water_on_land {
         eprintln!("error: {}: water on land (see above)", out.display());
         std::process::exit(1);
+    }
+}
+
+/// Every stretch of a stream that `package --water-detail` left plain, with
+/// its place, length and reason: `OUT.water-detail.tsv` beside the package.
+fn water_detail_list(
+    pkg: &ocw_world::WorldPackage,
+    r: &ocw_worldgen::water::detail::Report,
+    out: &std::path::Path,
+) {
+    use std::fmt::Write;
+    let proj = pkg.projection();
+    let mut text = String::from("way\treason\tmetres\tlat\tlon\n");
+    for p in &r.list {
+        let (lat, lon) = proj.unproject(p.at);
+        let way = p.way.map_or("-".into(), |w| w.to_string());
+        let _ = writeln!(
+            text,
+            "{way}\t{:?}\t{:.0}\t{lat:.5}\t{lon:.5}",
+            p.why, p.length_m
+        );
+    }
+    let path = out.with_extension("water-detail.tsv");
+    if let Err(e) = std::fs::write(&path, text) {
+        eprintln!("{}: {e}", path.display());
     }
 }
 

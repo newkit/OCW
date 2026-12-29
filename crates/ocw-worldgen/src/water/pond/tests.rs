@@ -20,7 +20,36 @@ fn square(x: f64, z: f64, size: f64) -> Vec<Point> {
 }
 
 fn fit(b: &Basin) -> Result<Pond, Exception> {
-    b.pond(Some(395.), |_, _| false)
+    b.fit(Some(395.), &|_, _| false)
+}
+
+#[test]
+fn a_mapped_corner_is_rounded_within_a_metre_and_a_road_keeps_it_as_mapped() {
+    let b = basin(vec![square(0., 0., 20.)]);
+    let turns = |p: &Pond| {
+        let ring: Vec<DVec2> = p.rings[0]
+            .iter()
+            .map(|&i| p.vertices[i as usize].point.into())
+            .collect();
+        let n = ring.len();
+        (0..n)
+            .map(|i| {
+                let (a, b, c) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
+                (b - a).angle_to(c - b).abs().to_degrees()
+            })
+            .fold(0., f64::max)
+    };
+    let round = b.pond(Some(395.), |_, _| false).unwrap();
+    assert!(turns(&round) < 30., "{}", turns(&round));
+    let area = round.area_m2();
+    assert!((394. ..400.).contains(&area), "{area}");
+    for &i in &round.rings[0] {
+        assert!(distance(&b, round.vertices[i as usize].point) <= ROUND_M + 1e-9);
+    }
+    // What the curve must not touch: the shore stays where it is mapped.
+    let on_curve = |a: Point, _: Point| a[0] > 0.1 && a[0] < 1.5 && a[1] > 0.1 && a[1] < 1.5;
+    let mapped = b.pond(Some(395.), on_curve).unwrap();
+    assert!((mapped.area_m2() - 400.).abs() < 1e-6);
 }
 
 fn check(b: &Basin, area: f64) -> Pond {

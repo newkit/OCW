@@ -65,6 +65,29 @@ pub struct WaterTile {
     pub replaced: BTreeSet<[u32; 2]>,
 }
 
+/// A stream's bed, banks, stones, colour and current fade over this length
+/// into the plain ribbon it goes on as (m).
+pub const TAPER_M: f32 = 10.0;
+
+/// Where the detailed streams of a tile end: the points of their last rows,
+/// which carry no current ([`WaterTile::ends`]).
+#[derive(Clone, Debug, Default)]
+pub struct Ends(Vec<[f32; 2]>);
+
+impl Ends {
+    /// How much of the detail shows at (x, z): 0 at an end, 1 from
+    /// [`TAPER_M`] on. A pond has no ends.
+    pub fn shows(&self, x: f32, z: f32) -> f32 {
+        let near = self
+            .0
+            .iter()
+            .map(|p| (p[0] - x).powi(2) + (p[1] - z).powi(2))
+            .fold(f32::INFINITY, f32::min);
+        let t = (near.sqrt() / TAPER_M).min(1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
 /// A point on a complete replacement cell, in metres.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sample {
@@ -74,6 +97,65 @@ pub struct Sample {
 }
 
 impl WaterTile {
+    /// The ends of the detailed streams: every other point of their surface
+    /// has a current, only the row that meets the plain ribbon rests.
+    pub fn ends(&self) -> Ends {
+        let mut at: Vec<u32> = self
+            .cells
+            .values()
+            .flat_map(|c| &c.faces)
+            .filter(|f| f.surface == Surface::Stream)
+            .flat_map(|f| f.indices)
+            .filter(|&i| self.vertices[i as usize].flow == [0.0; 2])
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        Ends(
+            at.into_iter()
+                .map(|i| {
+                    let [x, _, z] = self.vertices[i as usize].bed;
+                    [x, z]
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether water lies at local (x, z) or within `r` metres of it (the
+    /// foot of a trunk).
+    pub fn wet(&self, samples: u32, x: f32, z: f32, r: f32) -> bool {
+        let at = |x, z| {
+            self.sample(samples as usize, x, z)
+                .is_some_and(|s| s.level.is_some())
+        };
+        at(x, z)
+            || (r > 0.0
+                && (0..8).any(|i| {
+                    let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                    at(x + c * r, z + s * r)
+                }))
+    }
+
+    /// Whether any water lies in the box from `lo` to `hi` (local x, z), by
+    /// the boxes of its faces.
+    pub fn wet_box(&self, samples: u32, lo: [f32; 2], hi: [f32; 2]) -> bool {
+        let n = samples.saturating_sub(1).max(1);
+        let step = self.size_m / n as f32;
+        let cell = |v: f32| ((v / step).max(0.0) as u32).min(n - 1);
+        (cell(lo[1])..=cell(hi[1])).any(|k| {
+            (cell(lo[0])..=cell(hi[0]))
+                .filter_map(|i| self.cells.get(&(k * n + i)))
+                .flat_map(|c| &c.faces)
+                .filter(|f| f.surface != Surface::Bank)
+                .any(|f| {
+                    let v = f.indices.map(|i| self.vertices[i as usize].bed);
+                    [(0, 0), (2, 1)].iter().all(|&(axis, dim)| {
+                        let v = v.map(|p| p[axis]);
+                        v.iter().any(|&x| x > lo[dim]) && v.iter().any(|&x| x < hi[dim])
+                    })
+                })
+        })
+    }
+
     /// Interpolate exactly the faces used for drawing. Lighting, object
     /// placement and the builder's inspection use the same local bed.
     pub fn sample(&self, n: usize, x: f32, z: f32) -> Option<Sample> {

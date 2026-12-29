@@ -216,6 +216,15 @@ pub fn classify(key: &str) -> Option<Class> {
             "vegetation (road_clear)",
             Fail,
         ),
+        // No generated plant stands in a stream or pond with a bed (section
+        // `WDET`; mapped trees stay where they are).
+        "plants.in_water" => safety(
+            "I1",
+            "plant_in_water",
+            "plant",
+            "vegetation (road_clear)",
+            Fail,
+        ),
         // Lining, frame, floor, walls and ground close at every portal
         // (decision 2026-12-24, `ocw_render::portal_rules`).
         "portal.gap" => safety("I25", "portal_gap", "place", "tunnels (tunnel_mesh)", Fail),
@@ -935,10 +944,11 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 70] = [
+const KEYS: [&str; 71] = [
     "clear.detail",
     "plants.on_road",
     "plants.in_tunnel",
+    "plants.in_water",
     "portal.gap",
     "portal.on_road",
     "portal.tubes",

@@ -9,6 +9,7 @@ use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation};
 
 use super::channel::Point;
 use super::network::Basin;
+use crate::landuse::Area;
 use crate::spatial::foot_on_segment;
 
 /// Keep work bounded in the pilot. Large water bodies keep the existing
@@ -45,6 +46,43 @@ pub enum Exception {
     Protected,
     TooLarge,
     InvalidOutline,
+}
+
+/// The shore moves at most this far at a corner (m).
+const ROUND_M: f64 = 1.0;
+
+/// A shoreline mapped with straight pieces, its corners rounded: each by a
+/// curve that touches both sides within 45 % of their length.
+fn rounded(ring: &[Point]) -> Vec<Point> {
+    let mut pts: Vec<DVec2> = ring.iter().map(|&p| p.into()).collect();
+    pts.dedup();
+    if pts.len() > 1 && pts[0] == pts[pts.len() - 1] {
+        pts.pop();
+    }
+    let n = pts.len();
+    if n < 3 || pts.iter().any(|p| !p.is_finite()) {
+        return ring.to_vec();
+    }
+    let mut out = Vec::new();
+    for i in 0..n {
+        let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+        let (u, v) = ((b - a).normalize_or_zero(), (c - b).normalize_or_zero());
+        // Half the sine of the turn: the curve's middle lies cut * bend / 2
+        // off the corner.
+        let bend = (u - v).length() * 0.5;
+        if bend < 0.05 {
+            out.push(b.into());
+            continue;
+        }
+        let cut = (0.45 * a.distance(b).min(b.distance(c))).min(2. * ROUND_M / bend);
+        let (start, end) = (b - u * cut, b + v * cut);
+        let steps = (4. * bend).ceil() as usize + 2;
+        for k in 0..=steps {
+            let t = k as f64 / steps as f64;
+            out.push(start.lerp(b, t).lerp(b.lerp(end, t), t).into());
+        }
+    }
+    out
 }
 
 fn edges<T: Copy>(ring: &[T]) -> impl Iterator<Item = (T, T)> + '_ {
@@ -119,6 +157,21 @@ impl Basin {
         &self,
         level: Option<f64>,
         blocked: impl Fn(Point, Point) -> bool,
+    ) -> Result<Pond, Exception> {
+        let mut round = self.clone();
+        let rings = self.shape.rings.iter().map(|r| rounded(r)).collect();
+        round.shape = Area::new(self.shape.class, rings);
+        match round.fit(level, &blocked) {
+            // The rounding crossed another ring or came near a road.
+            Err(Exception::InvalidOutline | Exception::Protected) => self.fit(level, &blocked),
+            result => result,
+        }
+    }
+
+    fn fit(
+        &self,
+        level: Option<f64>,
+        blocked: &dyn Fn(Point, Point) -> bool,
     ) -> Result<Pond, Exception> {
         if self.flowing {
             return Err(Exception::Flowing);

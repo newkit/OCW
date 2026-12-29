@@ -33,6 +33,10 @@
 //! itself does is [`MAPPED_ON_CARRIAGEWAY`]. Every generated plant still
 //! keeps off the road.
 //!
+//! **Detailed water** (spec 4.6 *Water surfaces*, section `WDET`): no
+//! generated plant stands in it either ([`RoadSpace::in_water`]); mapped
+//! trees stay where they are.
+//!
 //! **The rule** (for each surface piece, at the height of the road there):
 //! - the **trunk** keeps [`TRUNK_CLEAR_M`] from the surface's edge;
 //! - the **crown below the vehicle clearance** ([`VEHICLE_CLEARANCE_M`]
@@ -57,6 +61,7 @@ use crate::junction::section::{JunctionData, StoredRule};
 use crate::package::{TileKey, WorldPackage};
 use crate::tunnels::mouth::Next;
 use crate::tunnels::space::Volume;
+use crate::water_detail::WaterTile;
 
 /// Height above the road a crown must leave free over the lane (m): the
 /// clearance of the vehicles (lorries, buses) under trees.
@@ -767,7 +772,20 @@ pub struct RoadSpace {
     tubes: Vec<Volume>,
     /// … by cell (empty without a tunnel).
     tube_cells: Vec<Vec<u32>>,
+    /// The tile's detailed water ([`Self::for_structures`] only).
+    water: Option<WaterAt>,
 }
+
+/// The detailed water of a tile, its corner and its samples per side.
+#[derive(Debug)]
+struct WaterAt {
+    tile: Arc<WaterTile>,
+    origin: [f64; 2],
+    samples: u32,
+}
+
+/// A trunk keeps this far from detailed water, beside its own radius (m).
+pub const WATER_CLEAR_M: f64 = 0.15;
 
 /// The insides of tunnel edge `i` of `pkg`'s graph and the cut in front of
 /// its portals ([`crate::tunnels::space::volumes`]), over the package's
@@ -806,6 +824,7 @@ impl RoadSpace {
             places: Vec::new(),
             tubes: Vec::new(),
             tube_cells: Vec::new(),
+            water: None,
         };
         if let Some(tile) = pkg.tiles.get(&key) {
             for strip in &tile.roads {
@@ -900,6 +919,13 @@ impl RoadSpace {
     /// [`Self::for_tile`] and the stored places within reach (a square drawn as one surface).
     pub fn for_structures(pkg: &WorldPackage, key: TileKey) -> Self {
         let mut s = Self::for_tile(pkg, key);
+        s.water = WaterTile::of(pkg, key).and_then(|_| {
+            Some(WaterAt {
+                tile: pkg.look.water_detail.get(&key)?.clone(),
+                origin: key.origin(f64::from(pkg.tile_size_m)),
+                samples: pkg.samples,
+            })
+        });
         let Some(index) = pkg
             .graph
             .as_deref()
@@ -1146,9 +1172,38 @@ impl RoadSpace {
         best
     }
 
-    /// Whether a plant of `shape` may stand at `foot`.
+    /// Whether a plant of `shape` may stand at `foot`: off the roads and
+    /// out of the detailed water.
     pub fn clear(&self, foot: [f64; 3], shape: &PlantShape) -> bool {
-        self.conflict(foot, shape).is_none()
+        !self.in_water([foot[0], foot[2]], shape.trunk_m) && self.conflict(foot, shape).is_none()
+    }
+
+    /// Whether a trunk of radius `trunk_m` at `p` stands in the tile's
+    /// detailed water (0: a plant without a trunk, by its foot alone). The
+    /// plain ribbons do not count.
+    pub fn in_water(&self, p: [f64; 2], trunk_m: f64) -> bool {
+        self.water.as_ref().is_some_and(|w| {
+            let r = if trunk_m > 0.0 {
+                trunk_m + WATER_CLEAR_M
+            } else {
+                0.0
+            };
+            w.tile.wet(
+                w.samples,
+                (p[0] - w.origin[0]) as f32,
+                (p[1] - w.origin[1]) as f32,
+                r as f32,
+            )
+        })
+    }
+
+    /// Whether detailed water lies in the square of side `side` round `p`
+    /// (a field's cell).
+    pub fn water_in(&self, p: [f64; 2], side: f64) -> bool {
+        self.water.as_ref().is_some_and(|w| {
+            let at = |s: f64| [0, 1].map(|i| (p[i] - w.origin[i] + s * side / 2.0) as f32);
+            w.tile.wet_box(w.samples, at(-1.0), at(1.0))
+        })
     }
 
     /// Whether anything of the road lies within `r` metres of (x, z) at
@@ -1744,6 +1799,21 @@ pub struct TileFindings {
     /// 2026-12-24): the apps and the server leave them out of the riders'
     /// reach there ([`crate::obstacles`]); a new build stores none.
     pub trunks_in_tunnels: usize,
+    /// Generated plants standing in detailed water: each fails the build.
+    pub in_water: Vec<InWater>,
+    /// OSM-mapped trees there: where mapped, only counted.
+    pub mapped_in_water: usize,
+    /// Plants standing on a plain stream's ribbon, the mapped trees apart:
+    /// counted, no failure (a stream without a bed is only a strip on the
+    /// ground).
+    pub on_ribbons: std::collections::BTreeMap<Source, usize>,
+}
+
+/// A generated plant standing in detailed water.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InWater {
+    pub tile: TileKey,
+    pub plant: Placed,
 }
 
 /// Whether `source` is an OSM-mapped tree (a `natural=tree`, a tree
@@ -1761,11 +1831,34 @@ pub fn is_mapped(source: Source) -> bool {
 pub fn tile_violations(pkg: &WorldPackage, key: TileKey) -> TileFindings {
     let space = RoadSpace::for_structures(pkg, key);
     let plants = tile_all(pkg, key);
+    let lines = pkg
+        .look
+        .water_lines
+        .as_ref()
+        .and_then(|w| w.tiles.get(&key));
     let mut out = TileFindings {
         plants: plants.len(),
         ..Default::default()
     };
     for (plant, mapped) in plants {
+        let p = [plant.foot[0], plant.foot[2]];
+        // The foot itself: the margin is the placement's.
+        if space.in_water(p, 0.0) {
+            if !mapped {
+                out.in_water.push(InWater { tile: key, plant });
+            } else if plant.source != Source::StoredTrunk && plant.source != Source::StoredTree {
+                out.mapped_in_water += 1;
+            }
+        } else if !mapped
+            && lines.is_some_and(|l| {
+                l.iter().any(|l| {
+                    l.nearest(p[0] as f32, p[1] as f32)
+                        .is_some_and(|(d, _, half)| d < half)
+                })
+            })
+        {
+            *out.on_ribbons.entry(plant.source).or_default() += 1;
+        }
         let conflict = if mapped {
             space.mapped_conflict(plant.foot, &plant.shape)
         } else {
@@ -1827,6 +1920,12 @@ pub struct Report {
     pub mapped: Vec<Violation>,
     /// [`TileFindings::trunks_in_tunnels`].
     pub trunks_in_tunnels: usize,
+    /// [`TileFindings::in_water`].
+    pub in_water: Vec<InWater>,
+    /// [`TileFindings::mapped_in_water`].
+    pub mapped_in_water: usize,
+    /// [`TileFindings::on_ribbons`].
+    pub on_ribbons: std::collections::BTreeMap<Source, usize>,
 }
 
 impl Report {
@@ -1893,6 +1992,11 @@ pub fn check_package(pkg: &WorldPackage) -> Report {
         r.violations.extend(f.violations);
         r.mapped.extend(f.mapped);
         r.trunks_in_tunnels += f.trunks_in_tunnels;
+        r.in_water.extend(f.in_water);
+        r.mapped_in_water += f.mapped_in_water;
+        for (source, n) in f.on_ribbons {
+            *r.on_ribbons.entry(source).or_default() += n;
+        }
     }
     r
 }
