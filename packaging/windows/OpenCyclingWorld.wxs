@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows installer (spec 11.7), for the WiX Toolset 5.0.2. Built by
+  scripts/release-windows.ps1, which sets these variables:
+
+    Version      X.Y.Z of Cargo.toml              Display   X.Y.Z (commit)
+    ProductCode  new for every build, the same    Stage     the staged folder
+                 for both languages               Setup     the folder of ocw-uninstall.exe
+    Language     1033 or 1031                     Art       banner.bmp, dialog.bmp
+    SizeKB       what Settings > Apps shows       VoiceServer  1 with livekit-server.exe
+    Compression  of the cabinet
+
+  Only the schema of WiX 4 and 5 is used, nothing newer and nothing that
+  version 6 dropped, so 6 could build it too (its maintenance fee: 11.7 Q1).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- The UpgradeCode is the program's identity on every rider's computer:
+       NEVER change it (a test pins it). A changed one installs the next
+       version beside the old one. -->
+  <Package Name="Open Cycling World" Manufacturer="newk it GmbH"
+           Version="$(Version)" ProductCode="$(ProductCode)"
+           UpgradeCode="845139E5-1148-4CD4-AB06-D7854495624C"
+           Language="$(Language)" Codepage="1252" InstallerVersion="500"
+           Scope="perUserOrMachine" Compressed="yes">
+    <SummaryInformation Description="Open Cycling World $(Display)" Codepage="1252" />
+
+    <!-- One cabinet, inside the MSI. -->
+    <MediaTemplate EmbedCab="yes" CompressionLevel="$(Compression)" MaximumUncompressedMediaSize="2000" />
+
+    <!-- A newer version replaces the installed one and keeps its features,
+         folder and scope; the same version of another commit too (test
+         builds); an older one refuses. The old files go inside the new
+         installation's transaction: if it fails, the old version is back.
+         IgnoreLanguage: the German texts have another ProductLanguage, and a
+         version installed in one language has to be found by the next one
+         running in the other. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" IgnoreLanguage="yes"
+                  DowngradeErrorMessage="!(loc.Downgrade)" />
+
+    <Launch Condition="Installed OR (VersionNT64 AND VersionNT &gt;= 603)" Message="!(loc.NeedsWindows10)" />
+
+    <!-- ===== Where and for whom ===== -->
+    <!-- OCWSCOPE: the page's choice, `me` or `all`. Silent: per user, or
+         ALLUSERS=1 MSIINSTALLPERUSER="" on the command line. -->
+    <Property Id="OCWSCOPE" Value="me" Secure="yes" />
+    <!-- The folder of the version that is there, per scope. -->
+    <Property Id="OCWFOLDERME" Secure="yes">
+      <RegistrySearch Id="FolderMe" Root="HKCU" Key="Software\newk it\Open Cycling World" Name="InstallFolder" Type="raw" />
+    </Property>
+    <Property Id="OCWFOLDERALL" Secure="yes">
+      <RegistrySearch Id="FolderAll" Root="HKLM" Key="Software\newk it\Open Cycling World" Name="InstallFolder" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <!-- On the pages an installation for all users is found before Windows
+         looks for older versions and takes over their features (it does both
+         once, before the first page, and only in the scope set then). So the
+         search for the folders goes first. -->
+    <!-- OCWNOTHING does not exist: that clears the property. -->
+    <CustomAction Id="ScopeOfInstalled" Property="OCWSCOPE" Value="all" />
+    <CustomAction Id="AllUsersThere" Property="ALLUSERS" Value="1" />
+    <CustomAction Id="NotPerUserThere" Property="MSIINSTALLPERUSER" Value="[OCWNOTHING]" />
+    <InstallUISequence>
+      <AppSearch Sequence="10" />
+      <Custom Action="ScopeOfInstalled" Sequence="11" Condition="ALLUSERS=1 OR (OCWFOLDERALL AND NOT OCWFOLDERME)" />
+      <Custom Action="AllUsersThere" Sequence="12" Condition="NOT Installed AND OCWSCOPE=&quot;all&quot;" />
+      <Custom Action="NotPerUserThere" Sequence="13" Condition="NOT Installed AND OCWSCOPE=&quot;all&quot;" />
+      <FindRelatedProducts Sequence="25" />
+    </InstallUISequence>
+    <SetProperty Action="KeepFolderMe" Id="INSTALLFOLDER" Value="[OCWFOLDERME]" After="AppSearch" Sequence="execute"
+                 Condition="NOT INSTALLFOLDER AND OCWFOLDERME AND ALLUSERS&lt;&gt;1" />
+    <SetProperty Action="KeepFolderAll" Id="INSTALLFOLDER" Value="[OCWFOLDERALL]" After="KeepFolderMe" Sequence="execute"
+                 Condition="NOT INSTALLFOLDER AND OCWFOLDERALL AND ALLUSERS=1" />
+    <!-- Never for all and for the same user besides. A copy another user has
+         of their own is not seen: it lies in their part of the registry. -->
+    <CustomAction Id="OtherScopeMe" Error="!(loc.InstalledForMe)" />
+    <CustomAction Id="OtherScopeAll" Error="!(loc.InstalledForAll)" />
+
+    <!-- ===== Settings > Apps ===== -->
+    <!-- Windows Installer's own entry removes without any page of ours, so it
+         is hidden and ours (component AppsEntry) starts ocw-uninstall.exe,
+         which asks about the rider's data first. -->
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
+    <Property Id="ARPNOREMOVE" Value="1" />
+
+    <!-- What an uninstall deletes: none, or rides, settings, routes, worlds
+         separated by commas (apps/uninstall, data.rs). The default is the
+         silent uninstall's too. -->
+    <Property Id="OCWDELETE" Value="worlds" Secure="yes" />
+    <Binary Id="OcwUninstall" SourceFile="$(Setup)\ocw-uninstall.exe" />
+    <!-- As the user, at the very end, only when the removal succeeded; never
+         in an upgrade, a repair or a change of features. -->
+    <CustomAction Id="DeleteData" BinaryRef="OcwUninstall" Execute="commit" Impersonate="yes" Return="ignore"
+                  ExeCommand="--delete &quot;[OCWDELETE]&quot; --upgrading &quot;[UPGRADINGPRODUCTCODE]&quot;" />
+    <!-- Closes what runs from the install folder before files are touched. -->
+    <CustomAction Id="CloseRunning" BinaryRef="OcwUninstall" Execute="immediate" Impersonate="yes" Return="ignore"
+                  ExeCommand="--close &quot;[INSTALLFOLDER].&quot;" />
+
+    <InstallExecuteSequence>
+      <Custom Action="OtherScopeMe" After="KeepFolderAll" Condition="NOT Installed AND ALLUSERS=1 AND OCWFOLDERME" />
+      <Custom Action="OtherScopeAll" After="OtherScopeMe" Condition="NOT Installed AND ALLUSERS&lt;&gt;1 AND OCWFOLDERALL AND NOT OCWFOLDERME" />
+      <Custom Action="CloseRunning" Before="InstallValidate" Condition="Installed OR WIX_UPGRADE_DETECTED" />
+      <Custom Action="DeleteData" Before="InstallFinalize" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+    </InstallExecuteSequence>
+
+    <!-- ===== Files ===== -->
+    <!-- Per user Windows makes this %LOCALAPPDATA%\Programs. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Open Cycling World">
+        <Directory Id="MATERIALS" Name="materials" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- The game itself cannot be left out. -->
+    <Feature Id="Game" Title="Open Cycling World" Description="!(loc.FeatureGame)" Level="1"
+             Display="expand" AllowAbsent="no" AllowAdvertise="no" InstallDefault="local" ConfigurableDirectory="INSTALLFOLDER">
+      <ComponentGroupRef Id="GameFiles" />
+      <ComponentRef Id="AppsEntry" />
+      <ComponentRef Id="GameShortcut" />
+      <Feature Id="DesktopShortcut" Title="!(loc.FeatureDesktopTitle)" Description="!(loc.FeatureDesktop)" Level="1"
+               AllowAdvertise="no" InstallDefault="local">
+        <ComponentRef Id="DesktopLink" />
+      </Feature>
+    </Feature>
+    <Feature Id="Studio" Title="OCW Studio" Description="!(loc.FeatureStudio)" Level="1"
+             AllowAdvertise="no" InstallDefault="local">
+      <ComponentGroupRef Id="StudioFiles" />
+    </Feature>
+    <!-- Level above INSTALLLEVEL (1): not ticked. -->
+    <Feature Id="Server" Title="!(loc.FeatureServerTitle)" Description="!(loc.FeatureServer)" Level="100"
+             AllowAdvertise="no" InstallDefault="local">
+      <ComponentGroupRef Id="ServerFiles" />
+    </Feature>
+
+    <ComponentGroup Id="GameFiles" Directory="INSTALLFOLDER">
+      <Component><File Id="GameExe" Source="$(Stage)\ocw-desktop.exe" /></Component>
+      <!-- Starts the page of Settings > Apps; not in the zip. -->
+      <Component><File Id="UninstallExe" Source="$(Setup)\ocw-uninstall.exe" /></Component>
+      <Component><File Source="$(Stage)\secrets.example.toml" /></Component>
+      <Component><File Source="$(Stage)\README-windows.txt" /></Component>
+      <Component><File Source="$(Stage)\LICENSE-MIT" /></Component>
+      <Component><File Source="$(Stage)\LICENSE-APACHE" /></Component>
+      <Component><File Source="$(Stage)\THIRD-PARTY-NOTICES.txt" /></Component>
+      <?if $(VoiceServer) = 1 ?>
+      <Component><File Source="$(Stage)\livekit-server.exe" /></Component>
+      <Component><File Source="$(Stage)\livekit-server.LICENSE.txt" /></Component>
+      <?endif ?>
+      <Files Directory="MATERIALS" Include="$(Stage)\materials\**" />
+    </ComponentGroup>
+
+    <ComponentGroup Id="StudioFiles" Directory="INSTALLFOLDER">
+      <Component><File Id="StudioExe" Source="$(Stage)\ocw-studio.exe" /></Component>
+      <Component><File Source="$(Stage)\world-builder.exe" /></Component>
+      <Component Id="StudioShortcut">
+        <Shortcut Id="StudioStartMenu" Directory="ProgramMenuFolder" Name="OCW Studio" Target="[#StudioExe]" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKMU" Key="Software\newk it\Open Cycling World" Name="StudioShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ServerFiles" Directory="INSTALLFOLDER">
+      <Component><File Source="$(Stage)\ocw-server.exe" /></Component>
+    </ComponentGroup>
+
+    <!-- ===== Shortcuts ===== -->
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+    <Component Id="GameShortcut" Directory="INSTALLFOLDER">
+      <Shortcut Id="GameStartMenu" Directory="ProgramMenuFolder" Name="Open Cycling World" Target="[#GameExe]" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKMU" Key="Software\newk it\Open Cycling World" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+    <Component Id="DesktopLink" Directory="INSTALLFOLDER">
+      <Shortcut Id="GameDesktop" Directory="DesktopFolder" Name="Open Cycling World" Target="[#GameExe]" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKMU" Key="Software\newk it\Open Cycling World" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- ===== The entry in Settings > Apps, and where we are ===== -->
+    <Component Id="AppsEntry" Directory="INSTALLFOLDER" Bitness="always64">
+      <RegistryKey Root="HKMU" Key="Software\newk it\Open Cycling World">
+        <RegistryValue Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RegistryValue Name="Version" Type="string" Value="$(Version)" />
+      </RegistryKey>
+      <RegistryKey Root="HKMU" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenCyclingWorld" ForceDeleteOnUninstall="yes">
+        <RegistryValue Name="DisplayName" Type="string" Value="Open Cycling World" />
+        <RegistryValue Name="DisplayVersion" Type="string" Value="$(Display)" />
+        <RegistryValue Name="Publisher" Type="string" Value="newk it GmbH" />
+        <RegistryValue Name="DisplayIcon" Type="string" Value="[#GameExe],0" />
+        <RegistryValue Name="InstallLocation" Type="string" Value="[INSTALLFOLDER]" />
+        <RegistryValue Name="EstimatedSize" Type="integer" Value="$(SizeKB)" />
+        <RegistryValue Name="URLInfoAbout" Type="string" Value="https://github.com/newkit/OCW" />
+        <RegistryValue Name="UninstallString" Type="string" Value="&quot;[#UninstallExe]&quot; --product [ProductCode]" />
+        <RegistryValue Name="QuietUninstallString" Type="string" Value="msiexec.exe /x [ProductCode] /qn" />
+        <RegistryValue Name="ModifyPath" Type="string" Value="msiexec.exe /i [ProductCode]" />
+      </RegistryKey>
+    </Component>
+
+    <!-- ===== Pages (Ui.wxs) ===== -->
+    <WixVariable Id="WixUIBannerBmp" Value="$(Art)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(Art)\dialog.bmp" />
+    <UIRef Id="OcwUi" />
+    <!-- The last page's tick: start the game (as the user, not elevated). -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="!(loc.StartNow)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <CustomAction Id="StartGame" FileRef="GameExe" ExeCommand="" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+  </Package>
+</Wix>

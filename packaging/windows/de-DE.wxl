@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The installer's own words in German; the rest are WiX's. The same keys as
+     en-US.wxl (tested). Windows-1252 only: an MSI has one code page. -->
+<WixLocalization Culture="de-DE" Codepage="1252" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="Downgrade" Value="Eine neuere Version von Open Cycling World ist bereits installiert. Um zu dieser zurückzukehren, deinstalliere zuerst die neuere (deine Fahrten und Einstellungen bleiben)." />
+  <String Id="NeedsWindows10" Value="Open Cycling World braucht Windows 10 oder 11, 64 Bit." />
+  <String Id="InstalledForMe" Value="Open Cycling World ist bereits für dein Benutzerkonto installiert. Deinstalliere es zuerst, um es für alle Benutzer zu installieren." />
+  <String Id="InstalledForAll" Value="Open Cycling World ist bereits für alle Benutzer dieses Computers installiert. Ein Administrator kann es aktualisieren (still: ALLUSERS=1 MSIINSTALLPERUSER=&quot;&quot;)." />
+  <String Id="FeatureGame" Value="Das Spiel: allein, mit anderen und als Gastgeber fahren, mit Oberflächen und Lizenzen." />
+  <String Id="FeatureDesktopTitle" Value="Verknüpfung auf dem Desktop" />
+  <String Id="FeatureDesktop" Value="Open Cycling World auf dem Desktop. Im Startmenü ist es auf jeden Fall." />
+  <String Id="FeatureStudio" Value="Der Editor für Modelle, Welten und Strecken, mit dem World Builder, den er benutzt." />
+  <String Id="FeatureServerTitle" Value="Spielserver" />
+  <String Id="FeatureServer" Value="ocw-server für die Kommandozeile. Eine Fahrt aus dem Spiel heraus anzubieten braucht ihn nicht." />
+  <String Id="ScopeTitle" Value="{\WixUI_Font_Title}Für wen?" />
+  <String Id="ScopeDescription" Value="Wähle, wer Open Cycling World auf diesem Computer benutzen kann." />
+  <String Id="ScopeMe" Value="{\WixUI_Font_Emphasized}Nur für &amp;mich" />
+  <String Id="ScopeMeText" Value="In deinen eigenen Programmordner. Es braucht keinen Administrator, auch nicht für Updates." />
+  <String Id="ScopeAll" Value="{\WixUI_Font_Emphasized}Für &amp;alle Benutzer dieses Computers" />
+  <String Id="ScopeAllText" Value="In den Ordner Programme. Windows fragt nach einem Administrator, auch bei jedem Update. Fahrten und Einstellungen hat jeder Benutzer für sich." />
+  <String Id="ScopeInstalled" Value="Open Cycling World ist bereits installiert und wird dort aktualisiert, wo es ist. Um das zu ändern, deinstalliere es zuerst." />
+  <String Id="ReadyText" Value="Klicke auf Installieren, um zu beginnen, oder auf Zurück, um etwas zu ändern. Deine Fahrten, Einstellungen und Welten werden nicht angetastet." />
+  <String Id="ReadyFolder" Value="Ordner: [INSTALLFOLDER]" />
+  <String Id="ReadyRunning" Value="Open Cycling World, OCW Studio und der Spielserver werden vorher geschlossen, falls sie laufen. Eine Fahrt wird gespeichert." />
+  <String Id="StartNow" Value="Open Cycling World starten" />
+  <String Id="MaintenanceTypeDlgRemoveDisabledText" Value="Deinstalliere es in den Windows-Einstellungen unter Apps: Dort wählst du, was mit deinen Fahrten, Einstellungen und Welten geschieht." />
+</WixLocalization>
