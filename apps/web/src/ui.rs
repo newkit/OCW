@@ -996,6 +996,7 @@ pub fn hud_layout_view_json(
         "voice_shape": format!("{:?}", voice.shape).to_lowercase(),
         "voice_rows": voice.rows,
         "profile": boxes.profile,
+        "gps": boxes.gps,
         // The small lines in the top panel (the credits) and the lower
         // left box (the echo test, the voice notices).
         "credit": boxes.credit,

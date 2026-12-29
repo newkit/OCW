@@ -883,7 +883,7 @@
         try { st = JSON.parse((window.ocw && window.ocw.steer && window.ocw.steer()) || "{}"); } catch (e) { st = {}; }
         try { mp = JSON.parse((window.ocw && window.ocw.hudMap && window.ocw.hudMap()) || "{}"); } catch (e) { mp = {}; }
         const boxes = [];
-        for (const k of ["top_panel", "top_right", "profile", "touch_tip"]) if (hud[k]) boxes.push(hud[k]);
+        for (const k of ["top_panel", "top_right", "profile", "gps", "touch_tip"]) if (hud[k]) boxes.push(hud[k]);
         if (hud.console_button) boxes.push(hud.console_button);
         for (const c of hud.chevrons || []) boxes.push(c);
         for (const b of hud.buttons || []) boxes.push(b);
@@ -1149,9 +1149,10 @@
       };
       // The preview's line stands between the height profile and the box
       // of the echo test and the voice notices (the app draws that 120 UI
-      // px above the lower edge). A phone's HUD is smaller, its box lower:
-      // the line at a fixed height covered it (2026-12-23).
-      const VOICE_BOX_UP = 120;
+      // px above the lower edge, 32 more with the GPS line under the
+      // profile). A phone's HUD is smaller, its box lower: the line at a
+      // fixed height covered it (2026-12-23).
+      const VOICE_BOX_UP = 120, GPS_ROW = 32;
       const placePreviewBar = () => {
         const bar = document.getElementById("ocw-preview-bar");
         if (!bar || bar.hidden) return;
@@ -1168,7 +1169,7 @@
         const p = hud.profile;
         if (!p || !hud.ui_scale) { bar.style.bottom = ""; return; }
         const below = innerHeight - p[1];
-        const room = insets.bottom + VOICE_BOX_UP * hud.ui_scale - below - bar.getBoundingClientRect().height;
+        const room = insets.bottom + (VOICE_BOX_UP + (hud.gps ? GPS_ROW : 0)) * hud.ui_scale - below - bar.getBoundingClientRect().height;
         bar.style.bottom = `${Math.round(below + Math.max(1, room / 2))}px`;
       };
       let controlsHidden = false;

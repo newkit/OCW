@@ -177,7 +177,8 @@ const LIVE: Color = Color::srgb(0.45, 1.0, 0.55);
 
 /// The panel's place at the lower left, above the profile, its largest
 /// width and its side padding (UI px; `placePreviewBar` in the browser
-/// page's `index.html` keeps its line under [`PANEL_BOTTOM`]).
+/// page's `index.html` keeps its line under [`PANEL_BOTTOM`]). With the GPS
+/// line under the profile both stand [`crate::hud::GPS_ROW`] higher.
 const PANEL_LEFT: f32 = 12.0;
 const PANEL_BOTTOM: f32 = 120.0;
 const PANEL_W: f32 = 420.0;
@@ -325,7 +326,7 @@ fn spawn_meter(parent: &mut ChildSpawnerCommands, label: &str, echo: bool) {
 }
 
 /// Puts the panel at its place ([`panel_place`]) every frame.
-#[allow(clippy::type_complexity)] // a Bevy system: disjoint UI queries
+#[allow(clippy::type_complexity, clippy::too_many_arguments)] // a Bevy system: disjoint UI queries
 fn place_panel(
     layout: Option<Res<crate::hud_fit::HudLayout>>,
     scale: Option<Res<UiScale>>,
@@ -333,6 +334,7 @@ fn place_panel(
     safe: Option<Res<crate::safe_area::SafeArea>>,
     boxes: Option<Res<crate::hud::HudBoxes>>,
     navi: Option<Res<crate::navi_map::NaviMapInfo>>,
+    gps: Option<Res<crate::hud::HudGpsLine>>,
     mut nodes: ParamSet<(
         Query<&mut Node, With<Panel>>,
         Query<&mut Node, With<PanelText>>,
@@ -355,6 +357,11 @@ fn place_panel(
         .map(ui_rect);
     let fan = crate::junction::fan_box(layout.ui_px, profile);
     let (bottom, width) = panel_place(layout.ui_px, fan, navi);
+    let bottom = if gps.is_some_and(|g| g.0.is_some()) {
+        bottom.max(PANEL_BOTTOM + crate::hud::GPS_ROW)
+    } else {
+        bottom
+    };
     for mut n in &mut nodes.p0() {
         if n.bottom != px(bottom) || n.max_width != px(width) {
             n.bottom = px(bottom);
