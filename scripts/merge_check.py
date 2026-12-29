@@ -120,6 +120,7 @@ TESTS_B = [
 EXTRA_A = [("world-patches", "scripts/test-world-patches.sh"), ("two-pass", "python3 scripts/test_two_pass.py"),
            ("kiosk-macos", "python3 scripts/test_ocw_kiosk_macos.py"),
            ("flash-detect", "python3 scripts/test_flash_detect.py"),
+           ("workshop-scene-check", "python3 scripts/test_workshop_scene_check.py"),
            ("hdr-shot", "python3 scripts/test_hdr_shot.py"),
            ("colour-grade", "python3 scripts/test_colour_grade.py"),
            ("colour-fit", "python3 scripts/test_colour_fit.py"),
