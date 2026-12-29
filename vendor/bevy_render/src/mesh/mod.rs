@@ -2,6 +2,7 @@ pub mod allocator;
 #[cfg(feature = "morph")]
 pub mod morph;
 pub mod upload_count;
+mod vertex_copy;
 
 use crate::{
     mesh::allocator::{ElementClass, MeshAllocationKey, MeshAllocator, MeshSlabId},
