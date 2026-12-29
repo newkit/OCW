@@ -823,7 +823,12 @@ impl Cutter {
                 Keep::Floor { lanes, own, strips } => lanes.cut(p, Some((own, strips))),
             };
             let Some(pieces) = pieces else {
-                indices.extend(t);
+                // (A hair between two rows at one place, too small to be cut,
+                // is no wall that may stay in a lane.)
+                let mid = (p[0] + p[1] + p[2]) / 3.0;
+                if !(thin(p) && self.holds(mid, 0.0)) {
+                    indices.extend(t);
+                }
                 continue;
             };
             if let Keep::Floor { lanes, strips, .. } = keep(p) {

@@ -372,6 +372,39 @@ fn a_low_wall_reaches_the_ground_behind_it() {
     assert!(cuts_seen > 100, "{cuts_seen}: no cut looked into");
 }
 
+/// Inside a corner no wall runs on onto the way that turns there (Tenerife,
+/// way 1302246973, 2026-12-29).
+#[test]
+fn no_wall_runs_on_onto_a_way_that_turns() {
+    let axis = [[0.0, 0.0], [5.0, 0.0], [5.0, 5.0]]
+        .map(|p| AxisPoint {
+            s: 0.0,
+            p,
+            y: 0.0,
+            dir: [1.0, 0.0],
+            covered: true,
+            roofed: false,
+        })
+        .to_vec();
+    let p = Passage {
+        edge: 0,
+        half: 0.9,
+        headroom: 2.5,
+        over: Vec::new(),
+        over_y: 4.0,
+        fork: false,
+        axis,
+    };
+    let z = p.half + SIDE_M;
+    // Outside the corner the wall runs on, inside it ends before the way
+    // that turns there.
+    assert_eq!(off_the_way(&p, [0.0, -z], [5.0, -z]), Some([0.0, 1.0]));
+    let part = off_the_way(&p, [0.0, z], [5.0, z]).unwrap();
+    assert_eq!(part[0], 0.0);
+    assert!((0.7..=0.82).contains(&part[1]), "{part:?}");
+    assert_eq!(off_the_way(&p, [4.5, z], [5.0, z]), None);
+}
+
 /// The check says what stands in a passage, and only then.
 #[test]
 fn the_check_finds_a_wall_across_the_way_and_nothing_in_an_open_one() {

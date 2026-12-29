@@ -299,8 +299,8 @@ fn no_wall_stands_on_a_square_beside_a_tunnel() {
     assert!(!t.rooms.squares.is_empty());
     // What stands over the square, up to a path's headroom (the floor's cut
     // edge is closed a little under it).
-    let over: Vec<Slab> = (t.rooms.squares.iter().cloned())
-        .map(|s| Slab { low: 0.05, ..s })
+    let over: Vec<Slab> = (t.rooms.squares.iter())
+        .map(|s| Slab { low: 0.05, ..*s })
         .collect();
     let on_it = |m: MeshArrays| -> f64 {
         let room = Cutter(Vec::new()).and(&over, 0.05);
@@ -370,4 +370,27 @@ fn a_cut_face_is_what_is_left_of_it() {
         assert!((p[1] - uv[0]).abs() + (p[2] - uv[1]).abs() < 1e-4);
         assert!((c[1] - 0.25).abs() < 1e-5);
     }
+}
+
+/// A hair of the mesh (two rows at one place of a corner) is too small to be
+/// cut and stood in the lane as it was (Black Forest north, way 82405468,
+/// 2026-12-29).
+#[test]
+fn no_hair_of_a_wall_stays_in_a_lane() {
+    let room = Room {
+        a: [0.0, 0.0],
+        dir: [1.0, 0.0],
+        len: 4.0,
+        y: 0.0,
+        slope: 0.0,
+        outline: vec![[-1.0, 0.0], [1.0, 0.0], [1.0, 3.0], [-1.0, 3.0]],
+    };
+    let hair = |z: f32| [[2.0, 1.0, z], [2.0, 2.0, z], [2.000_001, 2.0, z]];
+    let mut m = MeshArrays {
+        positions: [hair(0.0), hair(5.0)].concat(),
+        indices: (0..6).collect(),
+        ..Default::default()
+    };
+    Cutter::new([&room], 0.0).cut_mesh(&mut m, &|_| Keep::Nothing);
+    assert_eq!(m.indices, [3, 4, 5], "only the one beside the room stays");
 }

@@ -44,6 +44,8 @@ const IN_THE_WAY_M: f64 = 0.03;
 /// The top of a wall that holds the ground back lies this much over the
 /// ground behind it (m).
 const HOLD_OVER_M: f64 = 0.05;
+/// So high (m) a wall beside the road is only a kerb, which closes no way.
+const KERB_M: f64 = 0.14;
 /// Behind such a wall a lid closes the terrain's cut, this far past it, and
 /// at its ends the wall goes on so far (m).
 const LID_M: f64 = 0.1;
@@ -448,6 +450,41 @@ pub fn in_the_way(p: &Passage, ground: &dyn Fn(f64, f64) -> Option<f64>) -> Opti
     Some((a.saturating_sub(1), (b + 1).min(p.axis.len() - 1)))
 }
 
+/// Whether `q` lies less than `half` beside the passage's own way.
+fn on_the_way(p: &Passage, q: [f64; 2], half: f64) -> bool {
+    p.axis.windows(2).any(|w| {
+        let d = ocw_world::obstacles::segment_distance(q, w[0].p, w[1].p);
+        d < half
+    })
+}
+
+/// The part of a wall from `a` to `b` that stands beside the passage's own
+/// way: inside a corner the walls of its two sides run on across each other
+/// and onto the lane (Tenerife, way 1302246973). As shares of its length;
+/// `None` where it stands on the way as a whole.
+fn off_the_way(p: &Passage, a: [f64; 2], b: [f64; 2]) -> Option<[f64; 2]> {
+    const LOOKS: usize = 16;
+    let free = |k: usize| {
+        let f = k as f64 / LOOKS as f64;
+        let q = [0, 1].map(|i| a[i] + (b[i] - a[i]) * f);
+        !on_the_way(p, q, p.half + LANE_IN_M)
+    };
+    // The longest free run.
+    let (mut best, mut from) = (None::<[usize; 2]>, None);
+    for k in 0..=LOOKS {
+        if !free(k) {
+            from = None;
+            continue;
+        }
+        let f = *from.get_or_insert(k);
+        if best.is_none_or(|[x, y]| k - f > y - x) {
+            best = Some([f, k]);
+        }
+    }
+    best.filter(|[x, y]| y > x)
+        .map(|r| r.map(|k| k as f64 / LOOKS as f64))
+}
+
 /// The decks' undersides and the walls beside the openings under the roads
 /// of a tile (`roads`: its carriageways as drawn).
 pub fn opening_mesh(
@@ -575,7 +612,13 @@ pub fn opening_mesh(
                         return None;
                     }
                     lid[i] = high(1.0).map(|h| (h - HOLD_OVER_M) as f32);
-                    Some((h + HOLD_OVER_M) as f32)
+                    // (A kerb stays a kerb: a higher one would stand in the
+                    // way of a path that joins here.)
+                    let over = match h > a.y + KERB_M {
+                        true => HOLD_OVER_M,
+                        false => (a.y + KERB_M - h).min(HOLD_OVER_M),
+                    };
+                    Some((h + over) as f32)
                 })
                 .collect();
             for i in (0..n - 1).filter(|&i| open(i)) {
@@ -588,6 +631,16 @@ pub fn opening_mesh(
                 let (a, b) = (&p.axis[i], &p.axis[i + 1]);
                 let (mut qa, mut qb) = (at[i][side], at[i + 1][side]);
                 let (mut ra, mut rb) = (behind[i][side], behind[i + 1][side]);
+                let Some(part) = off_the_way(p, qa, qb) else {
+                    continue;
+                };
+                if part != [0.0, 1.0] {
+                    let on = |a: [f64; 2], b: [f64; 2]| {
+                        part.map(|f| [0, 1].map(|k| a[k] + (b[k] - a[k]) * f))
+                    };
+                    [qa, qb] = on(qa, qb);
+                    [ra, rb] = on(ra, rb);
+                }
                 let ends = [i == 0 || tops[i - 1].is_none(), {
                     i + 2 == n || tops[i + 2].is_none()
                 }];
@@ -598,14 +651,22 @@ pub fn opening_mesh(
                         if !end {
                             continue;
                         }
+                        // (Not at the end of the passage itself, nor round a
+                        // corner: there the way goes on.)
+                        let by = [0, 1].map(|k| q.dir[k] * d * 1.5);
                         let of = if d < 0.0 {
                             [&mut qa, &mut ra]
                         } else {
                             [&mut qb, &mut rb]
                         };
+                        let to = [of[0][0] + by[0], of[0][1] + by[1]];
+                        let last = if d < 0.0 { i == 0 } else { i + 2 == n };
+                        if last || on_the_way(p, to, p.half + SIDE_M - 0.02) {
+                            continue;
+                        }
                         for x in of {
-                            x[0] += q.dir[0] * d * 1.5;
-                            x[1] += q.dir[1] * d * 1.5;
+                            x[0] += by[0];
+                            x[1] += by[1];
                         }
                     }
                 }
