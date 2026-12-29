@@ -169,6 +169,13 @@ pub fn cell_of(tile_size_m: f64, x: f64, z: f64) -> (TileKey, u32, u32) {
     (key, c, r)
 }
 
+/// Three points inside a leaf cell. Keep the world-space arithmetic of
+/// the direct lookup, including its rounding at land-use boundaries.
+fn samples(origin: f64, index: u32, step: f64) -> [f64; 3] {
+    let centre = origin + (f64::from(index) + 0.5) * step;
+    [centre - step / 3.0, centre, centre + step / 3.0]
+}
+
 /// The code of one cell from the land use (`class_at`, package metres) and
 /// the forest section: the leaf class most of 3 × 3 points of the cell
 /// have (ties: wood, open land, town, none), a wood's measured broadleaf
@@ -183,22 +190,29 @@ pub fn cell_code(
 ) -> LeafCode {
     let o = key.origin(tile_size_m);
     let s = tile_size_m / f64::from(LEAF_CELLS);
-    let (cx, cz) = (
-        o[0] + (f64::from(col) + 0.5) * s,
-        o[1] + (f64::from(row) + 0.5) * s,
-    );
+    let x = samples(o[0], col, s);
+    let z = samples(o[1], row, s);
+    let classes = z.map(|z| x.map(|x| class_at(x, z)));
+    sampled_code(tile_size_m, x[1], z[1], classes, forest)
+}
+
+fn sampled_code(
+    tile_size_m: f64,
+    cx: f64,
+    cz: f64,
+    classes: [[LandClass; 3]; 3],
+    forest: Option<&ForestCover>,
+) -> LeafCode {
     // none, open, town, wood
     let mut n = [0u8; 4];
-    for dz in [-1.0, 0.0, 1.0] {
-        for dx in [-1.0, 0.0, 1.0] {
-            let k = match LeafCode::of_class(class_at(cx + dx * s / 3.0, cz + dz * s / 3.0)) {
-                LeafCode::None => 0,
-                LeafCode::Open => 1,
-                LeafCode::Town => 2,
-                _ => 3,
-            };
-            n[k] += 1;
-        }
+    for class in classes.into_iter().flatten() {
+        let k = match LeafCode::of_class(class) {
+            LeafCode::None => 0,
+            LeafCode::Open => 1,
+            LeafCode::Town => 2,
+            _ => 3,
+        };
+        n[k] += 1;
     }
     let best = [3usize, 1, 2, 0]
         .into_iter()
@@ -436,12 +450,31 @@ impl LeafMap {
 
 /// One tile of the map from its land use (and the forest's leaf type).
 fn leaf_tile(size: f64, key: TileKey, lu: &LandUse, forest: Option<&ForestCover>) -> LeafTile {
-    let class_at = |x: f64, z: f64| lu.class_at(size, x, z).unwrap_or_default();
+    // Every sample stays inside this tile. Look it up once and reuse each
+    // column's three land-use indices across all rows (and vice versa).
+    let Some(tile) = lu.tiles.get(&key).filter(|_| lu.cells != 0) else {
+        return LeafTile::Uniform(LeafCode::Open.nibble());
+    };
+    let [x, z] = key.origin(size);
+    let width = lu.cells as usize;
+    let cell = size / f64::from(lu.cells);
+    let indices = |origin, i| {
+        let p = samples(origin, i, size / f64::from(LEAF_CELLS));
+        (
+            p[1],
+            p.map(|a| (((a - origin) / cell) as usize).min(width - 1)),
+        )
+    };
+    let columns: [_; LEAF_CELLS as usize] = std::array::from_fn(|i| indices(x, i as u32));
     let n = LEAF_CELLS as usize;
     let mut nibbles = Vec::with_capacity(n * n);
     for r in 0..LEAF_CELLS {
-        for c in 0..LEAF_CELLS {
-            nibbles.push(cell_code(size, key, c, r, &class_at, forest).nibble());
+        let (cz, rows) = indices(z, r);
+        for &(cx, cols) in &columns {
+            let classes = rows.map(|r| {
+                cols.map(|c| tile.classes.get(r * width + c).copied().unwrap_or_default())
+            });
+            nibbles.push(sampled_code(size, cx, cz, classes, forest).nibble());
         }
     }
     if nibbles.iter().all(|&v| v == nibbles[0]) {
@@ -626,6 +659,48 @@ mod tests {
             (per_metre(LeafCode::Wood, FloraRegion::BlackForest, 500.0, 1.0, 0.0) - 0.24).abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn tile_samples_match_world_lookups_on_both_sides_of_the_origin() {
+        let mut pkg = package();
+        for (x, z, cells, size) in [
+            (0, 0, 100, 1000.0),
+            (-1, 2, 150, 1000.0),
+            (7, -9, 201, 773.25),
+            (-799, -4182, 127, 1000.0),
+            (59, 721, 1, 512.0),
+        ] {
+            let key = TileKey { x, z };
+            pkg.tile_size_m = size;
+            let classes = (0..cells * cells)
+                .map(|i| LandClass::ALL[(i * 13 + i / cells * 7) as usize % LandClass::ALL.len()])
+                .collect();
+            pkg.landuse = Some(LandUse {
+                cells,
+                tiles: BTreeMap::from([(
+                    key,
+                    LandUseTile {
+                        classes,
+                        water: vec![],
+                    },
+                )]),
+            });
+            let map = LeafMap::from_package(&pkg);
+            let [x, z] = key.origin(f64::from(size));
+            let step = f64::from(size) / f64::from(LEAF_CELLS);
+            for row in 0..LEAF_CELLS {
+                for col in 0..LEAF_CELLS {
+                    let x = x + (f64::from(col) + 0.5) * step;
+                    let z = z + (f64::from(row) + 0.5) * step;
+                    assert_eq!(
+                        map.code_at(x, z),
+                        code_at(&pkg, x, z),
+                        "{key:?} {col} {row}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
