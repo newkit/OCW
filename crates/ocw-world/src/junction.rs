@@ -769,7 +769,6 @@ impl Site {
 }
 
 impl Patch {
-
     /// Whether this patch belongs to vertex `v` (a cluster's to its first
     /// member only): iterate patches once, draw them once.
     pub fn is_at(&self, v: usize) -> bool {
