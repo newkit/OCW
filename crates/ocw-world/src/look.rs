@@ -89,6 +89,9 @@ pub struct RegionLook {
     /// (section `WATR`, spec 4.6 *Water surfaces*, v6.58; optional). Not
     /// part of [`RegionLook::is_empty`].
     pub water_lines: Option<crate::water_lines::WaterLines>,
+    /// Optional paired ground and water cells (WDET). Each tile can fall
+    /// back to the original grid and ribbons independently.
+    pub water_detail: crate::water_detail::Details,
     /// The tunnels' sections as the world builder decided them (section
     /// `TUNL`, spec 4.3 *Shaped round the tunnels*, v7.22; optional,
     /// package-wide). Not part of [`RegionLook::is_empty`].
@@ -865,6 +868,7 @@ pub(crate) mod tests {
             forest: None,
             vegetation: None,
             water_lines: None,
+            water_detail: Default::default(),
             tunnels: None,
             road_layers: None,
         }

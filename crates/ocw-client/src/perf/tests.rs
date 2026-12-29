@@ -411,7 +411,7 @@ fn the_texts_name_the_numbers() {
     let t = summary_text(&meta, &gpu60(), &s);
     assert!(t.contains("p50 16.6"), "{t}");
     assert!(t.ends_with("verdict: PASS"), "{t}");
-    assert!(graph_line(&s).starts_with("p50 16.6 ms"));
+    assert!(graph_text(&s).starts_with("p50 16.6 ms"));
 }
 
 #[test]
@@ -565,7 +565,7 @@ fn the_render_counters_reach_perf_json_frames_json_and_the_graph() {
     }
     let (frames, _, _) = read_frames_json(&short).unwrap();
     assert_eq!(frames[5].s.render, RenderSample::default());
-    // The summary's text and the graph's second line.
+    // The summary's text and the graph's lines.
     let text = summary_text(&PerfMeta::default(), &opts, &s);
     assert!(
         text.contains("render (p50): tris 2.40 M / 1.20 M sh"),
@@ -575,20 +575,23 @@ fn the_render_counters_reach_perf_json_frames_json_and_the_graph() {
         text.contains("draws 800 / 400 sh (80 / 40 calls)"),
         "{text}"
     );
-    let g = graph_line(&s);
+    let g = graph_text(&s);
     let lines: Vec<&str> = g.lines().collect();
-    assert_eq!(lines.len(), 2, "{g}");
-    assert!(
-        lines[1].starts_with(
-            "tris 2.40 M / 1.20 M sh  draws 800 / 400 sh  plants 3000 near 30.0 k far 0 close"
-        ),
+    assert_eq!(lines.len(), 5, "{g}");
+    assert!(lines[1].starts_with("hitches "), "{g}");
+    assert_eq!(
+        lines[2..],
+        [
+            "tris 2.40 M / 1.20 M sh",
+            "draws 800 / 400 sh  GPU 1500 MB",
+            "plants 3000 near 30.0 k far 0 close"
+        ],
         "{g}"
     );
-    assert!(lines[1].ends_with("GPU 1500 MB"), "{g}");
-    // Without counters: one line, as before.
+    // Without counters: the times and the hitches.
     let mut plain = Recorder::new(10_000, 100);
     steady(&mut plain, 30.0, 16.7);
-    assert_eq!(graph_line(&plain.summary(&opts)).lines().count(), 1);
+    assert_eq!(graph_text(&plain.summary(&opts)).lines().count(), 2);
 }
 
 #[test]

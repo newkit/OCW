@@ -7193,6 +7193,7 @@ dependencies = [
 name = "ocw-worldgen"
 version = "0.2.17"
 dependencies = [
+ "glam",
  "image",
  "miniz_oxide 0.8.9",
  "ocw-core",
@@ -7203,6 +7204,7 @@ dependencies = [
  "osmpbf",
  "serde",
  "serde_json",
+ "spade",
  "tempfile",
  "thiserror 2.0.21",
  "tiff",

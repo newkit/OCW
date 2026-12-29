@@ -30,7 +30,8 @@
   };
   const state = window.__ocwFakeBle = {
     power: 321, cadence: 88, hr: 142, erg: null,
-    writes: [], connects: { trainer: 0, hr: 0 }, requests: [], log: [],
+    writes: [], connects: { trainer: 0, hr: 0 }, requests: [], activation: [], log: [],
+    listeners: {}, indications: [],
   };
   const now = () => Math.round(performance.now());
   const note = (t) => state.log.push(`${now()} ${t}`);
@@ -45,6 +46,16 @@
   }, p);
 
   class Characteristic extends EventTarget {
+    addEventListener(type, fn, options) {
+      if (type === "characteristicvaluechanged") {
+        state.listeners[this.uuid] = (state.listeners[this.uuid] || 0) + 1;
+      }
+      super.addEventListener(type, fn, options);
+    }
+    removeEventListener(type, fn, options) {
+      if (type === "characteristicvaluechanged") state.listeners[this.uuid]--;
+      super.removeEventListener(type, fn, options);
+    }
     constructor(device, service, uuid, properties, read) {
       super();
       this.service = service; this.uuid = uuid; this.properties = props(properties);
@@ -60,6 +71,8 @@
       const bytes = bytesOf(v);
       state.writes.push({ t: now(), device: this._device._key, uuid: this.uuid, bytes });
       setTimeout(() => this._device._written(this, bytes), 20);
+      // The indication can arrive while the browser's write is still pending.
+      if (state.holdWrite) await state.holdWrite;
     }
     async writeValueWithoutResponse(v) { return this.writeValueWithResponse(v); }
     async writeValue(v) { return this.writeValueWithResponse(v); }
@@ -133,9 +146,14 @@
   }
 
   const devices = {};
-  function trainer() {
-    if (devices.trainer) return devices.trainer;
-    const d = devices.trainer = new Device("trainer", "fake-ftms-0001", "OCW Fake FTMS");
+  function trainer(key = "trainer") {
+    if (devices[key]) return devices[key];
+    // Two trainers can advertise exactly the same name. Keep their
+    // readings and resistance targets independent.
+    const first = key === "trainer";
+    const ride = first ? state : { power: 156, cadence: 80 };
+    state.connects[key] = 0;
+    const d = devices[key] = new Device(key, first ? "fake-ftms-0001" : "fake-ftms-0002", "OCW Fake FTMS");
     const info = d._service(U.dis);
     d._char(info, U.mfr, { read: true }, () => [...new TextEncoder().encode("OCW")]);
     const ftms = d._service(U.ftms);
@@ -143,18 +161,27 @@
     d._char(ftms, U.feature, { read: true }, () => [0x02, 0x40, 0, 0, 0x08, 0x20, 0, 0]);
     const bike = d._char(ftms, U.bike, { notify: true });
     const control = d._char(ftms, U.control, { write: true, indicate: true });
-    d._char(ftms, U.status, { notify: true });
+    const status = d._char(ftms, U.status, { notify: true });
+    if (first) state.loseControl = () => status._emit([0xff]);
     d._written = (c, bytes) => {
       if (c !== control) return;
       const op = bytes[0];
-      if (op === 0x05) state.erg = bytes[1] | (bytes[2] << 8);
-      if (op === 0x11) state.erg = null;
+      if ((state.refuse && op === 0) || (state.denyNextTarget && op === 0x05)) {
+        if (op === 0x05) state.denyNextTarget = false;
+        state.indications.push([op, 0x05]);
+        control._emit([0x80, op, 0x05]);
+        return;
+      }
+      if (op === 0x05) ride.erg = bytes[1] | (bytes[2] << 8);
+      if (op === 0x11) ride.erg = null;
+      state.indications.push([op, 0x01]);
       control._emit([0x80, op, 0x01]);
     };
     setInterval(() => {
-      const w = state.erg ?? state.power;
+      if (state.silent) return;
+      const w = ride.erg ?? ride.power;
       const speed = 3000; // 30 km/h in 0.01 km/h
-      const c = state.cadence * 2;
+      const c = ride.cadence * 2;
       bike._emit([0x44, 0x00, speed & 255, speed >> 8, c & 255, c >> 8, w & 255, (w >> 8) & 255]);
     }, 250);
     return d;
@@ -166,7 +193,7 @@
     setInterval(() => hrm._emit([0x00, state.hr]), 1000);
     return d;
   }
-  const make = { trainer, hr: strap };
+  const make = { trainer, second: () => trainer("second"), hr: strap };
 
   const PERMITTED = "ocwFakeBlePermitted";
   const permitted = () => { try { return JSON.parse(sessionStorage.getItem(PERMITTED) || "[]"); } catch (e) { return []; } };
@@ -184,14 +211,19 @@
   state.writesOf = (key) => state.writes.filter((w) => w.device === key);
 
   const bluetooth = new EventTarget();
-  bluetooth.getAvailability = async () => true;
+  bluetooth.getAvailability = async () => state.available ?? true;
   bluetooth.getDevices = async () => permitted().map((k) => make[k]());
   bluetooth.requestDevice = (options) => {
     state.requests.push(JSON.parse(JSON.stringify(options || {})));
+    state.activation.push(navigator.userActivation?.isActive);
     const wanted = (options && options.filters || []).flatMap((f) => f.services || []);
-    const key = wanted.includes(U.hrs) ? "hr" : "trainer";
+    const key = wanted.includes(U.hrs) ? "hr" : state.chooseSecond ? "second" : "trainer";
     note(`requestDevice -> ${key} (user activation: ${navigator.userActivation ? navigator.userActivation.isActive : "?"})`);
     return new Promise((resolve, reject) => setTimeout(() => {
+      if (state.reject) {
+        reject(new DOMException("Test failure", state.reject));
+        return;
+      }
       if (state.cancel) {
         reject(new DOMException("User cancelled the requestDevice() chooser.", "NotFoundError"));
         return;
@@ -201,5 +233,8 @@
       resolve(make[key]());
     }, 200));
   };
-  Object.defineProperty(Navigator.prototype, "bluetooth", { configurable: true, get: () => bluetooth });
+  state.install = (api = bluetooth) => {
+    Object.defineProperty(Navigator.prototype, "bluetooth", { configurable: true, get: () => api });
+  };
+  if (!location.hash.includes("latebt")) state.install();
 })();

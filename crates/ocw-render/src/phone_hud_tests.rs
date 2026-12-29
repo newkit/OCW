@@ -676,3 +676,7 @@ fn the_devices_button_stands_clear_in_the_row() {
 /// Nothing covers the choice at a junction (spec 2.2.1).
 #[path = "junction_clear_tests.rs"]
 mod junction_clear_tests;
+
+/// The coordinates and the performance graph (user, 2026-12-29).
+#[path = "gps_graph_tests.rs"]
+mod gps_graph_tests;

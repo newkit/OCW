@@ -502,6 +502,12 @@ impl WorldPackage {
             write_water_lines(w, &mut payload);
             sections.push((WATER_LINES_TAG, payload));
         }
+        if !self.look.water_detail.is_empty() {
+            sections.push((
+                crate::water_detail::TAG,
+                crate::water_detail::write(&self.look.water_detail),
+            ));
+        }
         if let Some(o) = &self.look.ortho {
             let mut payload = Vec::new();
             write_ortho(o, &mut payload);
@@ -732,7 +738,13 @@ impl WorldPackage {
     /// Approximate memory of the tiles' terrain and road strips (bytes):
     /// what a streaming client counts against its memory budget.
     pub fn tile_bytes(&self) -> u64 {
-        self.tiles.values().map(Tile::approx_bytes).sum()
+        self.tiles.values().map(Tile::approx_bytes).sum::<u64>()
+            + self
+                .look
+                .water_detail
+                .values()
+                .map(|t| t.resident_bytes())
+                .sum::<u64>()
     }
 }
 
@@ -938,6 +950,7 @@ impl Sections {
         if let Some(v) = self.look.vegetation.as_mut() {
             v.tiles.retain(|key, _| k(key));
         }
+        self.look.water_detail.retain(|key, _| k(key));
         if let Some(w) = self.look.water_lines.as_mut() {
             w.tiles.retain(|key, _| k(key));
         }
@@ -1140,6 +1153,8 @@ impl SectionReader {
                 Err(e) if e.contains("not supported") => {}
                 Err(e) => return Err(e),
             }
+        } else if &tag == crate::water_detail::TAG && full {
+            s.look.water_detail = crate::water_detail::read(payload, samples)?;
         } else if &tag == WATER_LINES_TAG && full {
             // Optional (spec 4.6, v6.58): a newer layout is skipped (the
             // rivers are then drawn from the land use's water levels).
@@ -1325,7 +1340,7 @@ pub struct BaseDecoder<'a, 'b> {
     /// bytes still to come, its size and the index so far (10G: never the
     /// whole section held, [`crate::landuse::LandUseStream`]).
     luse: Option<(usize, usize, crate::landuse::LandUseStream)>,
-    /// A per-tile section (`SEAS`, `WATR`) being cut to the kept tiles as
+    /// A per-tile section (`SEAS`, `WATR`, `WDET`) being cut to the kept tiles as
     /// its bytes come ([`TileRecordFilter`]).
     filter: Option<(usize, TileRecordFilter)>,
     decode: &'a mut BaseDecode<'b>,
@@ -1335,7 +1350,8 @@ pub struct BaseDecoder<'a, 'b> {
 /// bytes come (10G: Tenerife's seasonal tints are 23 MB, its water lines
 /// 17 MB): the header kept, each tile's record kept or dropped as soon as
 /// it is complete, the kept ones decoded at the end as a smaller payload.
-pub const FILTERED_SECTIONS: &[&[u8; 4]] = &[SEASONS_TAG, WATER_LINES_TAG];
+pub const FILTERED_SECTIONS: &[&[u8; 4]] =
+    &[SEASONS_TAG, WATER_LINES_TAG, crate::water_detail::TAG];
 
 /// One [`FILTERED_SECTIONS`] section cut to `keep` as it comes.
 pub struct TileRecordFilter {
@@ -1372,7 +1388,7 @@ impl TileRecordFilter {
     /// The header's length up to the record count (`None`: more bytes
     /// needed), and for `SEAS` the maps per tile.
     fn header_len(&self, b: &[u8]) -> Option<(usize, usize)> {
-        if &self.tag == WATER_LINES_TAG {
+        if &self.tag == WATER_LINES_TAG || &self.tag == crate::water_detail::TAG {
             return (!b.is_empty()).then_some((1, 0));
         }
         // SEAS: version u32, cells u32, source u8, count u8, then per
@@ -1394,7 +1410,9 @@ impl TileRecordFilter {
                 .map(|s| u32::from_le_bytes(s.try_into().expect("4 bytes")) as usize)
         };
         let mut at = 8;
-        if &self.tag == WATER_LINES_TAG {
+        if &self.tag == crate::water_detail::TAG {
+            at = 12usize.checked_add(u32_at(8)?)?;
+        } else if &self.tag == WATER_LINES_TAG {
             let lines = u32_at(at)?;
             at += 4;
             for _ in 0..lines {
@@ -1412,6 +1430,18 @@ impl TileRecordFilter {
 
     /// The next bytes of the section's payload.
     pub fn push(&mut self, data: &[u8]) -> Result<(), String> {
+        // A future WDET layout may even have a different record
+        // envelope. Discard its payload without buffering it.
+        if &self.tag == crate::water_detail::TAG
+            && self.count_at.is_none()
+            && let Some(&v) = self.out.first().or(self.pending.first()).or(data.first())
+            && v != crate::water_detail::VERSION
+        {
+            if self.out.is_empty() {
+                self.out.push(v);
+            }
+            return Ok(());
+        }
         self.pending.extend_from_slice(data);
         let mut pos = 0;
         if self.count_at.is_none() {
@@ -1429,6 +1459,13 @@ impl TileRecordFilter {
             pos = len + 4;
         }
         while self.seen < self.count {
+            if &self.tag == crate::water_detail::TAG
+                && let Some(len) = self.pending.get(pos + 8..pos + 12)
+                && u32::from_le_bytes(len.try_into().expect("4 bytes")) as usize
+                    > crate::water_detail::MAX_RECORD_BYTES
+            {
+                return Err("oversized WDET record".into());
+            }
             let Some(n) = self.record_len(&self.pending[pos..]) else {
                 break;
             };
@@ -1451,6 +1488,9 @@ impl TileRecordFilter {
     /// The kept payload (decoded like the whole section), once the whole
     /// payload was pushed.
     pub fn finish(mut self) -> Result<Vec<u8>, String> {
+        if &self.tag == crate::water_detail::TAG && self.out.len() == 1 {
+            return Ok(self.out);
+        }
         let name = String::from_utf8_lossy(&self.tag).into_owned();
         let Some(at) = self.count_at else {
             return Err(format!("section {name} truncated"));
@@ -1897,7 +1937,7 @@ impl StreamedPackage {
         let (mut tile, rest) = self.split_chunk(bytes)?;
         match rest {
             Some(sect) => {
-                let (d, _) = self.tile_details_of(sect)?;
+                let (d, _) = self.tile_details_of(sect, &[])?;
                 Self::apply_looks(&d, &mut tile)?;
             }
             None => Self::apply_looks(self, &mut tile)?,
@@ -2138,6 +2178,7 @@ impl WorldPackage {
             forest,
             vegetation,
             water_lines,
+            water_detail,
             tunnels: _,
             road_layers: _,
         } = look;
@@ -2156,6 +2197,7 @@ impl WorldPackage {
         if let Some(v) = vegetation {
             v.tiles.remove(&key);
         }
+        water_detail.remove(&key);
         if let Some(w) = water_lines {
             w.tiles.remove(&key);
         }
@@ -2221,6 +2263,7 @@ impl WorldPackage {
                         sources: v.sources.clone(),
                         tiles: cut_map(&v.tiles, keep),
                     }),
+                water_detail: cut_map(&look.water_detail, keep),
                 water_lines: look
                     .water_lines
                     .as_ref()
@@ -2315,6 +2358,7 @@ impl WorldPackage {
             forest,
             vegetation,
             water_lines,
+            water_detail,
             tunnels,
             road_layers,
         } = look;
@@ -2343,6 +2387,7 @@ impl WorldPackage {
             (None, b) => me.vegetation = b,
             _ => {}
         }
+        me.water_detail.extend(water_detail);
         match (me.water_lines.as_mut(), water_lines) {
             (Some(a), Some(b)) => a.tiles.extend(b.tiles),
             (None, b) => me.water_lines = b,
@@ -2726,9 +2771,13 @@ impl StreamedPackage {
 
     /// A tile's details (the sections part of its tile file) decoded as a
     /// package part without tiles, and its strip edges by stable id.
-    fn tile_details_of(&self, sect: &[u8]) -> Result<(StreamedPackage, Option<Vec<u64>>), String> {
+    fn tile_details_of(
+        &self,
+        sect: &[u8],
+        skip: &[[u8; 4]],
+    ) -> Result<(StreamedPackage, Option<Vec<u64>>), String> {
         let mut r = Bytes::new(sect);
-        let s = read_sections(&mut r, self.head.samples, true, true, &[])?;
+        let s = read_sections(&mut r, self.head.samples, true, true, skip)?;
         r.finish("tile details")?;
         let ids = crate::grid::files::strip_edge_ids_in_sections(sect)?;
         Ok((Self::of_sections(self.head.clone(), s), ids))
@@ -2762,7 +2811,7 @@ impl StreamedPackage {
     pub fn arrive_tile(&mut self, bytes: &[u8]) -> Result<Tile, String> {
         let (mut tile, rest) = self.split_chunk(bytes)?;
         if let Some(sect) = rest {
-            let (d, ids) = self.tile_details_of(sect)?;
+            let (d, ids) = self.tile_details_of(sect, &[])?;
             self.add_tile_details(tile.key, d, ids)?;
         }
         Self::apply_looks(self, &mut tile)?;
@@ -2776,7 +2825,9 @@ impl StreamedPackage {
         d: StreamedPackage,
         ids: Option<Vec<u64>>,
     ) -> Result<(), String> {
-        if self.landuse.as_ref().is_some_and(|l| l.has(key)) {
+        if self.landuse.as_ref().is_some_and(|l| l.has(key))
+            || self.base.look.water_detail.contains_key(&key)
+        {
             self.drop_tile_details(key);
         }
         self.absorb(d)?;
@@ -2856,7 +2907,9 @@ impl StreamedPackage {
         let Some(sect) = rest else {
             return Ok(());
         };
-        let (mut d, _) = self.tile_details_of(sect)?;
+        // The far mesh uses only the regular grid. Avoid inflating or
+        // allocating the near bank geometry merely to discard it.
+        let (mut d, _) = self.tile_details_of(sect, &[*crate::water_detail::TAG])?;
         let b = &mut d.base;
         let keep = crate::look::RegionLook {
             seasons: b.look.seasons.take(),
@@ -4982,6 +5035,8 @@ mod tests {
                 .map(|(i, k)| (*k, vec![vec![i as u8; 3 + i], vec![7; 2]]))
                 .collect(),
         });
+        let patch = crate::water_detail::fixture(p.tile_size_m, p.samples);
+        p.look.water_detail = p.tiles.keys().map(|k| (*k, patch.clone())).collect();
         p.look.water_lines = Some(crate::water_lines::WaterLines {
             tiles: p
                 .tiles
@@ -5096,6 +5151,7 @@ mod tests {
                 "seasons cut to the kept tile"
             );
             assert_eq!(p.base().look.water_lines.as_ref().unwrap().tiles.len(), 1);
+            assert_eq!(p.base().look.water_detail.len(), 1);
         }
         let whole =
             StreamedPackage::from_chunks_kept(&bytes[header.clone()], parts.clone(), |_| None)

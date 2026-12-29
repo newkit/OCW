@@ -672,6 +672,7 @@ pub fn calibrate(
         // The fields and mapped trees (VEGE) too (`crate::vegetation`).
         vegetation: pkg.look.vegetation.take(),
         water_lines: pkg.look.water_lines.take(),
+        water_detail: std::mem::take(&mut pkg.look.water_detail),
         tunnels: pkg.look.tunnels.take(),
         road_layers: pkg.look.road_layers.take(),
     };

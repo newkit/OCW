@@ -1172,21 +1172,18 @@ impl Section {
 /// `ground`).
 fn sections(points: &[[f32; 4]], ground: &dyn Fn(f64, f64) -> Option<f64>) -> Vec<Section> {
     let n = points.len();
-    let row = |j: usize| -> [[f64; 3]; 3] {
-        let p = points[j].map(f64::from);
-        let (a, b) = (points[j.saturating_sub(1)], points[(j + 1).min(n - 1)]);
-        let d = [f64::from(b[0] - a[0]), f64::from(b[2] - a[2])];
-        let len = d[0].hypot(d[1]).max(1e-6);
-        [-1.0, 0.0, 1.0].map(|s| {
-            let half = p[3] / 2.0 * s;
-            let (x, z) = (p[0] - d[1] / len * half, p[2] + d[0] / len * half);
-            [x, ground(x, z).map_or(p[1], |g| p[1].max(g + DRAPE_M)), z]
-        })
-    };
+    let mut rows = ocw_world::water_lines::ribbon_rows(points);
+    for row in &mut rows {
+        for [x, level, z] in row {
+            if let Some(g) = ground(f64::from(*x), f64::from(*z)) {
+                *level = level.max(g as f32 + DRAPE_M as f32);
+            }
+        }
+    }
     let mut out = Vec::new();
     for j in 0..n.saturating_sub(1) {
         let (a, b) = (points[j].map(f64::from), points[j + 1].map(f64::from));
-        let (ra, rb) = (row(j), row(j + 1));
+        let [ra, rb] = [j, j + 1].map(|i| rows[i].map(|p| p.map(f64::from)));
         let steps = ((b[0] - a[0]).hypot(b[2] - a[2]) / LOOK_M).ceil().max(1.0) as usize;
         let last = usize::from(j + 2 == n);
         for i in 0..steps + last {

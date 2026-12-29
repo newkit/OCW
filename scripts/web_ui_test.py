@@ -234,19 +234,15 @@ class UiTest:
         a debug aid since the status line, shown with the HUD details only
         (spec 3.2 *The status line*, `hud.details`)."""
         st = self.wait_console(lambda s: "gps" in s)
-        self.check("hud: no GPS line without the HUD details", "gps" in st and st["gps"] is None,
-                   st.get("gps"))
+        gps = st.get("gps") or ""
+        self.check("hud: the GPS line shows (lat, lon, altitude), the HUD details off",
+                   "° N" in gps and "° E" in gps and gps.endswith(" m"), gps)
         # `rider.gps` prints the position with or without the line.
         self.console("rider.gps")
         st = self.wait_console(lambda s: any("° N" in l for l in s.get("log", [])))
         self.check("console: rider.gps prints the position",
                    any("° N" in l for l in st.get("log", [])), st.get("log", [])[-3:])
         self.console("console close")
-        self.console("hud.details on")
-        st = self.wait_console(lambda s: s.get("gps"))
-        gps = st.get("gps") or ""
-        self.check("hud: with the HUD details the GPS line shows (lat, lon, altitude)",
-                   "° N" in gps and "° E" in gps and gps.endswith(" m"), gps)
         self.console("hud.gps off")
         st = self.wait_console(lambda s: s.get("gps") is None)
         self.check("hud: hud.gps off hides the line", st.get("gps") is None, st.get("gps"))
@@ -254,9 +250,6 @@ class UiTest:
         st = self.wait_console(lambda s: s.get("gps"))
         self.check("hud: hud.gps on shows it again", bool(st.get("gps")), st.get("gps"))
         self.shot("gps")
-        self.console("hud.details off")
-        st = self.wait_console(lambda s: s.get("gps") is None)
-        self.check("hud: hud.details off hides the line again", st.get("gps") is None, st.get("gps"))
 
     def hold(self, name, seconds):
         """Holds a key down for `seconds` (the flight's + climbs while held)."""
@@ -590,13 +583,11 @@ class UiTest:
         -unicorn-menu."""
         self.cdp.eval("document.getElementById('ocw-canvas').focus()")
         # The package's geographic origin reaches the browser's route ride
-        # (spec 3.40): the HUD's GPS line while riding (with the HUD details).
-        self.console("hud.details on")
+        # (spec 3.40): the HUD's GPS line while riding.
         st = self.wait_console(lambda s: s.get("gps"), timeout=5.0)
         gps = st.get("gps") or ""
         self.check("hud: the GPS line on the package's route (its geographic origin)",
                    "° N" in gps and "° E" in gps, gps)
-        self.console("hud.details off")
         self.console("console close")
         g = self.god()
         self.check("unicorn: riding before G", g and not g.get("active"), g)

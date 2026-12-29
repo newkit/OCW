@@ -550,6 +550,7 @@ pub fn without_tile_details(p: &mut WorldPackage) {
     p.look.forest = None;
     p.look.vegetation = None;
     p.look.water_lines = None;
+    p.look.water_detail.clear();
     p.obstacles = None;
     if let Some(j) = p.junctions.as_mut()
         && j.strip_edges.is_some()

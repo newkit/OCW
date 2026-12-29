@@ -24,6 +24,11 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.uv = vertex.uv;
 @if(VERTEX_UVS_B)
     out.uv_b = vertex.uv_b;
+@if(VERTEX_UVS_B && OCW_WATER) {
+    // Flow is a local velocity. A second UTM zone rotates the mesh.
+    // Apply just the linear part, keeping translation out of velocity.
+    out.uv_b = (world_from_local * vec4<f32>(vertex.uv_b.x, 0.0, vertex.uv_b.y, 0.0)).xz;
+}
 @if(VERTEX_TANGENTS)
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, vertex_in.instance_index);
 @if(VERTEX_COLORS)

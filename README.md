@@ -255,15 +255,15 @@ app and serve it yourself, as below.
   on unoptimised with a warning when it cannot. Optional: Python's
   `brotli` module (or the `brotli` tool) adds the brotli size to
   `sizes.txt`.
-- **A browser.** Chrome or Edge 113+ draw with WebGPU, and they are the
-  only ones with **Web Bluetooth**, so you need one of them to ride with a
-  trainer. On Debian: `sudo apt install chromium`. Firefox should run the
+- **A browser.** Chrome or Edge 113+ draw with WebGPU and support
+  **Web Bluetooth**. On Debian: `sudo apt install chromium`. Firefox should run the
   page with WebGPU or WebGL 2 and virtual power, but nobody has tried it yet.
   **Safari** (macOS, and every browser on iPhone and iPad) gets the WebGL 2
   build: Safari 26 has WebGPU on by default, but the WebGPU build gave an
   iPhone 15 on iOS 26 sound and no image, so the page does not use Safari's
-  WebGPU yet (`?gpu=webgpu` tries it). Phones ride with virtual power (no
-  Web Bluetooth on iOS) and steer by touch (see
+  WebGPU yet (`?gpu=webgpu` tries it). On iPhone and iPad, see
+  [Bluetooth in Safari](#bluetooth-in-safari) for the experimental extension
+  option. Phones can ride with virtual power and steer by touch (see
   [touch steering](#touch-steering-in-the-browser)). On Linux, WebGPU and Web Bluetooth are still behind flags
   in Chromium. Start it like this (the browser tests use the same flags):
   ```bash
@@ -594,8 +594,9 @@ rider's build: rolling and wind resistance, mass, the weather's wind) or
 
 Once a trainer or power meter is connected, the virtual power stops. A
 dropped device reconnects by itself (the HUD and the panel say
-"reconnecting"), and the last SIM or ERG target is sent again. The site
-remembers its devices (`localStorage`). Where Chromium keeps the permission
+"reconnecting"). Chromium sends the last SIM or ERG target again.
+WebKit starts each connection with readings only. The site remembers its
+devices (`localStorage`). Where the browser lists permitted devices
 (`navigator.bluetooth.getDevices()`), they reconnect after a reload without
 the chooser. Console: `devices.list`, `devices.connect trainer|power|hr`,
 `devices.forget <name|all>`.
@@ -607,9 +608,8 @@ needs); the strap you pick is paired, its heart rate shows on the page and
 the site keeps it (`localStorage` `ocw.hr`). With an ANT+ stick added
 (below), the same page runs the **ANT+ search** next to it and lists the
 ANT+ straps with their device number and heart rate; *Pair this sensor*
-pairs one. Safari, every browser on iOS (WebKit) and Firefox have neither
-Web Bluetooth nor WebUSB: the page says so ("Bluetooth: none in Safari,
-iOS, Firefox", "no WebUSB here: Chrome, Edge") instead of hiding the rows.
+pairs one. If the browser lacks a Bluetooth chooser or WebUSB, the
+corresponding row explains why it is unavailable.
 Console: `hr.pair bluetooth|ID`, `hr.scan`, `hr.forget`, `hr.reconnect
 on|off`, `hr.status`.
 
@@ -653,10 +653,40 @@ stick at a time (close Zwift, Garmin Express, the desktop app).
   `make test-web-ant` (a fake `navigator.usb` that speaks the simulated
   stick's bytes; then WebKit without WebUSB).
 
-**Browsers without Web Bluetooth** (Firefox, Safari, every browser on iOS,
-Chromium on Linux without the flag above): the panel says so and the ride
+**Browsers without Web Bluetooth** include Firefox and Safari without an
+extension. The panel says so and the ride
 uses **virtual power** (↑ / ↓, `sim.power`) – or the trainer of the
 desktop app through the sensor bridge (below).
+
+#### Bluetooth in Safari
+
+This is experimental. The browser test uses simulated devices in WebKit.
+Physical iPhones, iPads and the extension still need a ride test.
+
+1. Open the ride over HTTPS in a regular Safari tab on an iPhone or iPad.
+   Keep the default WebGL 2 build. Open **Devices** on the ride.
+2. The optional [beacio extension](https://beacio.com/setup) supplies
+   Web Bluetooth. Review its permissions, enable it in Safari and allow it
+   on the ride site. Return to the ride and tap **Check again** if needed.
+   OCW loads no beacio scripts. You can also keep virtual power or use the
+   desktop sensor bridge.
+3. Tap **+ Heart rate** and choose the strap. Check for changing readings.
+   Tap **+ Trainer** and check power and cadence. If the browser does
+   not list previously authorized devices after a reload, choose them
+   again. OCW never opens the chooser at startup.
+4. To let OCW change resistance, wait for a fresh power reading and check
+   the current trainer mode. If several trainers are listed, match the
+   number beside your live watts to the number on **Allow trainer control**
+   before tapping it. The numbers can change after a reload.
+   **Stop trainer control** stops new commands. The trainer may keep
+   its last setting. Selecting the trainer as a power meter, switching
+   trainers, disconnecting, suspending the tab or losing power data for
+   five seconds clears permission. If the trainer refuses or withdraws
+   control, OCW keeps showing readings and waits for you to opt in again.
+   This also applies when another app takes control during a ride.
+
+See [Safari Bluetooth checks](docs/testing/safari-bluetooth.md) for
+the test procedure and outstanding hardware checks.
 
 #### The trainer of the desktop app in the browser (sensor bridge)
 
@@ -1372,8 +1402,10 @@ keys new-signing`.
 
 #### Limitations today
 
-- Trainers and sensors only in Chromium-based browsers (Chrome, Edge;
-  on Linux with the flag). Elsewhere: virtual power.
+- Chromium browsers support Bluetooth trainers and sensors (on Linux
+  enable the flag above). [Bluetooth in Safari](#bluetooth-in-safari)
+  through an extension is experimental. Virtual power and the desktop
+  sensor bridge remain available.
 - Safari and Firefox are untested, and so are real phones and tablets
   (the browser matrix comes with hosting, B8): touch steering, the safe
   areas, the wake lock and Add to Home Screen are tested in WebKit's
@@ -3413,12 +3445,12 @@ console (saved at once), or by editing the file; `get` lists them all:
 | `controls.pad_confirm` | south / east (south): the gamepad's Confirm button in the menu; Back is the other | at once |
 | `keys.<action>`, `pad.<action>` | a key name or two with a comma (`A`, `Up`, `PageUp`, `F5`, `Num+`, `Shift+M`, `Delete,Q`, `none`) / a pad button (`South`, `East`, `North`, `West`, `LB`, `RB`, `Select`, `L3`, `R3`, `DPadUp` …, `none`): the input mapping (`bind` lists the actions; only the changed ones are saved, in `[settings.keys]` / `[settings.pad]` of `ocw.toml`) | at once |
 | `ride.damage` | on / off (off): damage – hits hurt the rider and damage the bike (only with collisions on; carried over to the next ride, repairs in the workshop; in a shared ride the host decides, `ocw-server --damage`); while on, the HUD always shows the rider's health and the bike's condition; Settings → Controls → Damage (the old `display.damage` switch is gone: a value left in `settings.toml` is reported as unknown and ignored) | at once |
-| `display.gps` | on / off (on): the GPS line in the HUD, bottom left, shown with the HUD details (console `hud.gps`; world packages and route files only) | at once |
+| `display.gps` | on / off (on): the GPS line in the HUD, bottom left under the elevation profile (console `hud.gps`; rides on real maps and route files only; a phone's small HUD leaves it out) | at once |
 | `display.navi_auto` | off / crashes / climbs / both (both): the navi switches by itself – Status for 5 s after a crash or a hit (damage on), Climb from a climb's start (≥ 500 m, ≥ 3 %) to its top; N ends it (console `hud.navi.auto`) | at once |
 | `display.navi_screens` | The navi's screens in the order N goes through them (`map,ride,climb,totals,status`): each once with commas, `NAME:off` leaves one out, `own1` – `own8` are your own; at least one stays on (console `hud.navi.screens`; Settings → Display → HUD → Navi screens) | at once |
 | `display.navi_ride`, `display.navi_totals`, `display.navi_own1` – `display.navi_own8` | What the screen shows: 1, 2, 4, 6 or 8 values with commas (`power_3s,heart_rate,cadence,time`; the commented examples in `ocw.toml` name all 34; console `hud.navi.fields SCREEN LIST`) | at once |
 | `display.navi_max_heart_rate` | 120 – 220 bpm (190): your maximum heart rate, for the navi's heart rate zone (console `hud.navi.max_hr`) | at once |
-| `display.hud_details` | on / off (off): debug – a grid ride's road blocks under the status line, the GPS line and the timestamp at the top right (console `hud.details`) | at once |
+| `display.hud_details` | on / off (off): debug – a grid ride's road blocks under the status line, the timestamp at the top right and, on a phone, the GPS line (console `hud.details`) | at once |
 | `traffic.enabled` | on / off (on): traffic – the master switch; off = empty roads and sky (a shared ride's road traffic stays: the host decides it); World → Traffic | at once |
 | `traffic.road` | off / light / normal / busy / lunatic (off): road traffic of the rides you decide – solo rides and the rides you host (in a shared ride the host decides, in events the organiser, races have none; `ocw-server --traffic`); desktop app only; nothing drives yet (spec 14 Phase 18, T1) | at once |
 | `traffic.manners` | polite / mostly_polite / some_realism (polite): how drivers behave around riders – legal distance and no horns, an occasional honk, now and then a close pass that never touches (`ocw-server --driver-manners`); desktop app only | at once |
@@ -3761,12 +3793,12 @@ you can run are offered (no *Dev* commands on a remote server).
 | `set [--temp] KEY VALUE` | Change a setting and save it in `settings.toml` (`--temp`: this session only); see [Settings](#settings-and-rider-profiles) |
 | `get [KEY]` | Show all settings with where their value comes from, or one with its range and description |
 | `hud.profile [on\|off]` | Show or hide the elevation profile of the road ahead (bottom left; on by default) |
-| `hud.gps [on\|off]` | Show or hide the GPS line (bottom left, under the profile, with the HUD details; on by default; setting `display.gps`) |
+| `hud.gps [on\|off]` | Show or hide the GPS line (bottom left, under the profile; on by default; not on a phone's small HUD; setting `display.gps`) |
 | `hud.navi [next\|map\|ride\|climb\|totals\|status\|own1-own8\|NUMBER]` | The navi's screens that are on; `next` as N: after the last the navi hides |
 | `hud.navi.screens [LIST]`, `hud.navi.fields SCREEN [LIST]`, `hud.navi.max_hr [BPM]` | The navi's screens and their order, a screen's values, the maximum heart rate for the zone (settings `display.navi_…`; `set` saves them) |
 | `hud.navi.reset` | The navi's screens and fields back to the defaults, saved |
 | `hud.navi.auto [off\|crashes\|climbs\|both]` | When the navi switches by itself (setting `display.navi_auto`) |
-| `hud.details [on\|off]` | Show or hide the HUD details: a grid ride's road blocks, the GPS line, the timestamp (debug; off by default; setting `display.hud_details`) |
+| `hud.details [on\|off]` | Show or hide the HUD details: a grid ride's road blocks, the timestamp, on a phone the GPS line (debug; off by default; setting `display.hud_details`) |
 | `screenshot [PATH]` | Save a screenshot of the window (default `screenshot.jpg`: JPEG quality 90 with its time in EXIF; a `.png` path gives PNG) |
 | `reset` | Start everything again as at program start (key R); the ride is saved first |
 | `video [start\|stop\|toggle]` | Record the window as an MP4 (key V; needs `ffmpeg`) |
