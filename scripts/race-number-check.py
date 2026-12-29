@@ -164,17 +164,24 @@ def main():
                 return True
 
             def spot(name):
-                t = (state().get("targets") or {}).get(name)
-                return (t[0] + t[2] / 2, t[1] + t[3] / 2) if t else None
+                targets = state().get("targets") or {}
+                t = targets.get(name)
+                if not t:
+                    return None
+                g = name.split(":")[1] if name.startswith("value:") else None
+                less, more = targets.get(f"step:{g}:prev"), targets.get(f"step:{g}:next")
+                if less and more:
+                    # A value's row holds − and + too, and on a phone − is in
+                    # its middle: the number stands between the two.
+                    return ((less[0] + less[2] + more[0]) / 2, t[1] + t[3] / 2)
+                return (t[0] + t[2] / 2, t[1] + t[3] / 2)
 
             def press_at(x, y):
                 if touch:
-                    # A finger: 120 ms on the glass, as on a phone, and
-                    # seen by one frame. (Not more: from 0.45 s it is no tap
-                    # any more, two frames here with the rider drawn.)
+                    # A finger: 120 ms on the glass, as on a phone.
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
                     pg.wait_for_timeout(120)
-                    frames(1)
+                    frames(3)
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
                 else:
                     # The pointer glides there over what lies between.
