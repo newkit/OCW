@@ -101,8 +101,8 @@ fn frame(app: &mut App) {
 const AT_MOST: Duration = Duration::from_secs(60);
 
 pub(crate) fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
-    let t = Instant::now();
-    while t.elapsed() < AT_MOST {
+    let mut patience = crate::room_list_tests::Patience::new();
+    while patience.one_more() {
         frame(app);
         if done(app.world()) {
             return;
@@ -112,7 +112,7 @@ pub(crate) fn until(app: &mut App, what: &str, done: impl Fn(&World) -> bool) {
     let w = app.world();
     let cover = w.get_resource::<ocw_ui::start_cover::StartCover>();
     panic!(
-        "not within 60 s: {what}\n{}\npage {:?}, covered {:?}, access {:?}, workshop {}, to go {:?} m",
+        "not within 60 s and 5000 frames: {what}\n{}\npage {:?}, covered {:?}, access {:?}, workshop {}, to go {:?} m",
         log(app),
         page(app),
         cover.map(|c| c.covered()),

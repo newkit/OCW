@@ -43,6 +43,8 @@ pub(crate) enum Said {
     NoSuchRoom,
     /// The network is gone (for the list of rides too).
     Nothing,
+    /// The question or its answer is lost on the way: no word at all.
+    Silent,
 }
 
 pub(crate) struct Host {
@@ -77,7 +79,7 @@ impl Hosted {
             let now = h.now;
             h.asked.push((now, url.into()));
         }
-        if matches!(h.said, Said::Nothing) {
+        if matches!(h.said, Said::Nothing | Said::Silent) {
             return Err("connection refused".into());
         }
         if url == RIDES {
@@ -104,7 +106,7 @@ impl Hosted {
                 (v["opens_at"], v["starts_at"]) = (opens.into(), (opens + 15 * MIN).into());
                 v
             }
-            Said::Nothing => unreachable!(),
+            Said::Nothing | Said::Silent => unreachable!(),
         };
         v["waiting"] = 3.into();
         Ok((404, v.to_string()))
@@ -141,6 +143,7 @@ fn test(dir: &Path, opens: i64) -> Test {
 }
 
 pub(crate) fn with(mut app: App, opens: i64) -> Test {
+    one_thread(&mut app);
     let host = Hosted(Arc::new(Mutex::new(Host {
         now: NOW,
         rides: Vec::new(),
@@ -157,7 +160,10 @@ pub(crate) fn with(mut app: App, opens: i64) -> Test {
     let mut source = app.world().resource::<PlannedSource>().clone();
     let h = host.clone();
     source.fetch = Arc::new(move |url: String, inbox: TextInbox| {
-        *inbox.lock().unwrap() = Some(h.answer(&url));
+        let said = h.answer(&url);
+        if !matches!(h.0.lock().unwrap().said, Said::Silent) {
+            *inbox.lock().unwrap() = Some(said);
+        }
     });
     source.now = Some(|w| w.resource::<Hosted>().now() + w.resource::<Wrong>().0);
     source.zone = Some(LocalZone::Named(Zone::get("Europe/Berlin").unwrap()));
@@ -174,6 +180,33 @@ pub(crate) fn with(mut app: App, opens: i64) -> Test {
     t.plan(NOW + opens);
     to_the_list(&mut t.app);
     t
+}
+
+/// The app's systems run one after another on the test's own thread. These
+/// tests let minutes and hours pass, tens of thousands of frames; with
+/// Bevy's threads all apps of the test run share one pool, and a frame was
+/// mostly waiting for it (15 min for `ride_line_tests` on Windows).
+fn one_thread(app: &mut App) {
+    let mut schedules = app.world_mut().resource_mut::<Schedules>();
+    for (_, s) in schedules.iter_mut() {
+        s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+    }
+}
+
+/// Until the app has heard something from the server, within `s` seconds of
+/// the app's time: how fast the machine is does not matter.
+pub(crate) fn hears(app: &mut App, what: &str, s: f64, done: impl Fn(&World) -> bool) {
+    for _ in 0..(s * 4.0) as usize {
+        wait(app, 0.25);
+        if done(app.world()) {
+            return;
+        }
+    }
+    let log = run(app, &[]);
+    panic!(
+        "not within {s} s of the app: {what}\npage {:?}\n{log}",
+        page(app)
+    );
 }
 
 pub(crate) fn card() -> Page {
