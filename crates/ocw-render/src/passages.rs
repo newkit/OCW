@@ -339,6 +339,24 @@ fn wall_quad(
     }
 }
 
+/// The lid over the cut behind a wall: one wall-coded quad `v` (as
+/// [`wall_quad`]'s), its upper side only.
+fn lid_quad(m: &mut MeshArrays, v: [Vec3; 4], uv: [[f32; 2]; 4], colour: [f32; 3], half: f32) {
+    let n = (v[2] - v[0]).cross(v[1] - v[0]).normalize_or_zero();
+    let up = n.y > 0.0;
+    let base = m.positions.len() as u32;
+    let marks = [code_b(KERB_LAYER, Kind::Wall, 0), road_walls::wall(0.0)];
+    for k in 0..4 {
+        vertex(m, v[k], if up { n } else { -n }, colour, half, uv[k], marks);
+    }
+    let tris = match up {
+        true => [[0, 2, 1], [1, 2, 3]],
+        false => [[0, 1, 2], [1, 3, 2]],
+    };
+    m.indices
+        .extend(tris.as_flattened().iter().map(|i| base + i));
+}
+
 /// The deck's face along a road edge over an opening.
 pub(crate) fn deck_face(m: &mut MeshArrays, d: &SideDress<'_>, r: &Run, look: &DressLook) {
     let e = d.side * d.half;
@@ -691,7 +709,7 @@ pub fn opening_mesh(
                 {
                     continue;
                 }
-                let (sa, sb) = (a.s as f32, b.s as f32);
+                let [sa, sb] = part.map(|f| (a.s + (b.s - a.s) * f) as f32);
                 wall_quad(
                     m,
                     [v(qa, ta), v(qa, fa), v(qb, tb), v(qb, fb)],
@@ -710,11 +728,12 @@ pub fn opening_mesh(
                 // The cut behind the wall: its lid, and the ends of the run.
                 let (la, lb) = (lid[i].unwrap_or(ta), lid[i + 1].unwrap_or(tb));
                 let wide = (INTO_WALL_M + LID_M) as f32;
-                wall_quad(
+                let [oa, ob] = [(qa, ra, ta, la), (qb, rb, tb, lb)]
+                    .map(|(q, r, t, l)| v(q, t).distance(v(r, l)));
+                lid_quad(
                     m,
                     [v(ra, la), v(qa, ta), v(rb, lb), v(qb, tb)],
-                    [road_walls::wall(0.0); 4],
-                    [[wide, sa], [0.0, sa], [wide, sb], [0.0, sb]],
+                    [[oa, sa], [0.0, sa], [ob, sb], [0.0, sb]],
                     colour,
                     half,
                 );
@@ -726,7 +745,7 @@ pub fn opening_mesh(
                             m,
                             [v(q, t), v(q, f), v(r, l), v(r, f)],
                             [0.0, t - f, 0.0, l - f].map(road_walls::wall),
-                            [[0.0, 0.0], [t - f, 0.0], [0.0, wide], [l - f, wide]],
+                            [[0.0, 0.0], [t - f, 0.0], [t - l, wide], [t - f, wide]],
                             colour,
                             half,
                         );

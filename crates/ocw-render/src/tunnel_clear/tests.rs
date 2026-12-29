@@ -120,6 +120,23 @@ fn no_wall_of_a_fork_stands_on_the_other_lane() {
     }
 }
 
+/// The open stretch of a tunnel over another one: the hill is no bank
+/// beside the upper one's lane (Black Forest north, way 1326291438 under way
+/// 156298146, 2026-12-29).
+#[test]
+fn no_wall_stands_on_the_lane_of_a_tunnel_just_over_it() {
+    let mut pkg = fork(60.0, 12.0);
+    let mut g = pkg.graph.as_deref().unwrap().clone();
+    let upper = g.edges.last_mut().unwrap();
+    upper.profile.iter_mut().for_each(|y| *y += 3.0);
+    pkg.graph = Some(Arc::new(g));
+    let [a, b] = tunnels(&pkg);
+    let before = on_road(&b, &structure(a.whole_meshes(0))).0;
+    let now = on_road(&b, &structure(a.meshes(0))).0;
+    assert!(before > 5.0, "{before} m² before");
+    assert!(now < 0.05, "{now} m² on the upper road");
+}
+
 /// A tunnel that turns off right behind its portal: the lining after the
 /// corner lay over its own first metres (Andorra, way 308706383).
 #[test]

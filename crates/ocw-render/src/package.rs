@@ -4421,6 +4421,10 @@ mod tests {
         use ocw_world::water_lines::{WaterLine, WaterLines};
         let key = TileKey { x: 0, z: 0 };
         let mut p = landuse_package();
+        // The pond has a bed (dry ground takes no water's colour).
+        for v in (0..=4).flat_map(|k| (7..=10).map(move |i| k * 11 + i)) {
+            p.tiles.get_mut(&key).unwrap().heights[v] = 2.0;
+        }
         let line = WaterLine {
             width_m: 2.,
             points: vec![[70., 3., 15., 2.], [80., 3., 15., 2.]],

@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use super::{CELLS, Ground, LodName, LodTile, N, NO_DATA, RASTER, SUB, Sources};
 use crate::geo::{Projection, UtmFrame, UtmZone};
-use crate::landuse::LandClass;
-use crate::package::{TileKey, WorldPackage};
+use crate::landuse::{LandClass, LandUseTile};
+use crate::package::{Tile, TileKey, WorldPackage};
 
 /// What covers a point of a pyramid tile (see the module docs).
 pub trait GroundSource {
@@ -464,6 +464,7 @@ pub struct PackageGround<'a> {
     utm: Option<UtmFrame>,
     size: f64,
     maps: RefCell<SeasonMaps>,
+    classes: RefCell<HashMap<TileKey, Arc<[LandClass]>>>,
 }
 
 impl<'a> PackageGround<'a> {
@@ -479,6 +480,7 @@ impl<'a> PackageGround<'a> {
             utm,
             size: f64::from(pkg.tile_size_m),
             maps: RefCell::new(HashMap::new()),
+            classes: RefCell::new(HashMap::new()),
         }
     }
 
@@ -491,6 +493,21 @@ impl<'a> PackageGround<'a> {
                 self.proj.project(lat, lon)
             }
         }
+    }
+
+    /// The land classes of a tile as its ground is drawn: a pond that dried
+    /// up is land ([`ground_classes`]).
+    ///
+    /// [`ground_classes`]: crate::looks::ground_map::ground_classes
+    fn classes(&self, tile: &Tile, lu: &LandUseTile, cells: u32) -> Arc<[LandClass]> {
+        /// So many tiles are kept.
+        const KEPT: usize = 64;
+        let mut all = self.classes.borrow_mut();
+        if all.len() >= KEPT && !all.contains_key(&tile.key) {
+            all.clear();
+        }
+        let of = || crate::looks::ground_map::ground_classes(self.pkg, tile, lu, cells);
+        (all.entry(tile.key).or_insert_with(|| of().into())).clone()
     }
 
     fn map(&self, key: TileKey, season: usize) -> Option<Arc<Vec<[u8; 3]>>> {
@@ -545,9 +562,7 @@ impl GroundSource for PackageGround<'_> {
     fn ground(&self, zone: UtmZone, e: f64, n: f64) -> Option<Ground> {
         let [x, z] = self.local(zone, e, n);
         let key = TileKey::containing([x, z], self.size);
-        if !self.pkg.tiles.contains_key(&key) {
-            return None;
-        }
+        let tile = self.pkg.tiles.get(&key)?;
         let o = key.origin(self.size);
         let Some((lu, cells)) = self
             .pkg
@@ -557,11 +572,12 @@ impl GroundSource for PackageGround<'_> {
         else {
             return Some(Ground::NONE);
         };
+        let classes = self.classes(tile, lu, cells);
         let cells = cells as usize;
         let cs = self.size / cells as f64;
         let c = (((x - o[0]) / cs).floor().max(0.0) as usize).min(cells - 1);
         let r = (((z - o[1]) / cs).floor().max(0.0) as usize).min(cells - 1);
-        let class = lu.classes[r * cells + c] as u8;
+        let class = classes[r * cells + c] as u8;
         let forest = crate::trees::tile_forest(self.pkg, key)
             .and_then(|(f, nc)| f.at(key, self.size, nc, x, z));
         Some(Ground {

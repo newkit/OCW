@@ -544,6 +544,8 @@ pub fn rooms(pkg: &WorldPackage, g: &RoadGraph, edge: u32, next: [Option<Next>; 
         v.retain(close);
         let high = ocw_world::passages::headroom_m(o.class) + OVER_M;
         let low = |v: &Volume| match v.ya - road_at(v.a) > CROSSES_M {
+            // (The ground over another tunnel is no bank beside it.)
+            true if o.tunnel => CROSSED_OVER_M,
             true => CROSSED_OVER_M + bank(pkg, v),
             false => -UNDER_M,
         };
