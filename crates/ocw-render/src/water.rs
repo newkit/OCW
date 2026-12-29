@@ -11,32 +11,50 @@
 //!   zenith), a broken band of foam on the shallowest water and the
 //!   surface fading out at the shore, so land and water meet softly.
 //!   No textures: the same in WebGPU, WebGL 2 and the Quest.
-//! - **Vertex data:** `uv = (depth m, kind)` ([`KIND_LAKE`], [`KIND_RIVER`],
-//!   [`KIND_SEA`]); the grid water of the land use (lakes, riverbank
+//! - **Vertex data:** `uv = (depth m, kind)` ([`KIND_POND`], [`KIND_LAKE`],
+//!   [`KIND_RIVER`], [`KIND_STREAM`], [`KIND_SEA`]); the grid water of the land use (lakes, riverbank
 //!   areas, the sea: `package::water_arrays`) and the ribbons
-//!   ([`ribbon_arrays`]).
+//!   ([`ribbon_arrays`]). A tile with a detailed stream also has
+//!   `uv_b` for downstream velocity in local m/s. All other water on
+//!   the tile gets the zero vector.
 //! - **Ribbons:** each river or stream of the tile as a strip of its width
 //!   along its points: across it three vertices (bank, middle, bank), the
 //!   depth 0 on the banks; a wide river lies flat at its level (its channel
 //!   is carved below it by the world builder), a stream on the drawn ground
 //!   ([`RIBBON_LIFT_M`] above it, its stored level lies below the ground).
+//!   Where a river is also mapped as an area, the area is its water: spans
+//!   whose centre lies on it are left out ([`AreaWater`]), or two surfaces
+//!   would show through each other.
 
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{
+    AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError,
+};
 use bevy::shader::ShaderRef;
 use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::package::{Keep, MeshArrays};
 use crate::world_globals::{WithGlobals, WorldGlobals};
 
+mod crossings;
+pub(crate) mod detail;
+pub use crossings::under_roads;
+
 /// The water's material: standard PBR with the water shader.
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<WaterExtension>>;
 
 /// Kinds of water (`uv.y`).
+pub const KIND_POND: f32 = -1.0;
 pub const KIND_LAKE: f32 = 0.0;
 pub const KIND_RIVER: f32 = 1.0;
+/// A fitted channel. Interpolates down to KIND_RIVER at each
+/// draped join, inside the shader's river band (0.5 to 1.5).
+pub const KIND_STREAM: f32 = 1.25;
 pub const KIND_SEA: f32 = 2.0;
 
 /// A ribbon lies this far above the drawn ground where the ground is above
@@ -56,6 +74,17 @@ pub struct WaterExtension {
 }
 
 impl MaterialExtension for WaterExtension {
+    fn specialize(
+        _: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _: &MeshVertexBufferLayoutRef,
+        _: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        // Only water's UV1 represents a vector in the tile frame.
+        descriptor.vertex.shader_defs.push("OCW_WATER".into());
+        Ok(())
+    }
+
     /// The Earth's curvature (spec 4.7.4 Q12).
     fn vertex_shader() -> ShaderRef {
         crate::lod_blend::curved_vertex(crate::switches::plain_other())
@@ -127,6 +156,103 @@ pub(crate) fn follow_wind(view: Option<Res<crate::RideView>>, mut globals: ResMu
     }
 }
 
+/// A half-ribbon in upward winding. Use the other diagonal if a bank
+/// turns inwards and the usual split would leave a triangle outside.
+/// At a clipped corner just one triangle has area.
+fn ribbon_quad(m: &mut MeshArrays, [a, b, c, d]: [u32; 4]) {
+    let area = |[i, j, k]: [u32; 3]| {
+        let [a, b, c] = [i, j, k].map(|i| m.positions[i as usize]);
+        (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])
+    };
+    let mut faces = [[a, b, d], [b, c, d]];
+    if faces.iter().any(|&t| area(t) < 0.0) {
+        faces = [[a, b, c], [a, c, d]];
+    }
+    for face in faces {
+        if area(face) > 0.0 {
+            m.indices.extend(face);
+        }
+    }
+}
+
+/// The water areas of a tile, to tell where a river already has its water.
+struct AreaWater<'a> {
+    levels: std::collections::HashMap<u32, f32>,
+    heights: &'a [f32],
+    samples: usize,
+    spacing: f64,
+    origin: [f64; 2],
+    /// Cells of it that a fitted bed replaces are not drawn.
+    detail: Option<&'a ocw_world::water_detail::WaterTile>,
+}
+
+/// The area's water is clearly visible from this depth on (m).
+const AREA_SHOWS_M: f32 = 0.2;
+
+impl<'a> AreaWater<'a> {
+    fn of(
+        pkg: &'a WorldPackage,
+        key: TileKey,
+        detail: Option<&'a ocw_world::water_detail::WaterTile>,
+    ) -> Option<Self> {
+        let (lu, _) = crate::package::tile_landuse(pkg, key)?;
+        let tile = pkg.tiles.get(&key)?;
+        (!lu.water.is_empty()).then(|| Self {
+            levels: lu.water.iter().copied().collect(),
+            heights: &tile.heights,
+            samples: pkg.samples as usize,
+            spacing: pkg.spacing_m(),
+            origin: key.origin(f64::from(pkg.tile_size_m)),
+            detail,
+        })
+    }
+
+    /// Whether the area's water shows at (x, z); `None` outside the tile.
+    fn shows(&self, x: f32, z: f32) -> Option<bool> {
+        let cells = (self.samples - 1) as f64;
+        let u = (f64::from(x) - self.origin[0]) / self.spacing;
+        let v = (f64::from(z) - self.origin[1]) / self.spacing;
+        if !(0.0..=cells).contains(&u) || !(0.0..=cells).contains(&v) {
+            return None;
+        }
+        let (i, k) = (u.min(cells - 1.0) as usize, v.min(cells - 1.0) as usize);
+        let cell = (k * (self.samples - 1) + i) as u32;
+        if self
+            .detail
+            .and_then(|t| t.cells.get(&cell))
+            .is_some_and(|c| c.replace_area)
+        {
+            return Some(false);
+        }
+        let (fu, fv) = ((u - i as f64) as f32, (v - k as f64) as f32);
+        let depth = |i: usize, k: usize| {
+            let at = k * self.samples + i;
+            Some(self.levels.get(&(at as u32))? - self.heights.get(at)?)
+        };
+        // A cell is drawn only with a level at all four corners.
+        let mean = || {
+            let near = depth(i, k)? * (1.0 - fu) + depth(i + 1, k)? * fu;
+            let far = depth(i, k + 1)? * (1.0 - fu) + depth(i + 1, k + 1)? * fu;
+            Some(near * (1.0 - fv) + far * fv)
+        };
+        Some(mean().is_some_and(|d: f32| d >= AREA_SHOWS_M))
+    }
+
+    /// Whether the centre line from `a` to `b` runs on the area's water
+    /// (its part in this tile, for a span over the border).
+    fn carries(&self, a: [f32; 4], b: [f32; 4]) -> bool {
+        let mut any = false;
+        for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            match self.shows(a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t) {
+                Some(false) => return false,
+                Some(true) => any = true,
+                None => {}
+            }
+        }
+        any
+    }
+}
+
 /// The ribbons of the rivers and streams of tile `key` (section `WATR`),
 /// on the cells `keep` accepts; `ground` is the drawn ground at (x, z).
 pub fn ribbon_arrays(
@@ -134,6 +260,16 @@ pub fn ribbon_arrays(
     key: TileKey,
     keep: Keep,
     ground: &dyn Fn(f64, f64) -> Option<f64>,
+) -> MeshArrays {
+    ribbon_arrays_except(pkg, key, keep, ground, None)
+}
+
+pub(crate) fn ribbon_arrays_except(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+    detail: Option<&ocw_world::water_detail::WaterTile>,
 ) -> MeshArrays {
     let mut m = MeshArrays::default();
     let Some(lines) = pkg
@@ -144,27 +280,22 @@ pub fn ribbon_arrays(
     else {
         return m;
     };
-    for l in lines {
+    let areas = AreaWater::of(pkg, key, detail);
+    for (line, l) in lines.iter().enumerate() {
         let n = l.points.len();
         if n < 2 {
             continue;
         }
         let wide = f64::from(l.width_m) >= 8.0;
         let base = m.positions.len() as u32;
-        for j in 0..n {
-            let p = l.points[j];
-            let (a, b) = (l.points[j.saturating_sub(1)], l.points[(j + 1).min(n - 1)]);
-            let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
-            let len = (dx * dx + dz * dz).sqrt().max(1e-6);
-            let side = [-dz / len, dx / len];
-            let half = p[3] / 2.0;
-            for (s, across) in [(-1.0f32, 0.0f32), (0.0, 1.0), (1.0, 0.0)] {
-                let (x, z) = (p[0] + side[0] * half * s, p[2] + side[1] * half * s);
+        for row in ocw_world::water_lines::ribbon_rows(&l.points) {
+            for (i, [x, level, z]) in row.into_iter().enumerate() {
+                let across = if i == 1 { 1.0 } else { 0.0 };
                 let g = ground(f64::from(x), f64::from(z)).map(|g| g as f32);
-                let y = g.map_or(p[1], |g| p[1].max(g + RIBBON_LIFT_M));
+                let y = g.map_or(level, |g| level.max(g + RIBBON_LIFT_M));
                 let depth = if wide {
                     // The water over the channel; 0 on the banks.
-                    g.map_or(1.0, |g| (p[1] - g).max(0.0)) * across
+                    g.map_or(1.0, |g| (level - g).max(0.0)) * across
                 } else {
                     STREAM_DEPTH_M * across
                 };
@@ -175,6 +306,15 @@ pub fn ribbon_arrays(
             }
         }
         for j in 0..n - 1 {
+            if detail.is_some_and(|t| t.replaced.contains(&[line as u32, j as u32])) {
+                continue;
+            }
+            if areas
+                .as_ref()
+                .is_some_and(|a| a.carries(l.points[j], l.points[j + 1]))
+            {
+                continue;
+            }
             let mid = [
                 f64::from(l.points[j][0] + l.points[j + 1][0]) / 2.0,
                 f64::from(l.points[j][2] + l.points[j + 1][2]) / 2.0,
@@ -184,34 +324,32 @@ pub fn ribbon_arrays(
             }
             let r = base + 3 * j as u32;
             let q = r + 3;
-            // Two quads across: left bank – middle – right bank.
-            m.indices.extend([
-                r,
-                q,
-                r + 1,
-                r + 1,
-                q,
-                q + 1,
-                r + 1,
-                q + 1,
-                r + 2,
-                r + 2,
-                q + 1,
-                q + 2,
-            ]);
+            // The bank-to-centre direction comes first so the front
+            // faces point up (+y), independent of the flow direction.
+            ribbon_quad(&mut m, [r, r + 1, q + 1, q]);
+            ribbon_quad(&mut m, [r + 1, r + 2, q + 2, q + 1]);
         }
     }
     m
 }
 
-/// Appends `b` to `a` (indices shifted).
-pub fn append(a: &mut MeshArrays, b: MeshArrays) {
-    let base = a.positions.len() as u32;
-    a.positions.extend(b.positions);
-    a.normals.extend(b.normals);
-    a.colors.extend(b.colors);
-    a.uvs.extend(b.uvs);
-    a.indices.extend(b.indices.into_iter().map(|i| i + base));
+/// Compare with no stream motion while retaining the same bed and
+/// shoreline. Read once during tile construction, never per frame.
+fn currents_enabled() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        !matches!(std::env::var("OCW_WATER_FLOW").as_deref(), Ok("0" | "off"))
+    });
+    *ENABLED
+}
+
+/// Append two surfaces. The first detailed stream adds a flow attribute
+/// to the whole mesh, including any lake or old ribbon already present.
+pub fn append(a: &mut MeshArrays, mut b: MeshArrays) {
+    if !a.uvs_b.is_empty() || !b.uvs_b.is_empty() {
+        a.uvs_b.resize(a.positions.len(), [0.; 2]);
+        b.uvs_b.resize(b.positions.len(), [0.; 2]);
+    }
+    a.append(b);
 }
 
 #[cfg(test)]
@@ -257,6 +395,39 @@ mod tests {
     }
 
     #[test]
+    fn only_a_current_needs_a_second_uv_set_and_other_water_gets_zero() {
+        let water = |n, flow: Option<[f32; 2]>| {
+            let mut m = MeshArrays::default();
+            m.positions.resize(n, [0.; 3]);
+            if let Some(v) = flow {
+                m.uvs_b.resize(n, v);
+            }
+            m.indices = (0..n as u32).collect();
+            m
+        };
+        let mut tile = water(2, None);
+        append(&mut tile, water(1, None));
+        assert!(tile.uvs_b.is_empty());
+        append(&mut tile, water(2, Some([0.6, -0.5])));
+        append(&mut tile, water(1, None));
+        append(&mut tile, water(1, Some([-0.25, 0.3])));
+        assert_eq!(
+            tile.uvs_b,
+            [
+                [0.; 2],
+                [0.; 2],
+                [0.; 2],
+                [0.6, -0.5],
+                [0.6, -0.5],
+                [0.; 2],
+                [-0.25, 0.3]
+            ]
+        );
+        assert_eq!(tile.positions.len(), tile.uvs_b.len());
+        assert_eq!(tile.indices, (0..7).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn a_wide_river_lies_flat_at_its_level_and_a_stream_on_the_ground() {
         let river = WaterLine {
             width_m: 12.0,
@@ -299,6 +470,124 @@ mod tests {
         let none = |_: [f64; 2]| false;
         let cut = ribbon_arrays(&pkg, TileKey { x: 0, z: 0 }, Some(&none), &ground);
         assert!(cut.indices.is_empty());
+    }
+
+    /// The canal beside the Rhine in Liechtenstein is an area and a line: its
+    /// ribbon lay on the area's water, pale and full of dark splinters.
+    #[test]
+    fn a_river_mapped_as_an_area_too_has_one_surface() {
+        use ocw_world::landuse::{LandClass, LandUse, LandUseTile};
+        let key = TileKey { x: 0, z: 0 };
+        let points = [10.0, 30.0, 50.0, 70.0, 90.0].map(|x| [x, 401.0, 50.0, 12.0]);
+        let mut pkg = package(vec![WaterLine {
+            width_m: 12.0,
+            points: points.into(),
+        }]);
+        let ground = |_: f64, _: f64| Some(400.0);
+        let spans = |pkg: &WorldPackage| ribbon_arrays(pkg, key, None, &ground).indices.len() / 12;
+        assert_eq!(spans(&pkg), 4);
+        // An area 1 m deep over x 0 – 50: the first two spans are its water.
+        let water = |level: f32| -> Vec<(u32, f32)> {
+            (3..=7u32)
+                .flat_map(|k| (0..=5u32).map(move |i| (k * 11 + i, level)))
+                .collect()
+        };
+        let mut area = |level: f32| {
+            pkg.landuse = Some(LandUse {
+                cells: 10,
+                tiles: [(
+                    key,
+                    LandUseTile {
+                        classes: vec![LandClass::Meadow; 100],
+                        water: water(level),
+                    },
+                )]
+                .into(),
+            });
+            spans(&pkg)
+        };
+        assert_eq!(area(401.0), 2);
+        // An area under the ground shows no water: the ribbon stays.
+        assert_eq!(area(399.0), 4);
+    }
+
+    fn assert_upward(mesh: &MeshArrays) {
+        assert!(!mesh.indices.is_empty());
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| Vec3::from(mesh.positions[i as usize]));
+            assert!((b - a).cross(c - a).y > 0.0, "{t:?} at {a}, {b}, {c}");
+        }
+    }
+
+    #[test]
+    fn both_halves_face_the_sky_in_either_direction_and_across_tiles() {
+        // A steep descent, a width change and a border segment.
+        let mut points = vec![
+            [75., 440., 50., 2.],
+            [95., 412., 50., 3.],
+            [105., 411., 55., 4.],
+            [120., 405., 60., 2.],
+        ];
+        for _ in 0..2 {
+            let pkg = package(vec![WaterLine {
+                width_m: 2.,
+                points: points.clone(),
+            }]);
+            for x in 0..=1 {
+                let key = TileKey { x, z: 0 };
+                let mesh = ribbon_arrays(&pkg, key, None, &|_, _| None);
+                assert_upward(&mesh);
+                // Each piece may also carry one span owned by the
+                // following tile. Clip to this tile's open interval.
+                let keep = |p: [f64; 2]| p[0] != 100. && TileKey::containing(p, 100.) == key;
+                let cut = ribbon_arrays(&pkg, key, Some(&keep), &|_, _| None);
+                assert_eq!(cut.indices.len(), 12);
+                assert_upward(&cut);
+            }
+            points.reverse();
+        }
+    }
+
+    #[test]
+    fn inside_banks_meet_at_a_short_bend_without_folding() {
+        // The last 40 cm turn sharply on a 2 m stream. Its inner bank
+        // would double back across the preceding section.
+        for sign in [-1., 1.] {
+            let pkg = package(vec![WaterLine {
+                width_m: 2.,
+                points: vec![
+                    [10., 400., 10., 2.],
+                    [15., 400., 10., 2.],
+                    [15.25, 400., 10. + sign * 0.33, 2.],
+                ],
+            }]);
+            let m = ribbon_arrays(&pkg, TileKey { x: 0, z: 0 }, None, &|_, _| Some(400.));
+            let inner = if sign > 0. { 2 } else { 0 };
+            assert_eq!(m.positions[3 + inner], m.positions[6 + inner]);
+            assert_eq!(m.indices.len(), 7 * 3);
+            assert_upward(&m);
+        }
+    }
+
+    #[test]
+    fn concave_bank_keeps_both_faces_and_repeated_points_add_no_faces() {
+        for sign in [-1., 1.] {
+            let pkg = package(vec![WaterLine {
+                width_m: 2.,
+                points: vec![
+                    [10., 400., 10., 2.],
+                    [10., 400., 10., 2.],
+                    [15., 400., 10., 2.],
+                    [15., 400., 10., 2.],
+                    [15.4, 400., 10. + sign * 1.24, 2.],
+                ],
+            }]);
+            let m = ribbon_arrays(&pkg, TileKey { x: 0, z: 0 }, None, &|_, _| None);
+            assert_eq!(m.indices.len(), 8 * 3);
+            assert_eq!(m.positions[6..9], m.positions[9..12]);
+            assert_ne!(m.positions[6], m.positions[8]);
+            assert_upward(&m);
+        }
     }
 
     #[test]

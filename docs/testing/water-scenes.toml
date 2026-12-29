@@ -1,0 +1,37 @@
+# Set --world blackforest-north=/absolute/path/to/worlds/earth/root.json.
+# These camera coordinates refer to the local trial cut in water-detail.md.
+[defaults]
+world = "blackforest-north"
+args = [
+    "--world", "{world}#48.7941133,8.4145829",
+    "--virtual", "--free-ride", "--bots", "0", "--power", "0",
+    "--no-args-file", "--no-audio", "--no-ant", "--name", "Water Test",
+    "--account-server", "off", "--record", "false",
+    "--real-weather", "false", "--random-start", "false",
+]
+cmds = [
+    "quality high", "view auto off", "time 2026-06-20 11:00",
+    "time pause", "weather clear wind=2 gust=2 dir=247.5 temp=16",
+    "traffic road off", "traffic air off", "photographer off",
+]
+pick = false
+
+[[scene]]
+name = "rennbach-stream"
+description = "Rennbach in the Black Forest, looking downstream across a bend"
+at = [
+    "1=camera.path key 222 403.9 331.3 78 -13",
+    "1.1=camera.path key 222 403.9 331.3 78 -13",
+    "3=camera.path play --seconds 600 --ease linear",
+]
+shot = 11
+
+[[scene]]
+name = "rennbach-pond"
+description = "The shallow edge of pond 912451858"
+at = [
+    "1=camera.path key 506 393.2 479 339 -17",
+    "1.1=camera.path key 506 393.2 479 339 -17",
+    "3=camera.path play --seconds 600 --ease linear",
+]
+shot = 11

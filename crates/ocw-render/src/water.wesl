@@ -1,16 +1,17 @@
 // Water (spec 4.6 *Water surfaces*, v6.58): lakes, rivers and the sea with
 // the colour of their depth, the sky reflected by the Fresnel law,
-// ripples that move with the wind and soft, shallow shores.
+// ripples that move with the wind and soft, shallow shores. Detailed
+// stream tiles add a local velocity in uv_b (m/s, zero on still water).
 //
 // Vertex data (ocw-render `water`): uv.x = the water's depth there (m;
 // below 0 where the shore rises out of it: the surface fades out before
 // the shoreline, so the land and the water meet softly), uv.y = the kind
-// (0 lake, 1 river, 2 sea). The sky is the fog's colour (the haze at the
+// (-1 detailed pond, 0 lake, 1 river, 1.25 detailed stream, 2 sea).
+// The sky is the fog's colour (the haze at the
 // horizon as the screen shows it) turning bluer towards the zenith, or
 // where the desktop draws its sky (`world.sky_*`) that sky's own colours; the
 // sun's glint is the PBR light's specular on the rippled normal. Cheap
-// enough for the Quest and WebGL 2: no textures, a few sines and one
-// value noise.
+// enough for the Quest and WebGL 2: no additional texture or pass.
 
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
@@ -66,6 +67,35 @@ fn ripple_slope(p: vec2<f32>, t: f32, wind: vec2<f32>, footprint: f32) -> vec2<f
     return s;
 }
 
+// Two patches of broken light move with the stream, independent of
+// wind. Each passes through zero weight when its clock wraps. Keeping
+// the travel time short avoids stretching at bends and slow margins.
+@if(VERTEX_UVS_B)
+fn broken_light(p: vec2<f32>, velocity: vec2<f32>, phase: f32, fine: f32) -> f32 {
+    // Change the sample origin while hidden. Sixteen seconds divides
+    // the engine's wrapped hour, so that boundary also stays continuous.
+    let origin = fract(floor(phase) * 0.125) * vec2<f32>(27.1, 41.3);
+    let advected = p + origin - velocity * (2.0 * fract(phase) - 1.0);
+    let coarse = vnoise(advected * 4.0);
+    if fine <= 0.0 {
+        return coarse;
+    }
+    let q = vec2<f32>(advected.x * 8.0 + advected.y * 6.0, advected.y * 8.0 - advected.x * 6.0);
+    return mix(coarse, vnoise(q), 0.45 * fine);
+}
+
+@if(VERTEX_UVS_B)
+fn carried(p: vec2<f32>, velocity: vec2<f32>, t: f32, footprint: f32) -> f32 {
+    let a = t * 0.5;
+    let k = smoothstep(0.0, 1.0, 1.0 - abs(fract(a) * 2.0 - 1.0));
+    let fine = 1.0 - smoothstep(0.02, 0.075, footprint);
+    let n1 = broken_light(p, velocity, a, fine);
+    let n2 = broken_light(p + vec2<f32>(17.1, 38.3), velocity, a + 0.5, fine);
+    // Keep contrast through the cross-fade, avoiding a pulse every second.
+    let gain = inverseSqrt(k * k + (1.0 - k) * (1.0 - k));
+    return 0.5 + (mix(n2, n1, k) - 0.5) * gain;
+}
+
 @fragment
 fn fragment(
     in: VertexOutput,
@@ -86,9 +116,28 @@ fn fragment(
     let calm = select(1.0, 1.4, kind > 1.5);
     let strength = world.water.x * calm * clamp(0.25 + world.water.y / 8.0, 0.25, 1.6);
     // The ripples in the session's metres (spec 4.7.5 E3 part 2).
-    let slope = terrain_shadow::pattern_back(
-        ripple_slope(terrain_shadow::pattern_xz(wp.xz), globals.time, terrain_shadow::pattern_dir(wind_dir), footprint),
+    let p = terrain_shadow::pattern_xz(wp.xz);
+    var slope = terrain_shadow::pattern_back(
+        ripple_slope(p, globals.time, terrain_shadow::pattern_dir(wind_dir), footprint),
     ) * 0.09 * strength;
+    var glint = 0.0;
+    var opaque_depth = 0.35;
+@if(VERTEX_UVS_B) {
+    // Flow and noise must use the same persistent session frame. A
+    // stopped, reloaded or newly visible tile has no local clock.
+    let speed = length(in.uv_b);
+    let keep = (1.0 - smoothstep(35.0, 100.0, dist))
+        * (1.0 - smoothstep(0.045, 0.18, footprint));
+    if speed > 0.01 && keep > 0.0 {
+        let n = carried(p, terrain_shadow::pattern_dir(in.uv_b), globals.time, footprint);
+        // Shallow moving water scatters light sooner, still fading
+        // to the old shore at quiet joins and for distant pixels.
+        opaque_depth = mix(0.35, 0.17, keep * smoothstep(0.01, 0.18, speed));
+        let current = keep * smoothstep(0.03, 0.75, speed) * smoothstep(0.0, 0.13, depth);
+        slope = slope + (in.uv_b / speed) * (n - 0.5) * 0.34 * current;
+        glint = smoothstep(0.59, 0.84, n) * current;
+    }
+}
     let n = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
     pbr_input.N = n;
     pbr_input.world_normal = n;
@@ -105,16 +154,27 @@ fn fragment(
     } else if kind > 0.5 {
         deep = deep_river;
     }
+    // A fitted bed is visible through a much thinner water column.
+    // Blend back into the old water over the last part of the reach.
+    let stream = select(0.0, smoothstep(1.0, 1.25, kind), kind < 1.5);
+    let fitted = select(stream, 1.0, kind < -0.5);
     let shallow = vec3<f32>(0.090, 0.090, 0.060);
     let d = max(depth, 0.0);
-    let body = mix(deep, shallow, exp(-d / 1.2));
+    let ordinary = mix(deep, shallow, exp(-d / 1.2));
+    let clear = mix(vec3<f32>(0.054, 0.091, 0.074), vec3<f32>(0.011, 0.041, 0.038),
+        smoothstep(0.0, 0.42, d));
+    let body = mix(ordinary, clear, fitted);
     pbr_input.material.base_color = vec4<f32>(body, 1.0);
     pbr_input.material.perceptual_roughness = 0.06;
     pbr_input.material.reflectance = vec3<f32>(0.02);
     pbr_input.material.metallic = 0.0;
 
     var out: FragmentOutput;
-    var lit = terrain_shadow::lit(pbr_input);
+    // As in terrain_shadow::lit. Keep the existing light sample so
+    // pond reflections can use the local sky visibility too.
+    let sun = terrain_shadow::terrain_sun(wp);
+    let light = terrain_shadow::ambient(wp, normalize(n), n, sun, 1.0);
+    let lit = terrain_shadow::lit_in_sun(pbr_input, sun, light);
 
     // The sky in the water: the horizon's haze towards a bluer zenith, by
     // Schlick's Fresnel term (2 % looking down, all of it at grazing view).
@@ -129,6 +189,17 @@ fn fragment(
         let low = mix(world.sky_away.rgb, world.sky_sun.rgb, pow(max(towards, 0.0), 2.0));
         sky = mix(low, world.sky_high.rgb, pow(up, 0.6));
     }
+@if(APP_VIEW_TEXTURE) {
+    // At a shaded pond the local light grid already contains the
+    // effect of trees. Reduce the sky reflection under that canopy
+    // without another light-grid lookup or reflection pass.
+    if kind < -0.5 {
+        let open_sky = terrain_shadow::sky_light(n, sun);
+        let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+        let share = (0.01 + dot(light, luma)) / (0.01 + dot(open_sky, luma));
+        sky = sky * clamp(share, 0.35, 1.0);
+    }
+}
     let cos_v = clamp(dot(n, v), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - cos_v, 5.0);
     let rgb = mix(lit.rgb, sky, clamp(fresnel * world.water.w, 0.0, 1.0));
@@ -136,11 +207,14 @@ fn fragment(
     // The shore: a light, broken band of foam on the shallowest water,
     // and the surface fading out where it gets thin, so the bank shows
     // through instead of a hard edge.
-    let foam_n = vnoise(terrain_shadow::pattern_xz(wp.xz) * 0.9 + vec2<f32>(globals.time * 0.15, 0.0));
-    let foam = (1.0 - smoothstep(0.02, 0.22, depth)) * smoothstep(0.35, 0.75, foam_n)
+    // Only the old shore uses wind-independent foam. Fitted streams
+    // have moving glints and calm ponds have neither.
+    let foam_n = vnoise(p * 0.9 + vec2<f32>(globals.time * 0.15, 0.0));
+    let foam = (1.0 - fitted) * (1.0 - smoothstep(0.02, 0.22, depth)) * smoothstep(0.35, 0.75, foam_n)
         * (1.0 - smoothstep(30.0, 120.0, dist));
-    let foam_rgb = mix(rgb, horizon * 1.6 + vec3<f32>(0.05), foam * 0.35);
-    let alpha = smoothstep(-0.02, 0.35, depth) * mix(0.82, 0.97, smoothstep(0.0, 1.5, d));
+    let foam_rgb = mix(rgb, horizon * 1.6 + vec3<f32>(0.05), foam * 0.35 + glint * 0.23);
+    let alpha = smoothstep(-0.02, mix(opaque_depth, 0.162, fitted), depth)
+        * mix(0.82, 0.97, smoothstep(0.0, 1.5, d));
     out.color = vec4<f32>(foam_rgb, alpha);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
