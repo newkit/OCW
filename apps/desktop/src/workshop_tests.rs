@@ -2282,20 +2282,38 @@ fn signed_in_the_workshop_is_the_accounts() {
             press(&mut app, Target::Buy);
             frames(&mut app, 25);
             let again = [Target::Yes, Target::Buy, Target::Yes].map(Page);
-            point(&mut app, &again);
+            // (Frame by frame from here: the answer is quick.)
+            app.world_mut()
+                .resource_mut::<WorkshopPointer>()
+                .0
+                .extend(again);
+            app.update();
             let mut waited = false;
-            for _ in 0..600 {
-                tap(&mut app, KeyCode::Enter);
-                if balance(&app) != before {
-                    break;
-                }
+            for frame in 0..1200 {
+                // (Every frame: the answer may be there in the next one.)
                 if let Some(b) = page(&app).buy {
                     waited |= b.buttons.iter().any(|b| {
                         b.label == ocw_ui::workshop::order::WAITING && b.look == Look::Off
                     });
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                if balance(&app) != before {
+                    break;
+                }
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                if frame % 2 == 0 {
+                    keys.press(KeyCode::Enter);
+                } else {
+                    keys.release(KeyCode::Enter);
+                }
+                app.update();
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .clear();
+                std::thread::sleep(Duration::from_millis(3));
             }
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
             assert!(waited, "the box said that it waits");
             before - balance(&app)
         };
