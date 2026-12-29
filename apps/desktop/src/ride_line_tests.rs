@@ -24,7 +24,7 @@ use ocw_ui::workshop::WorkshopState;
 
 use crate::open_rooms_tests::{info, point, wait};
 use crate::planned_rides_tests::{HOUR, NOW, ride, second};
-use crate::planned_wait_tests::{MIN, ROOM, Said, Test, Wrong, card, done, queue, with};
+use crate::planned_wait_tests::{MIN, ROOM, Said, Test, Wrong, card, done, hears, queue, with};
 use crate::room_list_tests::{frames, page, riding, until, view};
 use crate::room_tests::run;
 use crate::walk_tests::{app_with, temp};
@@ -35,6 +35,9 @@ const BODY: Rect = Rect {
 };
 const JOIN: Vec2 = Vec2::new(650.0, 60.0);
 const AWAY: Vec2 = Vec2::new(820.0, 60.0);
+/// While its line stands the server is asked for a ride's room every 60 to
+/// 90 s: the app knows what became of it after this many seconds at most.
+const ASKED_S: f64 = 91.0;
 
 /// How much lower the line stands, and whether it finds no place.
 #[derive(Resource, Default)]
@@ -96,6 +99,23 @@ fn line(app: &App) -> Option<RideLineText> {
 
 fn tones(app: &App) -> u32 {
     app.world().resource::<RideLine>().tones
+}
+
+/// The file of the subscriptions once it says so. A thread writes it, which
+/// a busy machine may let wait: only the clock on the wall counts here.
+fn kept(file: &Path, says: impl Fn(&str) -> bool) -> String {
+    let t = std::time::Instant::now();
+    loop {
+        let text = std::fs::read_to_string(file);
+        if let Ok(text) = &text
+            && !text.is_empty()
+            && says(text)
+        {
+            return text.clone();
+        }
+        assert!(t.elapsed().as_secs() < 60, "not kept: {text:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// Until the line has come; seconds.
@@ -235,16 +255,7 @@ fn a_subscription_is_remembered_for_its_server() {
     let dir = temp("sub-kept");
     let t = subscribed(&dir, 26 * HOUR);
     let file = dir.join("no-cache/subscribed-rides.json");
-    let kept = |want: &str| {
-        for _ in 0..200 {
-            if std::fs::read_to_string(&file).is_ok_and(|t| t.contains(want)) {
-                return std::fs::read_to_string(&file).unwrap();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        panic!("not kept: {:?}", std::fs::read_to_string(&file));
-    };
-    let text = kept("Tuesday ride");
+    let text = kept(&file, |t| t.contains("Tuesday ride"));
     drop(t);
     // Another server's stay in the file.
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -264,14 +275,7 @@ fn a_subscription_is_remembered_for_its_server() {
         &mut t.app,
         &[&format!("planned.subscribe {} off", key_of("7"))],
     );
-    for _ in 0..200 {
-        if std::fs::read_to_string(&file).is_ok_and(|t| !t.contains("Tuesday")) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let text = std::fs::read_to_string(&file).unwrap();
-    assert!(!text.contains("Tuesday"), "{text}");
+    let text = kept(&file, |t| !t.contains("Tuesday"));
     assert!(text.contains("Elsewhere"), "{text}");
     done(&dir);
 }
@@ -510,7 +514,7 @@ fn a_moved_ride_is_said_in_the_start_room() {
     let opens = t.host.now() + 40 * MIN;
     t.plan(opens);
     run(&mut t.app, &["planned.ask"]);
-    until(&mut t.app, "the end of its line", |w| {
+    hears(&mut t.app, "the end of its line", ASKED_S, |w| {
         let l = &w.resource::<RideLineView>().0;
         l.as_ref().is_none_or(|l| l.join.is_none())
     });
@@ -539,7 +543,7 @@ fn a_cancelled_ride_is_said_once_and_goes() {
     t.host.says(Said::Over("cancelled", Some(why)));
     t.host.rides(Vec::new());
     t.rooms.now(info(&[]));
-    until(&mut t.app, "the end of its line", |w| {
+    hears(&mut t.app, "the end of its line", ASKED_S, |w| {
         let l = &w.resource::<RideLineView>().0;
         l.as_ref()
             .is_some_and(|l| l.says == "This ride is cancelled." && l.join.is_none())
@@ -562,6 +566,32 @@ fn a_cancelled_ride_is_said_once_and_goes() {
     wait(&mut t.app, 2.0);
     assert!(!view(&t.app).items.iter().any(|i| i == "Tuesday ride"));
     done(&dir);
+}
+
+/// Answers that are lost while the line stands – no network, or no word at
+/// all – leave the line, and the server is asked again: the rider is told of
+/// the end by the next answer that comes.
+#[test]
+fn a_lost_answer_is_asked_for_again() {
+    // (A question without a word is given up after a while.)
+    for (lost, more_s) in [(Said::Nothing, 0.0), (Said::Silent, 9.0)] {
+        let dir = temp(&format!("line-lost-{more_s}"));
+        let mut t = subscribed(&dir, MIN);
+        t.opens(false);
+        comes(&mut t);
+        let before = t.host.asked().len();
+        t.host.says(lost);
+        wait(&mut t.app, ASKED_S);
+        assert!(t.host.asked().len() > before, "asked in vain");
+        assert!(line(&t.app).is_some_and(|l| l.join.is_some()));
+        t.host.says(Said::Over("cancelled", None));
+        hears(&mut t.app, "its end", ASKED_S + more_s, |w| {
+            let l = &w.resource::<RideLineView>().0;
+            l.as_ref()
+                .is_some_and(|l| l.says == "This ride is cancelled." && l.join.is_none())
+        });
+        done(&dir);
+    }
 }
 
 /// It has left the list of planned rides: said there and on its card, once.
@@ -613,7 +643,7 @@ fn a_full_room_is_said_without_join() {
     wait(&mut t.app, 58.0);
     comes(&mut t);
     t.opens(true);
-    until(&mut t.app, "full", |w| {
+    hears(&mut t.app, "full", ASKED_S, |w| {
         let l = &w.resource::<RideLineView>().0;
         l.as_ref()
             .is_some_and(|l| l.says == "Its room is full now." && l.join.is_none())
@@ -784,16 +814,10 @@ fn put_away_also_after_a_restart() {
         wait(&mut t.app, 1.0);
         press(&mut t.app, With::Key, false);
         let file = dir.join("no-cache/subscribed-rides.json");
-        let kept = || std::fs::read_to_string(&file).unwrap_or_default();
-        for _ in 0..200 {
-            if kept().contains("\"away\":true") {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let text = kept(&file, |t| t.contains("\"away\":true"));
         drop(t);
         // The next start is two minutes later: the test's clock begins anew.
-        let mut v: serde_json::Value = serde_json::from_str(&kept()).unwrap();
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
         for s in v.as_object_mut().unwrap().values_mut() {
             assert_eq!(s[0]["away"], true);
             s[0]["away"] = away.into();
@@ -959,7 +983,7 @@ fn its_pad_buttons_are_no_others() {
     wait(&mut t.app, 1.0);
     assert_eq!(state(&t), before);
     t.host.says(Said::Over("cancelled", None));
-    until(&mut t.app, "its end", |w| {
+    hears(&mut t.app, "its end", ASKED_S, |w| {
         let l = &w.resource::<RideLineView>().0;
         l.as_ref().is_some_and(|l| l.join.is_none())
     });
@@ -1111,14 +1135,8 @@ fn another_apps_subscriptions_stay() {
     let mut t = subscribed(&dir, 26 * HOUR);
     let file = dir.join("no-cache/subscribed-rides.json");
     let until_kept = |yes: bool| {
-        for _ in 0..200 {
-            let text = std::fs::read_to_string(&file).unwrap_or_default();
-            if !text.is_empty() && text.contains("Tuesday ride") == yes {
-                return serde_json::from_str::<serde_json::Value>(&text).unwrap();
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        panic!("not kept");
+        let text = kept(&file, |t| t.contains("Tuesday ride") == yes);
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
     };
     let mut v = until_kept(true);
     for s in v.as_object_mut().unwrap().values_mut() {
