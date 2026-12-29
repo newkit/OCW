@@ -22,6 +22,8 @@
 //!   depth 0 on the banks; a wide river lies flat at its level (its channel
 //!   is carved below it by the world builder), a stream on the drawn ground
 //!   ([`RIBBON_LIFT_M`] above it, its stored level lies below the ground).
+//!   A stream is cut along the faces of the ground and lies on them
+//!   (`drape`), so that no slope comes up through it.
 //!   Where a river is also mapped as an area, the area is its water: spans
 //!   whose centre lies on it are left out ([`AreaWater`]), or two surfaces
 //!   would show through each other.
@@ -43,6 +45,7 @@ use crate::world_globals::{WithGlobals, WorldGlobals};
 
 mod crossings;
 pub(crate) mod detail;
+mod drape;
 pub use crossings::under_roads;
 
 /// The water's material: standard PBR with the water shader.
@@ -264,6 +267,38 @@ pub fn ribbon_arrays(
     ribbon_arrays_except(pkg, key, keep, ground, None)
 }
 
+/// [`ribbon_arrays`] with the streams on the drawn ground between their
+/// points too, as the apps draw them ([`under_roads`] comes next).
+pub fn draped_arrays(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+    detail: Option<&ocw_world::water_detail::WaterTile>,
+) -> MeshArrays {
+    let (mut wide, streams) = ribbon_parts(pkg, key, keep, ground, detail, true);
+    let grid = drape::Grid {
+        origin: key.origin(f64::from(pkg.tile_size_m)),
+        spacing: pkg.spacing_m(),
+    };
+    // The tile's last row belongs to its neighbour, which a streamed tile
+    // does not know: its own ground reaches there as well.
+    let end = f64::from(pkg.tile_size_m) - 1e-4;
+    let own = |x: f64, z: f64| {
+        ground(x, z).or_else(|| {
+            let p = [
+                x.clamp(grid.origin[0], grid.origin[0] + end),
+                z.clamp(grid.origin[1], grid.origin[1] + end),
+            ];
+            ((p[0] - x).abs() < 0.01 && (p[1] - z).abs() < 0.01)
+                .then(|| ground(p[0], p[1]))
+                .flatten()
+        })
+    };
+    wide.append(drape::drape(&streams, grid, &own));
+    wide
+}
+
 pub(crate) fn ribbon_arrays_except(
     pkg: &WorldPackage,
     key: TileKey,
@@ -271,14 +306,29 @@ pub(crate) fn ribbon_arrays_except(
     ground: &dyn Fn(f64, f64) -> Option<f64>,
     detail: Option<&ocw_world::water_detail::WaterTile>,
 ) -> MeshArrays {
-    let mut m = MeshArrays::default();
+    let (mut wide, streams) = ribbon_parts(pkg, key, keep, ground, detail, false);
+    wide.append(streams);
+    wide
+}
+
+/// The wide rivers and the streams; with `levels` the streams at their
+/// stored level instead of on the ground.
+fn ribbon_parts(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+    detail: Option<&ocw_world::water_detail::WaterTile>,
+    levels: bool,
+) -> (MeshArrays, MeshArrays) {
+    let mut parts = (MeshArrays::default(), MeshArrays::default());
     let Some(lines) = pkg
         .look
         .water_lines
         .as_ref()
         .and_then(|w| w.tiles.get(&key))
     else {
-        return m;
+        return parts;
     };
     let areas = AreaWater::of(pkg, key, detail);
     for (line, l) in lines.iter().enumerate() {
@@ -287,11 +337,15 @@ pub(crate) fn ribbon_arrays_except(
             continue;
         }
         let wide = f64::from(l.width_m) >= 8.0;
+        let m = if wide { &mut parts.0 } else { &mut parts.1 };
         let base = m.positions.len() as u32;
         for row in ocw_world::water_lines::ribbon_rows(&l.points) {
             for (i, [x, level, z]) in row.into_iter().enumerate() {
                 let across = if i == 1 { 1.0 } else { 0.0 };
-                let g = ground(f64::from(x), f64::from(z)).map(|g| g as f32);
+                let g = (wide || !levels)
+                    .then(|| ground(f64::from(x), f64::from(z)))
+                    .flatten()
+                    .map(|g| g as f32);
                 let y = g.map_or(level, |g| level.max(g + RIBBON_LIFT_M));
                 let depth = if wide {
                     // The water over the channel; 0 on the banks.
@@ -326,11 +380,11 @@ pub(crate) fn ribbon_arrays_except(
             let q = r + 3;
             // The bank-to-centre direction comes first so the front
             // faces point up (+y), independent of the flow direction.
-            ribbon_quad(&mut m, [r, r + 1, q + 1, q]);
-            ribbon_quad(&mut m, [r + 1, r + 2, q + 2, q + 1]);
+            ribbon_quad(m, [r, r + 1, q + 1, q]);
+            ribbon_quad(m, [r + 1, r + 2, q + 2, q + 1]);
         }
     }
-    m
+    parts
 }
 
 /// Compare with no stream motion while retaining the same bed and

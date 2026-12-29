@@ -1958,17 +1958,22 @@ async fn tile_road_part(
     let terrain = drawn_terrain(pkg, key, tile, keep, junctions);
     turn.pause().await;
     let detail = crate::water::detail::active(pkg, key, keep, &terrain);
-    let mut ribbons = crate::water::ribbon_arrays_except(
-        pkg,
-        key,
-        keep,
-        &|x, z| pkg.surface_height(x, z),
-        detail.as_deref(),
-    );
-    if matches!(water, WaterPass::Ride) && !ribbons.indices.is_empty() {
-        crate::water::under_roads(&mut ribbons, &roads.roads);
-        turn.pause().await;
-    }
+    let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+    let ribbons = match water {
+        WaterPass::Ride => {
+            let mut m = crate::water::draped_arrays(pkg, key, keep, &ground, detail.as_deref());
+            turn.pause().await;
+            if !m.indices.is_empty() {
+                crate::water::under_roads(&mut m, &roads.roads);
+                turn.pause().await;
+            }
+            m
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        WaterPass::Inspect => {
+            crate::water::ribbon_arrays_except(pkg, key, keep, &ground, detail.as_deref())
+        }
+    };
     let walls = {
         use ocw_world::looks::wall_look::{Stand, WallLooks};
         let looks = WallLooks::of_tile(pkg, key, &near);
@@ -3913,8 +3918,10 @@ mod tests {
         )
         .unwrap();
         let places = normal.water.places();
-        assert_eq!(places.len(), 9);
-        assert!(places[3..6].iter().all(|p| p[1] < 5.0));
+        // Banks and middle where the road's own centre line lies.
+        let over: Vec<_> = places.iter().filter(|p| p[2] == 50.0).collect();
+        assert!(over.len() >= 3);
+        assert!(over.iter().all(|p| p[1] < 5.0), "{over:?}");
         assert_eq!(places, lean.water.places());
     }
 
@@ -4462,10 +4469,17 @@ mod tests {
                 fitted && crate::water::detail::banks_enabled()
             );
         }
-        // One six-index grid cell and a twelve-index ribbon out, four
-        // new triangles in each mesh. The road strip stays unchanged.
+        // One six-index grid cell and the ribbon out, four new triangles
+        // in each mesh. The road strip stays unchanged.
         assert_eq!(m.terrain.indices.len(), old.terrain.indices.len() + 6);
-        assert_eq!(m.water.indices.len(), old.water.indices.len() - 6);
+        let ribbon = (old.water.indices.iter())
+            .filter(|&&i| old.water.uvs[i as usize][1] == crate::water::KIND_RIVER)
+            .count();
+        assert!(ribbon >= 12);
+        assert_eq!(
+            m.water.indices.len(),
+            old.water.indices.len() - 6 - ribbon + 12
+        );
         assert_eq!(m.roads.positions, old.roads.positions);
         assert_eq!(m.roads.indices, old.roads.indices);
         for arrays in [&m.terrain, &m.water] {
@@ -4531,7 +4545,10 @@ mod tests {
         let without = build_tile_meshes(&p, key).unwrap();
         assert_eq!(without.terrain.indices, old.terrain.indices);
         assert_eq!(tint(&without), before);
-        assert_eq!(without.water.indices.len(), old.water.indices.len() - 12);
+        assert_eq!(
+            without.water.indices.len(),
+            old.water.indices.len() - ribbon
+        );
     }
 
     #[test]
