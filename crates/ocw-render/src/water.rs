@@ -22,6 +22,9 @@
 //!   depth 0 on the banks; a wide river lies flat at its level (its channel
 //!   is carved below it by the world builder), a stream on the drawn ground
 //!   ([`RIBBON_LIFT_M`] above it, its stored level lies below the ground).
+//!   Where a river is also mapped as an area, the area is its water: spans
+//!   whose centre lies on it are left out ([`AreaWater`]), or two surfaces
+//!   would show through each other.
 
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
 use bevy::mesh::MeshVertexBufferLayoutRef;
@@ -172,6 +175,84 @@ fn ribbon_quad(m: &mut MeshArrays, [a, b, c, d]: [u32; 4]) {
     }
 }
 
+/// The water areas of a tile, to tell where a river already has its water.
+struct AreaWater<'a> {
+    levels: std::collections::HashMap<u32, f32>,
+    heights: &'a [f32],
+    samples: usize,
+    spacing: f64,
+    origin: [f64; 2],
+    /// Cells of it that a fitted bed replaces are not drawn.
+    detail: Option<&'a ocw_world::water_detail::WaterTile>,
+}
+
+/// The area's water is clearly visible from this depth on (m).
+const AREA_SHOWS_M: f32 = 0.2;
+
+impl<'a> AreaWater<'a> {
+    fn of(
+        pkg: &'a WorldPackage,
+        key: TileKey,
+        detail: Option<&'a ocw_world::water_detail::WaterTile>,
+    ) -> Option<Self> {
+        let (lu, _) = crate::package::tile_landuse(pkg, key)?;
+        let tile = pkg.tiles.get(&key)?;
+        (!lu.water.is_empty()).then(|| Self {
+            levels: lu.water.iter().copied().collect(),
+            heights: &tile.heights,
+            samples: pkg.samples as usize,
+            spacing: pkg.spacing_m(),
+            origin: key.origin(f64::from(pkg.tile_size_m)),
+            detail,
+        })
+    }
+
+    /// Whether the area's water shows at (x, z); `None` outside the tile.
+    fn shows(&self, x: f32, z: f32) -> Option<bool> {
+        let cells = (self.samples - 1) as f64;
+        let u = (f64::from(x) - self.origin[0]) / self.spacing;
+        let v = (f64::from(z) - self.origin[1]) / self.spacing;
+        if !(0.0..=cells).contains(&u) || !(0.0..=cells).contains(&v) {
+            return None;
+        }
+        let (i, k) = (u.min(cells - 1.0) as usize, v.min(cells - 1.0) as usize);
+        let cell = (k * (self.samples - 1) + i) as u32;
+        if self
+            .detail
+            .and_then(|t| t.cells.get(&cell))
+            .is_some_and(|c| c.replace_area)
+        {
+            return Some(false);
+        }
+        let (fu, fv) = ((u - i as f64) as f32, (v - k as f64) as f32);
+        let depth = |i: usize, k: usize| {
+            let at = k * self.samples + i;
+            Some(self.levels.get(&(at as u32))? - self.heights.get(at)?)
+        };
+        // A cell is drawn only with a level at all four corners.
+        let mean = || {
+            let near = depth(i, k)? * (1.0 - fu) + depth(i + 1, k)? * fu;
+            let far = depth(i, k + 1)? * (1.0 - fu) + depth(i + 1, k + 1)? * fu;
+            Some(near * (1.0 - fv) + far * fv)
+        };
+        Some(mean().is_some_and(|d: f32| d >= AREA_SHOWS_M))
+    }
+
+    /// Whether the centre line from `a` to `b` runs on the area's water
+    /// (its part in this tile, for a span over the border).
+    fn carries(&self, a: [f32; 4], b: [f32; 4]) -> bool {
+        let mut any = false;
+        for t in [0.1, 0.3, 0.5, 0.7, 0.9] {
+            match self.shows(a[0] + (b[0] - a[0]) * t, a[2] + (b[2] - a[2]) * t) {
+                Some(false) => return false,
+                Some(true) => any = true,
+                None => {}
+            }
+        }
+        any
+    }
+}
+
 /// The ribbons of the rivers and streams of tile `key` (section `WATR`),
 /// on the cells `keep` accepts; `ground` is the drawn ground at (x, z).
 pub fn ribbon_arrays(
@@ -199,6 +280,7 @@ pub(crate) fn ribbon_arrays_except(
     else {
         return m;
     };
+    let areas = AreaWater::of(pkg, key, detail);
     for (line, l) in lines.iter().enumerate() {
         let n = l.points.len();
         if n < 2 {
@@ -225,6 +307,12 @@ pub(crate) fn ribbon_arrays_except(
         }
         for j in 0..n - 1 {
             if detail.is_some_and(|t| t.replaced.contains(&[line as u32, j as u32])) {
+                continue;
+            }
+            if areas
+                .as_ref()
+                .is_some_and(|a| a.carries(l.points[j], l.points[j + 1]))
+            {
                 continue;
             }
             let mid = [
@@ -382,6 +470,45 @@ mod tests {
         let none = |_: [f64; 2]| false;
         let cut = ribbon_arrays(&pkg, TileKey { x: 0, z: 0 }, Some(&none), &ground);
         assert!(cut.indices.is_empty());
+    }
+
+    /// The canal beside the Rhine in Liechtenstein is an area and a line: its
+    /// ribbon lay on the area's water, pale and full of dark splinters.
+    #[test]
+    fn a_river_mapped_as_an_area_too_has_one_surface() {
+        use ocw_world::landuse::{LandClass, LandUse, LandUseTile};
+        let key = TileKey { x: 0, z: 0 };
+        let points = [10.0, 30.0, 50.0, 70.0, 90.0].map(|x| [x, 401.0, 50.0, 12.0]);
+        let mut pkg = package(vec![WaterLine {
+            width_m: 12.0,
+            points: points.into(),
+        }]);
+        let ground = |_: f64, _: f64| Some(400.0);
+        let spans = |pkg: &WorldPackage| ribbon_arrays(pkg, key, None, &ground).indices.len() / 12;
+        assert_eq!(spans(&pkg), 4);
+        // An area 1 m deep over x 0 – 50: the first two spans are its water.
+        let water = |level: f32| -> Vec<(u32, f32)> {
+            (3..=7u32)
+                .flat_map(|k| (0..=5u32).map(move |i| (k * 11 + i, level)))
+                .collect()
+        };
+        let mut area = |level: f32| {
+            pkg.landuse = Some(LandUse {
+                cells: 10,
+                tiles: [(
+                    key,
+                    LandUseTile {
+                        classes: vec![LandClass::Meadow; 100],
+                        water: water(level),
+                    },
+                )]
+                .into(),
+            });
+            spans(&pkg)
+        };
+        assert_eq!(area(401.0), 2);
+        // An area under the ground shows no water: the ribbon stays.
+        assert_eq!(area(399.0), 4);
     }
 
     fn assert_upward(mesh: &MeshArrays) {
