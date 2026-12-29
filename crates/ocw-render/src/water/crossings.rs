@@ -11,6 +11,14 @@ use crate::road_mesh::{Kind, decode_b};
 
 const UNDER_M: f32 = 0.05;
 const OVER_M: f32 = 4.5;
+/// What a road is made of across its whole width: the lanes, squares and
+/// junction surfaces, the shoulders beside them, kerbs and sidewalks.
+const COVERS: [u8; 4] = [
+    Kind::Surface as u8,
+    Kind::Shoulder as u8,
+    Kind::Kerb as u8,
+    Kind::Sidewalk as u8,
+];
 
 /// Vertical drop needed at the worst point of the overlap. Both surfaces
 /// are planar, so it suffices to check the vertices of their intersection.
@@ -111,7 +119,7 @@ pub fn under_roads(water: &mut MeshArrays, roads: &MeshArrays) {
     for t in roads.indices.as_chunks::<3>().0 {
         if let Some(uv) = roads.uvs_b.get(t[0] as usize) {
             let kind = decode_b(uv[0]).1;
-            if kind != Kind::Surface as u8 && kind != Kind::Sidewalk as u8 {
+            if !COVERS.contains(&kind) {
                 continue;
             }
         }
@@ -160,6 +168,30 @@ mod tests {
         under_roads(&mut stream, &road);
         assert!(stream.positions.iter().all(|p| (p[1] - 9.95).abs() < 1e-5));
         assert_eq!(road.positions[0][1], 10.);
+    }
+
+    /// In Liechtenstein (47.08114 N 9.54811 E) a stream lay on the gravel
+    /// beside a track, up to the edge of the lane.
+    #[test]
+    fn a_stream_keeps_under_the_shoulder_too() {
+        use crate::road_mesh::code_b;
+        for (kind, down) in [
+            (Kind::Surface, true),
+            (Kind::Shoulder, true),
+            (Kind::Kerb, true),
+            (Kind::Sidewalk, true),
+            (Kind::Wall, false),
+        ] {
+            let mut stream = triangle([[0., 11., 0.], [0., 11., 2.], [6., 11., 1.]]);
+            let mut road = triangle([[2., 11., -2.], [2., 11., 4.], [4., 11., 1.]]);
+            road.uvs_b = vec![[code_b(2, kind, 0), 0.]; 3];
+            under_roads(&mut stream, &road);
+            let y = if down { 10.95 } else { 11. };
+            assert!(
+                stream.positions.iter().all(|p| (p[1] - y).abs() < 1e-5),
+                "{kind:?}"
+            );
+        }
     }
 
     #[test]
