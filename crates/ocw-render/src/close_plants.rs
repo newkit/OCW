@@ -224,10 +224,48 @@ fn close_count(n: usize) -> crate::render_counts::PlantInstances {
     }
 }
 
+/// Size the arrays for the whole chunk before appending the first tree.
+/// A large mesh can otherwise copy hundreds of thousands of vertices as
+/// each attribute grows.
+fn close_arrays(plants: &NearPlants, members: &[u32]) -> MeshArrays {
+    let trees = members.iter().filter_map(|&i| {
+        let p = plants.plants.get(i as usize)?;
+        Some((p, close_model(p.sp, p.at.pick)?))
+    });
+    let (mut vertices, mut indices) = (0, 0);
+    for (p, model) in trees {
+        let bare = matches!(crown_form(p.sp, &p.look), CrownForm::Twigs { .. });
+        for part in &model.nodes[0].primitives {
+            let name = &model.materials[part.material].name;
+            if bare && name == crown_slot(p.sp) {
+                continue;
+            }
+            // Allow one extra vertex and index per two wood vertices
+            // for the bark seam and extra rings at the trunk's foot.
+            // This is a hint. Other geometry can still grow the arrays.
+            let extra = if name == "bark" {
+                part.positions.len() / 2
+            } else {
+                0
+            };
+            vertices += part.positions.len() + extra;
+            indices += part.indices.len() + extra;
+        }
+    }
+    let mut m = MeshArrays::default();
+    m.positions.reserve(vertices);
+    m.normals.reserve(vertices);
+    m.colors.reserve(vertices);
+    m.uvs.reserve(vertices);
+    m.uvs_b.reserve(vertices);
+    m.indices.reserve(indices);
+    m
+}
+
 /// The close mesh of the plants `members` (indices into `plants.plants`)
 /// of a chunk (chunk-relative, as the near mesh).
 pub fn build_close(plants: &NearPlants, members: &[u32]) -> MeshArrays {
-    let mut m = MeshArrays::default();
+    let mut m = close_arrays(plants, members);
     for &i in members {
         let Some(p) = plants.plants.get(i as usize) else {
             continue;
@@ -496,7 +534,8 @@ pub fn close_plants(
     let spawn_build = |plants: &Arc<NearPlants>, want: &[u32]| {
         let plants = plants.clone();
         let w = want.to_vec();
-        AsyncComputeTaskPool::get().spawn(async move { TreeArrays::of(build_close(&plants, &w)) })
+        AsyncComputeTaskPool::get()
+            .spawn(async move { TreeArrays::for_upload(build_close(&plants, &w)) })
     };
     for (e, _, lazy, child, parent) in &chunks {
         if lazy.far {

@@ -145,6 +145,42 @@ fn every_pixel_shows_exactly_one_level() {
     assert_eq!(basic_share(0.0, 0.0, SHADOW_BAND_M), 1.0);
 }
 
+#[test]
+fn sizing_a_close_mesh_keeps_every_tree_and_its_vertex_attributes() {
+    let mut plants = NearPlants::default();
+    let mut expected = MeshArrays::default();
+    for sp in CLOSE_SPECIES {
+        for (i, leaves) in [0.0, 0.3, 1.0].into_iter().enumerate() {
+            let p = NearPlant {
+                sp,
+                at: at(
+                    Vec3::X * plants.plants.len() as f32,
+                    crate::flora_files::variant_pick(i, CLOSE_VARIANTS),
+                ),
+                look: PlantLook {
+                    leaves,
+                    ..PlantLook::SUMMER
+                },
+            };
+            let model = close_model(sp, p.at.pick).unwrap();
+            draw_close(&mut expected, &model, sp, &p.at, &p.look);
+            plants.plants.push(p);
+        }
+    }
+    let mut members: Vec<_> = (0..plants.plants.len() as u32).collect();
+    members.push(u32::MAX);
+    let reserved = close_arrays(&plants, &members);
+    assert!(reserved.positions.capacity() >= expected.positions.len());
+    assert!(reserved.indices.capacity() >= expected.indices.len());
+    let actual = build_close(&plants, &members);
+    assert_eq!(actual.positions, expected.positions);
+    assert_eq!(actual.normals, expected.normals);
+    assert_eq!(actual.colors, expected.colors);
+    assert_eq!(actual.uvs, expected.uvs);
+    assert_eq!(actual.uvs_b, expected.uvs_b);
+    assert_eq!(actual.indices, expected.indices);
+}
+
 /// A tree keeps its shape when it changes level: the close variant of
 /// each basic variant's pick is the file that `matches` it (close a ↔
 /// basic a, b ↔ c, c ↔ e), and every pick takes a close file of its own
