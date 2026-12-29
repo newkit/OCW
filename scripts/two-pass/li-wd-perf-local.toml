@@ -1,0 +1,26 @@
+[defaults]
+cmds=["view auto off","camera.mode chase","time 2026-06-21 12:30","time pause","weather clear","traffic road off","traffic air off"]
+
+[[scene]]
+name = "ruggell-plain"
+description = "Liechtenstein near the most detailed water, ruggell, plain"
+grid = "~/ocw-two-pass/li-plain-20261229/grid"
+args = ["--free-ride", "--start=-415,-10377", "--bots", "0", "--power", "300", "--real-weather", "false"]
+
+[[scene]]
+name = "ruggell-wd"
+description = "Liechtenstein near the most detailed water, ruggell, wd"
+grid = "~/ocw-two-pass/li-wd-20261229/grid"
+args = ["--free-ride", "--start=-415,-10377", "--bots", "0", "--power", "300", "--real-weather", "false"]
+
+[[scene]]
+name = "triesen-plain"
+description = "Liechtenstein near the most detailed water, triesen, plain"
+grid = "~/ocw-two-pass/li-plain-20261229/grid"
+args = ["--free-ride", "--start=-2476,7741", "--bots", "0", "--power", "300", "--real-weather", "false"]
+
+[[scene]]
+name = "triesen-wd"
+description = "Liechtenstein near the most detailed water, triesen, wd"
+grid = "~/ocw-two-pass/li-wd-20261229/grid"
+args = ["--free-ride", "--start=-2476,7741", "--bots", "0", "--power", "300", "--real-weather", "false"]
