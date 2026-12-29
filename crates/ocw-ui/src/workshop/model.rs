@@ -806,8 +806,29 @@ impl Workshop {
             self.aspect = ctx.size.x / ctx.size.y;
             self.side = ocw_render::workshop_page::side_share(ctx.size);
         }
+        // While the account answers no question is open: one that stayed open
+        // under the wait would pay a second time with the next *Yes*.
+        if ctx.waiting
+            && let Some(o) = &mut self.page
+            && o.ask.take().is_some()
+        {
+            o.mark = Target::Buy;
+        }
         let mut out = Vec::new();
+        // With an account: the question was answered in this frame, and what
+        // came with it was meant for it.
+        let mut answered = false;
         for a in acts {
+            if answered
+                && matches!(
+                    a,
+                    Act::Action
+                        | Act::Confirm
+                        | Act::Press(Target::Buy | Target::Sell | Target::Yes)
+                )
+            {
+                continue;
+            }
             if self.swap.is_some() {
                 // The swap plays out; input waits, and *Go Ride!* is kept.
                 if matches!(a, Act::GoRide | Act::Press(Target::GoRide)) {
@@ -819,7 +840,9 @@ impl Workshop {
             if self.cam.flying_in() && !matches!(a, Act::Point(_)) {
                 self.cam.finish();
             }
+            let asked = self.page.as_ref().is_some_and(|o| o.ask.is_some());
             let o = self.act(*a, ctx);
+            answered |= asked && !ctx.undo && !self.later.is_empty();
             out.append(&mut self.later);
             out.extend(o);
         }

@@ -320,6 +320,32 @@ fn the_accounts_answer_is_waited_for_and_read() {
     assert!(frames(&world, &w));
 }
 
+/// Regression (a purchase was paid twice): pressing on – *Yes*, *Buy* and
+/// *Yes* in one frame, or *Buy* before the wait shows – opens no question that
+/// outlives the wait, so nothing pays again when the account has answered.
+#[test]
+fn pressing_on_leaves_no_question_for_after_the_answer() {
+    let (mut world, mut w) = on(RowId::Wheels, None, 5000);
+    world.undo = false;
+    let asks = |world: &World, w: &Workshop| {
+        let b = view(world, w).buy;
+        b.is_some_and(|b| b.buttons.iter().any(|b| b.target == Target::Yes))
+    };
+    world.step(&mut w, &[Act::Right, Act::Confirm, Act::Action]);
+    assert!(asks(&world, &w));
+    let on_and_on = [Target::Yes, Target::Buy, Target::Yes, Target::Buy].map(Act::Press);
+    assert_eq!(lines(world.step(&mut w, &on_and_on)).len(), 1, "one line");
+    assert!(!asks(&world, &w));
+    // A question that was there as the wait began.
+    world.step(&mut w, &[Act::Action]);
+    assert!(asks(&world, &w));
+    world.waiting = true;
+    world.step(&mut w, &[]);
+    world.waiting = false;
+    assert!(!asks(&world, &w), "gone with the wait");
+    assert!(world.step(&mut w, &[Act::Press(Target::Yes)]).is_empty());
+}
+
 /// A part of another bike: its picture says so, the box names the bike, a
 /// press takes nothing, the button is *Move it here*.
 #[test]

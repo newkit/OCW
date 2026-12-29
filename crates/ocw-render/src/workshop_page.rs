@@ -2248,14 +2248,14 @@ mod tests {
             let mut app = panel_app(size, k);
             let p = long_page();
             show(&mut app, &p);
-            let tab = at(&mut app, Target::Tab(1)).center();
+            let value = at(&mut app, Target::Value(0)).center();
             app.world_mut().resource_mut::<WorkshopView>().under_menu = true;
             frames(&mut app, 4);
             assert_eq!(placed(&mut app), [], "{size}");
-            assert_eq!(tap(&mut app, tab), [], "{size}");
+            assert_eq!(tap(&mut app, value), [], "{size}");
             app.world_mut().resource_mut::<WorkshopView>().under_menu = false;
             frames(&mut app, 4);
-            assert_eq!(at(&mut app, Target::Tab(1)).center(), tab, "{size}");
+            assert_eq!(at(&mut app, Target::Value(0)).center(), value, "{size}");
         }
     }
 
