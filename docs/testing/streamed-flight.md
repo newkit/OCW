@@ -10,6 +10,149 @@ It samples the same spline between seconds 54 and 68, then flies those
 1,216 metres in 89 seconds. This checks how a slower approach affects
 the time available to prepare the next stand of trees.
 
+## Comparison with main
+
+A is main at `91f4385ee`. B adds the performance changes in this branch.
+Both builds include the HUD and graph changes in 13.19.
+In 14 minutes of flight per build, the number of frames over 1/30 s
+fell from 53 to six. The largest gain was in the long frames. On High
+at 8 km, the median frame took 0.43 ms longer.
+
+I used a Radeon RX 7700S with RADV (Mesa 26.3.2, Vulkan) in fullscreen
+on 29 December 2026. The display ran at 2560 × 1600 physical pixels
+and 165 Hz. `perf.json` reports 1920 × 1200 logical pixels.
+
+Each pass contributes 70 seconds of continuous flight. The table gives
+averages of per-pass rates and frame statistics. Times are milliseconds.
+The two rightmost columns count all frames over 1/60 s and 1/30 s.
+The game recorded GPU timestamps for all 204,852 frames.
+
+| Route and preset | Build | Passes | FPS | p50 | p95 | p99 | Over 16.67 | Over 33.33 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Valley, High, 8 km | A | 4 | 104.59 | 10.75 | 14.93 | 21.76 | 835 | 26 |
+| Valley, High, 8 km | B | 4 | 106.84 | 11.18 | 14.39 | 15.28 | 100 | 3 |
+| Valley, Low, 8 km | A | 2 | 207.62 | 4.66 | 5.90 | 7.54 | 13 | 0 |
+| Valley, Low, 8 km | B | 2 | 210.26 | 4.64 | 5.64 | 6.83 | 0 | 0 |
+| Valley, High, 120 km | A | 2 | 88.60 | 11.81 | 16.27 | 23.38 | 579 | 12 |
+| Valley, High, 120 km | B | 2 | 90.17 | 11.86 | 14.00 | 18.41 | 194 | 3 |
+| Crest, High, 8 km | A | 2 | 122.44 | 5.88 | 14.52 | 17.84 | 214 | 5 |
+| Crest, High, 8 km | B | 2 | 124.51 | 5.90 | 14.42 | 15.04 | 17 | 0 |
+| Valley, High, 8 km, VSync | A | 2 | 96.97 | 11.97 | 15.25 | 22.80 | 465 | 10 |
+| Valley, High, 8 km, VSync | B | 2 | 99.81 | 12.02 | 14.15 | 15.15 | 49 | 0 |
+
+The first High block ran A, B, B, A and the second B, A, A, B.
+The Low and VSync blocks used B, A, A, B. The crest and 120 km blocks
+used A, B, B, A. I left VSync off except in the last block.
+
+Across the eight High passes at 8 km, the p99 values were 21.54–21.98 ms
+on A and 15.23–15.36 ms on B. Each build flew for 280 measured seconds.
+Of those intervals, 107 on A and 206 on B had no frame longer than
+1/60 s. Adding up only the time beyond that limit gives 4.09 seconds
+on A and 0.29 seconds on B. The main thread handled 32 tile jobs per
+pass. Their mean total time went from 125.00 to 50.24 ms and their
+mean longest job from 8.71 to 2.24 ms.
+
+The individual frame median got worse in all four High pairs. Short
+and long frames alternate frequently. The fraction in the 6–10 ms
+range fell from 9.84% to 7.22% and the fraction between 10 ms and
+1/60 s rose from 48.90% to 52.56%. As a check on that pattern, the
+median of rolling two-frame averages moved from 9.24 to 9.20 ms.
+The table uses the individual frames and includes every stall.
+
+At 8 km on High, three frames on B still exceeded 1/30 s, all in one
+pass at 29.415, 29.575 and 49.650 seconds. The longest took 41.97 ms,
+with 4.67 ms in the main schedules and 11.52 ms in the matching GPU
+sample. Those counters leave part of the interval unexplained.
+Both builds compiled a prepass pipeline at about 28.3 seconds on
+each pass. None of the frames longer than 1/60 s fell within one
+frame of that event.
+
+Time on the GPU changed little. The mean of the per-pass GPU medians
+went from 9.12 to 9.08 ms. Opaque drawing accounted for 5.75 and
+5.71 ms respectively. The average peak VRAM reading was 2,161 MiB on
+A and 2,121 MiB on B, both above the 1,536 MiB target. The two Low
+passes per build met every built-in target, though their average
+peak VRAM rose from 1,434 to 1,501 MiB.
+
+Across all five scenarios there were 49 stretches of at least two
+consecutive frames over 1/60 s on A and none on B. In the 120 km test,
+B still had a p99 above 1/60 s and used another 37 MiB of peak VRAM
+on average. Both builds had the same requested distance. The test
+does not measure the cost of increasing that distance.
+
+I sampled the hardware once per second from 43 to 111 seconds after
+launch. On High at 8 km, the application averaged 2.52 CPU cores on
+both builds. The GPU was busy 98.49% and 99.96% of the time on average,
+at 70.7 and 71.8 W of board power. The GPU readings include desktop
+activity. The results describe one machine and a warm world cache.
+
+## Where the CPU spent time at the crest
+
+Four extra High flights at 8 km ran in A, B, B, A order with
+gperftools at 379 Hz per thread. Sampling ran for 13.09 seconds,
+starting 84.55–84.56 seconds after launch. I excluded these flights
+from the frame comparison. The table gives the fraction of CPU samples
+whose stack included each function, over 28,458 samples on A and
+29,266 on B. Nested calls overlap. Optimisation can also inline a
+function into its caller.
+
+| CPU work | A | B |
+| --- | ---: | ---: |
+| `close_plants::close_plants` in the game update | 5.08% | 0.25% |
+| `close_plants::build_close` on all threads | 3.14% | 2.04% |
+| Bevy `allocate_and_free_meshes` | 3.55% | 0.92% |
+| `light_grid` | 12.92% | 12.96% |
+| `package::build_tile` | 10.42% | 10.70% |
+| ↳ `package::tile_road_meshes_as` | 7.29% | 7.54% |
+| ↳ `junction_mesh::drawn` | 3.68% | 3.79% |
+| Bevy `ui_layout_system` | 3.64% | 3.95% |
+
+On B, 3.37% of samples included the worker closure in `build_ahead`.
+Moving work off the game thread helps when the foreground can use the
+result before its deadline. Total CPU samples did not fall.
+
+The light grid deliberately spends a fraction of a thread updating
+probes. Faster probes can improve coverage within that budget without
+improving frame rate. A useful next test would compare time waiting
+for a road tile with the cost of constructing its junctions. For
+steady frame rate, the GPU’s opaque pass warrants a separate test.
+
+## Checking the mesh upload counter
+
+The game samples the last completed render in `frame_load::read_load`.
+The two loops run concurrently. Reading once per game update can skip
+a slow render and repeat another one. Summing `mesh_mb` across frames
+therefore gave a misleading result.
+
+I checked this with four additional High flights at 8 km in A, B, B, A
+order. I excluded them from the release timings. In both builds I
+logged `bevy::render::mesh::upload_count::last()` next to
+`gpu_frames::set_app_frame` in `ocw_ui::perf::GpuTimesPlugin`. At
+extraction of frame N + 1 the previous render has finished. I assigned
+that observation to N and verified one observation for each of the
+29,628 measured frames. I ignored the startup and recorder reset
+outside the interval, which can reuse an index.
+
+| Mean per 70 s at 8 km | A | B |
+| --- | ---: | ---: |
+| Sum of ordinary `mesh_mb` samples, MiB | 1,563 | 3,056 |
+| Vertex and index bytes at handoff, MiB | 3,834 | 3,860 |
+| Meshes handled by the allocator | 2,266 | 2,270 |
+| Total time in the mesh allocator, ms | 3,173 | 782 |
+| p99 allocator time per frame, ms | 11.02 | 3.27 |
+| Bytes copied when growing slabs, MiB | 372 | 425 |
+
+The handoff shows 0.7% more mesh data and 75% less time inside the
+allocator. Slab copies increased by 14%. These are Bevy’s counts.
+They do not measure physical bus traffic. The allocator runs on the
+render thread, so its saving can overlap other work.
+
+Of the renders with at least 10 MiB of meshes, 200 of 223 on A and
+90 of 226 on B had no matching sample in either of the next two game
+updates. I compared mesh count, mesh and image bytes, allocator time
+and slab sizes at the recorder’s precision. Use the indexed GPU times
+and the wall-clock frame times for the comparison above.
+
 ## Repeating a pass
 
 Build each revision with `cargo build --locked --release -p ocw-desktop`.
