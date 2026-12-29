@@ -402,6 +402,24 @@ fn eye_of(
         .map(GlobalTransform::translation)
 }
 
+/// Prepare a close mesh on a worker. At speed, a new tree in the
+/// need margin can enter view within a handful of frames. Don't queue
+/// it behind a full terrain tile when there are enough compute threads
+/// for the frame too. Hidden and stale meshes can wait.
+fn build_ahead(plants: &Arc<NearPlants>, want: &[u32], urgent: bool) -> Task<TreeArrays> {
+    let plants = plants.clone();
+    let members = want.to_vec();
+    let build = async move { TreeArrays::for_upload(build_close(&plants, &members)) };
+    if urgent
+        && !cfg!(target_arch = "wasm32")
+        && let Some(pool) = bevy::tasks::ComputeTaskPool::try_get()
+        && pool.thread_num() > MAX_TASKS
+    {
+        return pool.spawn(build);
+    }
+    AsyncComputeTaskPool::get().spawn(build)
+}
+
 /// Chooses the close trees and builds the chunks' close meshes (Update,
 /// after `vegetation::lazy_plants`); [`close_view`] hands the radii to the
 /// tree materials. A rebuilt tile still hidden ([`crate::tile_swap`]) gets
@@ -531,12 +549,6 @@ pub fn close_plants(
     };
     let mut started = closes.iter().filter(|c| c.pending.is_some()).count();
     let (mut drawn, mut n_meshes, mut mesh_trees) = (0, 0, 0);
-    let spawn_build = |plants: &Arc<NearPlants>, want: &[u32]| {
-        let plants = plants.clone();
-        let w = want.to_vec();
-        AsyncComputeTaskPool::get()
-            .spawn(async move { TreeArrays::for_upload(build_close(&plants, &w)) })
-    };
     for (e, _, lazy, child, parent) in &chunks {
         if lazy.far {
             continue;
@@ -599,9 +611,10 @@ pub fn close_plants(
                         .count();
                     // Ahead: a tree near `R` is missing, or many in it are
                     // no longer wanted.
-                    if !covers(&cm.members) || stale > 32.max(cm.members.len() / 2) {
+                    let missing = !covers(&cm.members);
+                    if missing || stale > 32.max(cm.members.len() / 2) {
                         started += 1;
-                        let task = spawn_build(&lazy.plants, &want);
+                        let task = build_ahead(&lazy.plants, &want, missing && !hidden);
                         cm.pending = Some((want, task));
                     }
                 }
@@ -647,7 +660,8 @@ pub fn close_plants(
                 } else {
                     bundle.insert(close_count(0));
                     started += 1;
-                    let task = spawn_build(&lazy.plants, &want);
+                    let urgent = !hidden && !need.is_empty() && started <= MAX_TASKS;
+                    let task = build_ahead(&lazy.plants, &want, urgent);
                     cm.pending = Some((want, task));
                 }
                 mesh_trees += cm.members.len();

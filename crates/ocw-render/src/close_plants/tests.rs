@@ -483,3 +483,44 @@ fn a_jump_draws_the_basic_models_for_its_frame() {
     assert_eq!(drawn_radii(&state, Some(at), far), (0.0, 0.0));
     assert_eq!(drawn_radii(&state, None, at), (0.0, 0.0));
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn urgent_and_background_builds_keep_the_requested_members() {
+    use bevy::tasks::{ComputeTaskPool, TaskPool, block_on};
+
+    AsyncComputeTaskPool::get_or_init(TaskPool::new);
+    ComputeTaskPool::get_or_init(TaskPool::new);
+    let mut group = NearPlants::default();
+    for (i, sp) in CLOSE_SPECIES.into_iter().enumerate() {
+        group.plants.push(NearPlant {
+            sp,
+            at: at(Vec3::X * (i as f32 * 7.0), 0.3),
+            look: PlantLook::SUMMER,
+        });
+    }
+    let plants = Arc::new(group);
+    let members = [0, 2];
+    let direct = TreeArrays::of(build_close(&plants, &members));
+    let jobs = [false, true].map(|urgent| build_ahead(&plants, &members, urgent));
+    drop(plants);
+    let bytes = |a: TreeArrays| {
+        std::iter::once(a.mesh)
+            .chain(a.thin)
+            .map(|arrays| {
+                let mesh = arrays.mesh();
+                (
+                    mesh.create_packed_vertex_buffer_data(),
+                    mesh.get_index_buffer_bytes().unwrap().to_vec(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let info = direct.info;
+    let expected = bytes(direct);
+    for job in jobs {
+        let result = block_on(job);
+        assert_eq!(result.info, info);
+        assert_eq!(bytes(result), expected);
+    }
+}
