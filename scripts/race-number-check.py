@@ -188,8 +188,8 @@ def main():
                 if page.get("title") != "Jersey":
                     return None
                 names = page.get("targets") or {}
-                mark = page.get("mark")
-                return mark if mark in names and mark.startswith("value:") else None
+                # (The page's only value: the other is behind "More".)
+                return next((n for n in names if n.startswith("value:")), None)
 
             def open_designer():
                 for _ in range(300):

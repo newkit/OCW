@@ -36,6 +36,11 @@ pub const THUMB_SIZE: UVec2 = UVec2::new(256, 128);
 /// Frames a thumbnail camera renders before it is put away (the first
 /// frames may still wait for meshes and pipelines).
 pub const FRAMES_PER_THUMB: u32 = 40;
+/// Its last frames wait while the graphics card still compiles: a picture
+/// closed before its pipelines were there stayed empty for good.
+pub const SETTLED_FRAMES: u32 = 10;
+/// … but never longer than this many frames (something always compiling).
+pub const MAX_HELD_FRAMES: u32 = 3600;
 /// Thumbnail cameras at a time.
 pub const AT_ONCE: usize = 6;
 /// Thumbnails kept (the least recently used beyond go).
@@ -139,6 +144,8 @@ struct Entry<H> {
     handle: H,
     state: ThumbState,
     used: u64,
+    /// Frames its last ones waited for the pipelines.
+    held: u32,
 }
 
 /// The thumbnails' bookkeeping (pure; `H` is the image handle).
@@ -184,6 +191,7 @@ impl<H: Clone> ThumbCache<H> {
                 handle: handle.clone(),
                 state: ThumbState::Queued,
                 used: self.clock,
+                held: 0,
             },
         );
         self.queue.push_back(key.clone());
@@ -248,12 +256,15 @@ impl<H: Clone> ThumbCache<H> {
     }
 
     /// One frame rendered: the renders that are done now (their cameras
-    /// go).
-    pub fn frame(&mut self) -> Vec<ThumbKey> {
+    /// go). While pipelines are `compiling` the last [`SETTLED_FRAMES`] of a
+    /// render do not count.
+    pub fn frame(&mut self, compiling: bool) -> Vec<ThumbKey> {
         let mut done = Vec::new();
         for (k, e) in &mut self.entries {
             if let ThumbState::Rendering(n) = e.state {
-                if n <= 1 {
+                if compiling && n <= SETTLED_FRAMES && e.held < MAX_HELD_FRAMES {
+                    e.held += 1;
+                } else if n <= 1 {
                     e.state = ThumbState::Done;
                     done.push(k.clone());
                 } else {
@@ -888,7 +899,7 @@ fn render_thumbs(
         CACHE_SIZE
     });
     let setup = thumb_setup(thumbs.on_gl);
-    for key in thumbs.cache.frame() {
+    for key in thumbs.cache.frame(crate::switches::pipelines_pending() > 0) {
         if let Some((ents, _)) = thumbs.jobs.remove(&key) {
             for e in ents {
                 if let Ok(mut c) = commands.get_entity(e) {
@@ -1223,7 +1234,7 @@ mod tests {
         assert_ne!(c.request(&key("stock", 0), &mut make), imgs[0]);
         while !c.start(AT_ONCE).is_empty() {
             for _ in 0..FRAMES_PER_THUMB {
-                c.frame();
+                c.frame(false);
             }
         }
         assert_eq!(c.renders, looks.len() + 3);
@@ -1332,6 +1343,31 @@ mod tests {
     /// Render once, reuse: a second request of the same part and paint
     /// gets the same image and no new render; another paint or part is
     /// its own thumbnail.
+    /// Regression (the pictures of the simple workshop, 2026-12-29: whole
+    /// lines of small pictures empty, still after 90 s): a render waits for
+    /// the pipelines it is drawn with, at most [`MAX_HELD_FRAMES`].
+    #[test]
+    fn a_thumbnail_waits_for_the_graphics_card() {
+        let mut c: ThumbCache<u32> = ThumbCache::default();
+        let k = key("stock", 1);
+        c.request(&k, || 1);
+        c.start(AT_ONCE);
+        for _ in 0..FRAMES_PER_THUMB * 5 {
+            assert!(c.frame(true).is_empty(), "closed while compiling");
+        }
+        for _ in 0..SETTLED_FRAMES - 1 {
+            assert!(c.frame(false).is_empty());
+        }
+        assert_eq!(c.frame(false), vec![k.clone()]);
+        assert_eq!(c.state(&k), Some(ThumbState::Done));
+        // Something that always compiles does not keep the camera for ever.
+        let k = key("stock", 2);
+        c.request(&k, || 2);
+        c.start(AT_ONCE);
+        let n = (0..2 * MAX_HELD_FRAMES).take_while(|_| c.frame(true).is_empty());
+        assert_eq!(n.count() as u32 + 1, FRAMES_PER_THUMB + MAX_HELD_FRAMES);
+    }
+
     #[test]
     fn a_thumbnail_is_rendered_once_and_reused() {
         let mut c: ThumbCache<u32> = ThumbCache::new(16);
@@ -1348,9 +1384,9 @@ mod tests {
         assert_eq!(c.start(AT_ONCE).len(), 1);
         assert_eq!(c.renders, 1);
         for _ in 0..FRAMES_PER_THUMB - 1 {
-            assert!(c.frame().is_empty());
+            assert!(c.frame(false).is_empty());
         }
-        assert_eq!(c.frame(), vec![key("wheel-carbon-50", 0xff0000)]);
+        assert_eq!(c.frame(false), vec![key("wheel-carbon-50", 0xff0000)]);
         assert_eq!(
             c.state(&key("wheel-carbon-50", 0xff0000)),
             Some(ThumbState::Done)
@@ -1382,12 +1418,12 @@ mod tests {
         assert_eq!(first[0].0, key(&format!("m{}", n - 1), 1));
         assert!(c.start(AT_ONCE).is_empty());
         for _ in 0..FRAMES_PER_THUMB {
-            c.frame();
+            c.frame(false);
         }
         assert_eq!(c.rendering(), 0);
         assert_eq!(c.start(AT_ONCE).len(), AT_ONCE);
         for _ in 0..FRAMES_PER_THUMB {
-            c.frame();
+            c.frame(false);
         }
         assert_eq!(c.start(AT_ONCE).len(), 2);
         assert_eq!(c.renders, n);
