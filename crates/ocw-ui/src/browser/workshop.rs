@@ -65,6 +65,9 @@ pub struct Inner {
     /// Natively (the tests): the actions the page would have sent.
     #[doc(hidden)]
     pub sent: Vec<Action>,
+    /// Natively: `Some` holds the answers back; the ids sent meanwhile.
+    #[doc(hidden)]
+    pub held: Option<Vec<u64>>,
 }
 
 impl Inner {
@@ -706,8 +709,13 @@ fn sync(ws: WebWorkshop, _: (String, String, String)) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn act(ws: WebWorkshop, _: (String, String, String), id: u64, action: Action) {
-    ws.lock().sent.push(action);
-    ws.lock().answered(
+    let mut inner = ws.lock();
+    inner.sent.push(action);
+    if let Some(held) = &mut inner.held {
+        held.push(id);
+        return;
+    }
+    inner.answered(
         id,
         Err((true, "the account server needs the browser".into())),
         now_unix_s(),
