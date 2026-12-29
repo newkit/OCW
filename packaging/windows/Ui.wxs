@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The installer's pages (spec 11.7): WiX's own dialogs, in WiX's English and
+  German, in this order
+
+    Welcome > For whom (OcwScopeDlg) > What (CustomizeDlg: Studio, server,
+    desktop shortcut, folder) > Ready (OcwReadyDlg) > progress > Finished
+
+  without a licence page (MIT / Apache-2.0 need no acceptance; the texts are
+  in the folder). Two pages are ours: for whom, because WiX's needs its
+  experimental WixUI_Advanced, and Ready, because WiX's shows the
+  administrator's shield also when it is not needed. An installed version
+  opens Change / Repair (Settings > Apps > Modify); Remove is in Settings,
+  where the page about the rider's data is.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <UI Id="OcwUi">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="9" Bold="yes" />
+      <TextStyle Id="WixUI_Font_Emphasized" FaceName="Segoe UI" Size="8" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+
+      <DialogRef Id="CustomizeDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MaintenanceTypeDlg" />
+      <DialogRef Id="MaintenanceWelcomeDlg" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="VerifyReadyDlg" />
+      <DialogRef Id="WelcomeDlg" />
+
+      <!-- For whom. What is installed already decides: it is updated where
+           it is. -->
+      <Dialog Id="OcwScopeDlg" Width="370" Height="270" Title="!(loc.WelcomeDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="!(loc.ScopeTitle)" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="20" Transparent="yes" NoPrefix="yes" Text="!(loc.ScopeDescription)" />
+        <Control Id="Scope" Type="RadioButtonGroup" X="20" Y="58" Width="330" Height="86" Property="OCWSCOPE" DisableCondition="OCWFOLDERME OR OCWFOLDERALL">
+          <RadioButtonGroup Property="OCWSCOPE">
+            <RadioButton Value="me" X="0" Y="0" Width="320" Height="16" Text="!(loc.ScopeMe)" />
+            <RadioButton Value="all" X="0" Y="60" Width="320" Height="16" Text="!(loc.ScopeAll)" />
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="MeText" Type="Text" X="33" Y="76" Width="310" Height="36" NoPrefix="yes" Text="!(loc.ScopeMeText)" />
+        <Control Id="AllText" Type="Text" X="33" Y="136" Width="310" Height="36" NoPrefix="yes" Text="!(loc.ScopeAllText)" />
+        <Control Id="Installed" Type="Text" X="20" Y="184" Width="330" Height="36" NoPrefix="yes" Hidden="yes" Text="!(loc.ScopeInstalled)" ShowCondition="OCWFOLDERME OR OCWFOLDERALL" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="WelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <!-- Per user is Windows' dual-purpose way (2 and 1): no question
+               for an administrator, %LOCALAPPDATA%\Programs. -->
+          <Publish Property="ALLUSERS" Value="2" Order="1" Condition="OCWSCOPE = &quot;me&quot;" />
+          <Publish Property="MSIINSTALLPERUSER" Value="1" Order="2" Condition="OCWSCOPE = &quot;me&quot;" />
+          <Publish Property="ALLUSERS" Value="1" Order="3" Condition="OCWSCOPE = &quot;all&quot;" />
+          <Publish Property="MSIINSTALLPERUSER" Value="{}" Order="4" Condition="OCWSCOPE = &quot;all&quot;" />
+          <Publish Property="INSTALLFOLDER" Value="[OCWDIRME]" Order="5" Condition="OCWSCOPE = &quot;me&quot;" />
+          <Publish Property="INSTALLFOLDER" Value="[OCWDIRALL]" Order="6" Condition="OCWSCOPE = &quot;all&quot;" />
+          <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="7" />
+          <!-- Again, now in the chosen scope: it looks only there. An
+               installation whose folder is known was found before the first
+               page (InstallUISequence), in its own scope. -->
+          <Publish Event="DoAction" Value="FindRelatedProducts" Order="8" Condition="NOT OCWFOLDERME AND NOT OCWFOLDERALL" />
+          <Publish Event="NewDialog" Value="CustomizeDlg" Order="9" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <!-- Ready. -->
+      <Dialog Id="OcwReadyDlg" Width="370" Height="270" Title="!(loc.WelcomeDlg_Title)" TrackDiskSpace="yes">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="!(loc.VerifyReadyDlgInstallTitle)" />
+        <Control Id="Text" Type="Text" X="25" Y="60" Width="320" Height="40" NoPrefix="yes" Text="!(loc.ReadyText)" />
+        <Control Id="Folder" Type="Text" X="25" Y="104" Width="320" Height="30" NoPrefix="yes" Text="!(loc.ReadyFolder)" />
+        <Control Id="Running" Type="Text" X="25" Y="140" Width="320" Height="40" NoPrefix="yes" Hidden="yes" Text="!(loc.ReadyRunning)" ShowCondition="WIX_UPGRADE_DETECTED" />
+        <Control Id="Install" Type="PushButton" X="212" Y="243" Width="80" Height="17" Default="yes" Text="!(loc.VerifyReadyDlgInstall)" HideCondition="OCWSCOPE = &quot;all&quot;" DisableCondition="OCWSCOPE = &quot;all&quot;">
+          <Publish Event="EndDialog" Value="Return" Condition="OutOfDiskSpace &lt;&gt; 1" />
+          <Publish Event="SpawnDialog" Value="OutOfDiskDlg" Condition="OutOfDiskSpace = 1" />
+        </Control>
+        <Control Id="InstallShield" Type="PushButton" ElevationShield="yes" X="212" Y="243" Width="80" Height="17" Hidden="yes" Disabled="yes" Text="!(loc.VerifyReadyDlgInstall)" ShowCondition="OCWSCOPE = &quot;all&quot;" EnableCondition="OCWSCOPE = &quot;all&quot;" DefaultCondition="OCWSCOPE = &quot;all&quot;">
+          <Publish Event="EndDialog" Value="Return" Condition="OutOfDiskSpace &lt;&gt; 1" />
+          <Publish Event="SpawnDialog" Value="OutOfDiskDlg" Condition="OutOfDiskSpace = 1" />
+        </Control>
+        <Control Id="Back" Type="PushButton" X="156" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="CustomizeDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <!-- The way through a new installation or an upgrade. -->
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="OcwScopeDlg" Condition="NOT Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="OcwScopeDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Next" Event="NewDialog" Value="OcwReadyDlg" Order="1" Condition="NOT Installed" />
+      <!-- Settings > Apps > Modify. -->
+      <Publish Dialog="CustomizeDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed" />
+      <Publish Dialog="CustomizeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2" Condition="Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="CustomizeDlg" Order="1" Condition="WixUI_InstallMode = &quot;Change&quot;" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="WixUI_InstallMode &lt;&gt; &quot;Change&quot;" />
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="ChangeButton" Event="NewDialog" Value="CustomizeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="StartGame" Order="1"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+    </UI>
+    <UIRef Id="WixUI_Common" />
+
+    <!-- The two folders the page offers: the one given on the command line,
+         the installed version's, else the usual one. -->
+    <SetProperty Action="DirMeUsual" Id="OCWDIRME" Value="[LocalAppDataFolder]Programs\Open Cycling World\" Before="CostFinalize" Sequence="ui" Condition="1" />
+    <SetProperty Action="DirMeThere" Id="OCWDIRME" Value="[OCWFOLDERME]" After="DirMeUsual" Sequence="ui" Condition="OCWFOLDERME" />
+    <SetProperty Action="DirMeGiven" Id="OCWDIRME" Value="[INSTALLFOLDER]" After="DirMeThere" Sequence="ui" Condition="INSTALLFOLDER" />
+    <SetProperty Action="DirAllUsual" Id="OCWDIRALL" Value="[%ProgramW6432]\Open Cycling World\" After="DirMeGiven" Sequence="ui" Condition="1" />
+    <SetProperty Action="DirAllThere" Id="OCWDIRALL" Value="[OCWFOLDERALL]" After="DirAllUsual" Sequence="ui" Condition="OCWFOLDERALL" />
+    <SetProperty Action="DirAllGiven" Id="OCWDIRALL" Value="[INSTALLFOLDER]" After="DirAllThere" Sequence="ui" Condition="INSTALLFOLDER" />
+  </Fragment>
+</Wix>

@@ -1,0 +1,50 @@
+[package]
+name = "ocw-uninstall"
+description = "Open Cycling World – uninstaller (what happens to the rider's data; spec 11.7)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Small on purpose: this program deletes files. It reads a downloaded
+# world's manifest and compares the files with it, and asks the system for
+# the folders (Windows only) – no `dirs`, no environment variables, no
+# configuration.
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The logo as the exe's icon and the version block (spec 11.3).
+[build-dependencies]
+ocw-winres.workspace = true
+
+[dev-dependencies]
+# The apps' own list of the rider's folders (`home`), to hold the table against.
+ocw-worldstore.workspace = true
+ocw-world.workspace = true
+tempfile = "3"
+
+# As in ocw-desktop: unsafe only in the Windows calls (`win`).
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
