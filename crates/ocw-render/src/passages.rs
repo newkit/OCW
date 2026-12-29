@@ -50,6 +50,8 @@ const ROOF_M: f64 = 0.5;
 /// The deck's underside and the terrain's cut reach this far into the walls
 /// (m; nothing is seen through at their corners).
 const INTO_WALL_M: f64 = 0.1;
+/// A wall this far inside another way's edge stands on its lane (m).
+const LANE_IN_M: f64 = 0.2;
 
 /// The terrain's height at (x, z).
 type Ground<'a> = dyn Fn(f32, f32) -> Option<f32> + 'a;
@@ -575,6 +577,20 @@ pub fn opening_mesh(
                 }
                 let v = |q: [f64; 2], y: f32| Vec3::new(q[0] as f32, y, q[1] as f32);
                 let (fa, fb) = (a.y as f32 - FOOT_M, b.y as f32 - FOOT_M);
+                // Nor does one stand on the lane of any other way there: a
+                // road running down beside a tunnel's mouth (Tenerife, the
+                // garage of way 1243716303).
+                let on_lane = |q: [f64; 2], lo: f32, hi: f32| {
+                    let span = (f64::from(lo + FOOT_M) + 0.1, f64::from(hi));
+                    t.ways.stands_in(q, span, -LANE_IN_M, &|e| e != p.edge)
+                };
+                let mid = [0, 1].map(|k| (qa[k] + qb[k]) / 2.0);
+                if on_lane(qa, fa, ta)
+                    || on_lane(qb, fb, tb)
+                    || on_lane(mid, fa.min(fb), ta.max(tb))
+                {
+                    continue;
+                }
                 let (sa, sb) = (a.s as f32, b.s as f32);
                 wall_quad(
                     m,
@@ -653,7 +669,7 @@ mod check;
 #[cfg(not(target_arch = "wasm32"))]
 pub use check::{CLOSED, FORK, LOW, NO_GAP, TUBES, measure_passages, sweep};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use check::{bridge_parts, tunnel_structures};
+pub(crate) use check::{PassageSweep, bridge_parts, tunnel_structures};
 
 #[cfg(test)]
 mod tests;

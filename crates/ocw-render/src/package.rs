@@ -420,7 +420,7 @@ pub fn frame_transform(f: &Frame) -> Transform {
 pub type Keep<'a> = Option<&'a (dyn Fn([f64; 2]) -> bool + Sync)>;
 
 /// Mesh arrays of one tile (built off the main thread).
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct MeshArrays {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,

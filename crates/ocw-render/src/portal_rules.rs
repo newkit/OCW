@@ -30,6 +30,17 @@ pub const ON_ROAD: &str = "portal.on_road";
 /// Another tunnel's tube standing on the road in front of a portal (twin
 /// tunnels in each other as mapped; listed, spec 4.8.6 Q2).
 pub const TUBES: &str = "portal.tubes";
+/// The tube's outside in the open behind a portal's frame, with the earth
+/// drawn over it ([`crate::portal_earth`]); `value` in m², `samples` what the
+/// terrain alone leaves. Listed from
+/// [`BARE_LEAST_M2`] (another road over or right beside the tube leaves the
+/// earth no room).
+pub const BARE: &str = "portal.bare";
+/// The earth over a tunnel's end that ends in the air, or a wall beside the
+/// frame far down a cliff ([`crate::portal_earth::rims`]); `value` in m.
+pub const RIM: &str = "portal.rim";
+/// Less than this is the seam at the frame (m²).
+pub const BARE_LEAST_M2: f64 = 3.0;
 /// Looked for this high over and deep under the road (m), up to this far
 /// beside its edge's inside.
 const LAYER_M: f32 = 0.5;
@@ -258,10 +269,13 @@ const AHEAD_M: f64 = 4.0;
 
 /// Where the floor or the walls a portal draws (`structure`) lie over the
 /// road's surface (`road`) in front of mouth `m`: how many of the places
-/// looked at, and the worst with its height (m) and whose it is.
+/// looked at, and the worst with its height (m) and whose it is. `out`: the
+/// way out of its frame as drawn ([`drawn_out`]); behind the frame the
+/// lining's floor is the road.
 fn over_the_road(
     m: &Mouth,
     width: f64,
+    out: [f64; 2],
     structure: &[(u32, Vec<[Vec3; 3]>)],
     road: &[[Vec3; 3]],
 ) -> (usize, Option<(Vec3, f32, u32)>) {
@@ -290,7 +304,9 @@ fn over_the_road(
                 );
                 // (Where a road turns off right at the portal, its inner
                 // side passes behind the frame.)
-                if along(m, o) < 0.05 {
+                let p0 = m.road[0].p;
+                let from = [f64::from(o.x) - p0[0], f64::from(o.z) - p0[1]];
+                if along(m, o).min(from[0] * out[0] + from[1] * out[1]) < 0.05 {
                     continue;
                 }
                 let highest = structure
@@ -366,6 +382,16 @@ fn in_front(mouths: &[Mouth], v: &[Vec3; 3]) -> bool {
     })
 }
 
+/// The way out of mouth `m` of `t` as its frame is drawn: where the road
+/// bends at the portal its plane stands between the two directions
+/// ([`crate::tunnel_mesh::axis_point_at`]), a few degrees off the mouth's.
+fn drawn_out(t: &PackageTunnel, m: &Mouth) -> [f64; 2] {
+    let r = crate::tunnel_mesh::axis_point_at(&t.axis(), m.s).right;
+    let d = [f64::from(r.y), -f64::from(r.x)];
+    let on = (m.road.first()).is_none_or(|x| d[0] * x.dir[0] + d[1] * x.dir[1] >= 0.0);
+    if on { d } else { d.map(|v| -v) }
+}
+
 /// How far `p` lies in front of `m`'s plane (m).
 fn along(m: &Mouth, p: Vec3) -> f64 {
     m.road.first().map_or(0.0, |x| {
@@ -420,9 +446,20 @@ pub fn measure_portals(
     pkg: &WorldPackage,
     tiles: Option<&BTreeSet<TileKey>>,
 ) -> (RuleReport, usize) {
-    let Some(g) = pkg.graph.as_deref().filter(|_| pkg.look.tunnels.is_some()) else {
+    let Some((sweep, count)) = portal_sweep(pkg, tiles) else {
         return Default::default();
     };
+    let r = crate::road_rules::measure_each(pkg, &[sweep]).pop();
+    (r.unwrap_or_default(), count)
+}
+
+/// [`measure_portals`] as one of several sweeps, and how many portals there
+/// are; none without any.
+pub(crate) fn portal_sweep<'a>(
+    pkg: &'a WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+) -> Option<(crate::road_rules::Sweep<'a>, usize)> {
+    let g = (pkg.graph.as_deref()).filter(|_| pkg.look.tunnels.is_some())?;
     let size = f64::from(pkg.tile_size_m);
     let ways: Vec<u32> = (0..g.edges.len() as u32)
         .filter(|&i| g.edges[i as usize].tunnel && g.edges[i as usize].points.len() >= 2)
@@ -454,10 +491,18 @@ pub fn measure_portals(
     let count = portals.values().map(Vec::len).sum();
     let keys: BTreeSet<TileKey> = portals.keys().copied().collect();
     if keys.is_empty() {
-        return (RuleReport::default(), 0);
+        return None;
     }
-    let ground = |x: f64, z: f64| pkg.surface_height(x, z);
-    let report = crate::road_rules::measure_with(pkg, Some(&keys), &|c, pj, out| {
+    let ground = move |x: f64, z: f64| pkg.surface_height(x, z);
+    let pj = crate::junction_mesh::PackageJunctions::new(pkg);
+    let mut earths: HashMap<u32, crate::portal_earth::Earth> = HashMap::new();
+    for &(i, _) in portals.values().flatten() {
+        let (t, _) = &all.drawn[&i];
+        earths
+            .entry(i)
+            .or_insert_with(|| crate::portal_earth::earth(pkg, pj.as_ref(), i, t));
+    }
+    let sweep = crate::road_rules::Sweep::new(Some(&keys), move |c, pj, out| {
         // The openings under other roads near the tile.
         let openings: Vec<_> = pj
             .map(|pj| {
@@ -485,7 +530,10 @@ pub fn measure_portals(
             let mut structure: Vec<(u32, Vec<[Vec3; 3]>)> = Vec::new();
             let mut tubes = structure.clone();
             for (j, (t, _)) in &near {
-                let m = t.meshes(0);
+                let mut m = t.meshes(0);
+                if let Some(e) = earths.get(j) {
+                    m.tube.append(e.face.clone());
+                }
                 for part in [&m.tube, &m.lit] {
                     let from = tris.len();
                     tris.extend(part.indices.as_chunks::<3>().0.iter().filter_map(|x| {
@@ -511,8 +559,56 @@ pub fn measure_portals(
                 }
             });
             let e = &g.edges[i as usize];
+            let [before, bare] = crate::portal_earth::bare_m2(pkg, t, m, &earths[&i]);
+            if before.max(bare) >= BARE_LEAST_M2 {
+                let x = &m.road[0];
+                out.push(RuleFinding {
+                    key: BARE,
+                    at: [x.p[0], x.road_y, x.p[1]],
+                    value: bare as f32,
+                    samples: before.round() as usize,
+                    tile: c.key,
+                    who: Who::Edge(i),
+                    other: None,
+                    note: format!(
+                        "the portal at {:.1} m of way {}: {bare:.0} m² of the tube in the open behind it ({before:.0} m² over the terrain alone)",
+                        m.s, e.osm_way
+                    ),
+                });
+            }
+            // (Each at its nearest mouth.)
+            let nearest = |p: [f64; 3]| {
+                let far = |m: &Mouth| {
+                    let q = m.road[0].p;
+                    (q[0] - p[0]).hypot(q[1] - p[2])
+                };
+                (0..t.mouths.len())
+                    .filter(|&o| roofed(t.mouths[o].kind) && !t.mouths[o].road.is_empty())
+                    .min_by(|&a, &b| far(&t.mouths[a]).total_cmp(&far(&t.mouths[b])))
+            };
+            let mut rims = crate::portal_earth::rims(pkg, t, &earths[&i]);
+            rims.retain(|r| nearest(r.0) == Some(k));
+            if let Some(&(at, over)) = rims.first() {
+                out.push(RuleFinding {
+                    key: RIM,
+                    at,
+                    value: over as f32,
+                    samples: rims.len(),
+                    tile: c.key,
+                    who: Who::Edge(i),
+                    other: None,
+                    note: format!(
+                        "the portal at {:.1} m of way {}: the earth over it ends {over:.1} m over the ground ({} places)",
+                        m.s,
+                        e.osm_way,
+                        rims.len()
+                    ),
+                });
+            }
             for (key, parts) in [(ON_ROAD, &structure), (TUBES, &tubes)] {
-                let (n, Some((p, by, whose))) = over_the_road(m, t.width, parts, &surface) else {
+                let (n, Some((p, by, whose))) =
+                    over_the_road(m, t.width, drawn_out(t, m), parts, &surface)
+                else {
                     continue;
                 };
                 let other = (whose != i).then(|| g.edges[whose as usize].osm_way);
@@ -590,7 +686,7 @@ pub fn measure_portals(
             });
         }
     });
-    (report, count)
+    Some((sweep, count))
 }
 
 #[cfg(test)]

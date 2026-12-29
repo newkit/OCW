@@ -229,17 +229,15 @@ struct Lie {
 
 /// [`Lie`] of edge `ei` `s` metres along it; `None`: they are clear of each
 /// other.
-fn lie(
-    g: &RoadGraph,
-    heights: Heights,
-    (ei, s): (usize, f64),
-    other: &Other,
-    c: P2,
-    d: P2,
-) -> Option<Lie> {
-    let fi = other.edge;
+fn lie(r: &Roads, (ei, s): (usize, f64), other: &Other, c: P2, d: P2) -> Option<Lie> {
+    let (g, heights, fi) = (r.g, r.heights, other.edge);
     let (e, f) = (&g.edges[ei], &g.edges[fi]);
     let (q, sf, df) = nearest(f, &other.cum, c)?;
+    // (Beside a tube it is the open road's edge that gives way: the tube is
+    // drawn whole.)
+    if !r.under_sky(ei, s) {
+        return None;
+    }
     let cos = dot(d, df).abs();
     if cos < ALONG_DEG.to_radians().cos() {
         return None;
@@ -288,15 +286,15 @@ fn share(e: &Edge, wants: &[[f64; 2]], s: f64, side: usize) -> f64 {
 /// What edge `ei` needs beside `other` `s` metres along it, where its centre
 /// line is at `c` running along `d`; `None`: they are clear of each other.
 fn need(
-    g: &RoadGraph,
-    heights: Heights,
+    r: &Roads,
     wants: Wants,
     whole: Whole,
     (ei, s, own_whole): (usize, f64, &OnceCell<Vec<(f64, f64)>>),
     other: &Other,
     (c, d): (P2, P2),
 ) -> Option<Need> {
-    let l = lie(g, heights, (ei, s), other, c, d)?;
+    let g = r.g;
+    let l = lie(r, (ei, s), other, c, d)?;
     let (e, f) = (&g.edges[ei], &g.edges[other.edge]);
     let (up, want) = (l.up_m, l.want_m);
     // What each can give: down to its lanes, nothing at a mouth.
@@ -344,11 +342,17 @@ fn need(
     })
 }
 
+/// The tunnels, by edge, with their stretches that lie under the open sky
+/// ([`crate::tunnels::TunnelSections::sky_spans`]).
+pub type Open = std::collections::HashMap<usize, Vec<(f64, f64)>>;
+
 /// Whether edge `e` takes part: a road with a height that is drawn as a
-/// strip of its own (no tunnel, no path drawn as a road's side band).
-fn usable(g: &RoadGraph, band: &[bool], e: usize) -> bool {
+/// strip of its own (a tunnel on its stretches under the open sky, no path
+/// drawn as a road's side band).
+fn usable(r: &Roads, e: usize) -> bool {
+    let (g, band) = (r.g, r.band);
     let x = &g.edges[e];
-    !x.tunnel
+    (!x.tunnel || r.open.contains_key(&e))
         && x.from != x.to
         && x.points.len() >= 2
         && !x.profile.is_empty()
@@ -365,14 +369,24 @@ pub struct Roads<'a> {
     /// The edges at each vertex: the edge going on at a way split is the
     /// same road.
     pub degree: &'a [usize],
+    /// The tunnels with their stretches under the open sky.
+    pub open: &'a Open,
     pub heights: Heights<'a>,
+}
+
+impl Roads<'_> {
+    /// Whether edge `e` lies under the open sky `s` metres along it.
+    fn under_sky(&self, e: usize, s: f64) -> bool {
+        !self.g.edges[e].tunnel
+            || (self.open.get(&e)).is_some_and(|l| l.iter().any(|x| x.0 <= s && s <= x.1))
+    }
 }
 
 /// The roads that may lie beside edge `ei`, with the box round each it is
 /// looked for in.
 fn others(r: &Roads, ei: usize) -> Vec<(Other, P2, P2)> {
-    let Roads { g, band, .. } = *r;
-    if !usable(g, band, ei) {
+    let g = r.g;
+    if !usable(r, ei) {
         return Vec::new();
     }
     let e = &g.edges[ei];
@@ -389,7 +403,7 @@ fn others(r: &Roads, ei: usize) -> Vec<(Other, P2, P2)> {
     r.grid
         .near(lo, hi)
         .into_iter()
-        .filter(|&f| f != ei && usable(g, band, f))
+        .filter(|&f| f != ei && usable(r, f))
         .filter(|&f| {
             let x = &g.edges[f];
             ![e.from, e.to].into_iter().any(|v| {
@@ -447,7 +461,7 @@ pub fn wants(r: &Roads, ei: usize) -> Vec<[f64; 2]> {
     let e = &r.g.edges[ei];
     let cands = others(r, ei);
     let asked = along(e, &cands, |f, s, c, d| {
-        let l = lie(r.g, r.heights, (ei, s), f, c, d)?;
+        let l = lie(r, (ei, s), f, c, d)?;
         let x = &r.g.edges[f.edge];
         let spare = x.width_m - keep_m(x);
         if l.want_m - spare - (e.width_m - keep_m(e)) > room_m(l.up_m) - THIN_M {
@@ -496,7 +510,7 @@ pub fn needs(r: &Roads, wants: Wants, whole: Whole, ei: usize) -> Vec<Vec<Need>>
     let own_whole = OnceCell::new();
     along(&r.g.edges[ei], &others(r, ei), |f, s, c, d| {
         let own = (ei, s, &own_whole);
-        need(r.g, r.heights, wants, whole, own, f, (c, d))
+        need(r, wants, whole, own, f, (c, d))
     })
 }
 
@@ -678,6 +692,7 @@ pub struct TileLedge {
 /// for the light's geometry (cells of 1 m), which has no junctions at hand.
 /// The heights are the roads' own, and no mouth is held whole: at a junction
 /// this differs from [`super::JunctionSet::ledge`] by some metres of taper.
+/// Tunnels under the open sky are no roads here either.
 pub fn tile_ledges(g: &RoadGraph, key: crate::package::TileKey, size: f64) -> Vec<TileLedge> {
     let lo = key.origin(size);
     let within = |e: &Edge, m: f64| {
@@ -695,11 +710,13 @@ pub fn tile_ledges(g: &RoadGraph, key: crate::package::TileKey, size: f64) -> Ve
         *near = within(e, ON_M);
     }
     let grid = EdgeGrid::of(g, |i| near[i]);
+    let open = Open::default();
     let roads = Roads {
         g,
         grid: &grid,
         band: &[],
         degree: &degree,
+        open: &open,
         heights: &|e, s, _| super::height(&g.edges[e], s),
     };
     let asked = std::cell::RefCell::new(std::collections::HashMap::new());

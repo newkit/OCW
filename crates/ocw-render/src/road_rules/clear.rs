@@ -341,7 +341,7 @@ impl<'a> Cuts<'a> {
     pub(super) fn of_tunnels(pkg: &'a WorldPackage, edges: &[u32]) -> Self {
         Self {
             pkg,
-            tunnels: crate::passages::tunnel_structures(pkg, edges).1,
+            tunnels: crate::passages::tunnel_structures(pkg, None, edges).1,
             openings: Vec::new(),
             at: HashMap::new(),
         }
@@ -499,7 +499,7 @@ fn terrain(
     tunnels: &Tagged,
     tubes: &Tubes<'_>,
     p: &Profile<'_>,
-    ground: &TileGround<'_>,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
     cuts: &mut Cuts,
 ) -> Vec<Hit> {
     let mut out = Vec::new();
@@ -512,7 +512,7 @@ fn terrain(
             if seen.contains(&cell) || !(c.keep)(Vec3::new(q.x, y, q.y)) {
                 return;
             }
-            let Some(h) = ground.height(f64::from(q.x), f64::from(q.y)) else {
+            let Some(h) = ground(f64::from(q.x), f64::from(q.y)) else {
                 return;
             };
             let (h, up) = (h as f32, h as f32 - y);
@@ -731,7 +731,7 @@ pub(crate) fn clear(
     let plain = |s: &'static str| move |_: &Hit| s.to_string();
 
     // The tunnels' meshes and the terrain's cuts.
-    let (tubes, structures) = crate::passages::tunnel_structures(pkg, edges);
+    let (tubes, structures) = crate::passages::tunnel_structures(pkg, pj, edges);
     let height = |x: f64, z: f64| pkg.surface_height(x, z);
     let mut openings: Vec<CutPiece> = Vec::new();
     if let Some(pj) = pj {
@@ -742,6 +742,8 @@ pub(crate) fn clear(
         }
     }
     let bodies = structures.clone();
+    let tunnels = tubes.iter().map(|(ei, _)| *ei).zip(&bodies);
+    let drawn_ground = drawn_ground(pkg, pj, &ground, tunnels);
     let inside_of = Tubes::new(tubes.iter().map(|(ei, _)| *ei).zip(&bodies).collect());
     let mut cuts = Cuts {
         pkg,
@@ -752,7 +754,7 @@ pub(crate) fn clear(
     report(
         TERRAIN,
         key,
-        terrain(c, &roads, &inside_of, &p, &ground, &mut cuts),
+        terrain(c, &roads, &inside_of, &p, &drawn_ground, &mut cuts),
         &plain("terrain"),
         out,
     );
@@ -1013,10 +1015,41 @@ pub(crate) fn clear(
 /// m² of the road, `other`: the way), as both apps draw it (all tiles, or
 /// `tiles`), the largest place of each class first.
 pub fn measure_clear(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -> RuleReport {
+    let mut l = super::measure_each(pkg, &[clear_sweep(pkg, tiles)]);
+    sorted(l.pop().unwrap_or_default())
+}
+
+/// [`measure_clear`] as one of several sweeps; its report [`sorted`].
+pub(super) fn clear_sweep<'a>(
+    pkg: &'a WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+) -> super::Sweep<'a> {
     let parked = parked_cars(pkg);
-    let mut r = super::measure_with(pkg, tiles, &|c, pj, out| {
+    super::Sweep::new(tiles, move |c, pj, out| {
         clear(pkg, c, pj, parked.as_ref(), out);
-    });
+    })
+}
+
+/// The ground as drawn: the tile's, and the earth over the ends of the
+/// `tunnels` (their edges, as drawn) where that lies higher.
+fn drawn_ground<'a>(
+    pkg: &WorldPackage,
+    pj: Option<&PackageJunctions>,
+    ground: &'a TileGround<'_>,
+    tunnels: impl Iterator<Item = (u32, &'a crate::tunnel::PackageTunnel)>,
+) -> impl Fn(f64, f64) -> Option<f64> + 'a {
+    let earth: Vec<crate::portal_earth::Earth> = tunnels
+        .map(|(ei, t)| crate::portal_earth::earth(pkg, pj, ei, t))
+        .filter(|e| !e.is_empty())
+        .collect();
+    move |x, z| {
+        let e = earth.iter().filter_map(|e| e.height(x, z));
+        ground.height(x, z).map(|g| e.fold(g, f64::max))
+    }
+}
+
+/// The largest place of each class first.
+pub(super) fn sorted(mut r: RuleReport) -> RuleReport {
     r.findings
         .sort_by(|a, b| a.key.cmp(b.key).then(b.value.total_cmp(&a.value)));
     r

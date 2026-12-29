@@ -5955,7 +5955,7 @@ make version | version-next | version-bump PART=minor   # by hand
 |---|---|---|---|
 | Linux | marge | `CC=clang-21 CXX=clang++-21 cargo build --release -p ocw-desktop -p ocw-server -p world-builder --features ocw-desktop/voice`, then `OCW_FEATURES=ocw-desktop/voice scripts/build-appimage.sh [OUT]` (needs `appimagetool`: `make deps-appimage`) | `target/OpenCyclingWorld-x86_64.AppImage` (or OUT) and a tarball of the stripped binaries |
 | macOS | macos | `OCW_SHA=<commit> OCW_FEATURES=ocw-desktop/voice scripts/build-macos-app.sh [OUT_DIR]` (`make macos-app`); ad-hoc signed, `CODESIGN_IDENTITY` signs with a Developer ID | `target/macos/Open Cycling World.app`, `OpenCyclingWorld-<version>-<sha>-macos-<arch>.dmg` and `.zip` |
-| Windows | Win11Builder | The same cargo build (static C runtime from `.cargo/config.toml`), then the three `.exe` files zipped (no script yet) | `OpenCyclingWorld-<version>-<sha>-windows-x86_64.zip` |
+| Windows | Win11Builder | `scripts/release-windows.ps1` (PowerShell; once before `make deps-windows-installer MACHINE=Win11Builder` for WiX): the same cargo build (static C runtime from `.cargo/config.toml`), one staged folder (`packaging/windows/layout.txt`), zip and MSI from it (spec 11.7) | `target/release-windows/OpenCyclingWorld-<version>-<sha>-windows-x86_64.zip` and `.msi`, `SHA256SUMS` |
 | World packages | marge | `scripts/prepare-world-release.sh OUT_DIR PKG…` (no upload) | `ocw-world-<name>-v<N>.zip` (package, manifest, routes, `LICENSE-DATA.md`, `README.md`) and `<region>-osm-source.zip` (the ODbL offer) |
 
 Each GitHub release's notes keep its build notes. Screenshots and

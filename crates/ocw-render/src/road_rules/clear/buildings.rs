@@ -794,7 +794,7 @@ pub fn measure_buildings(pkg: &WorldPackage, passages: &HashSet<i64>) -> Report 
     };
     let town = Town::new(pkg, g);
     let sum = Mutex::new(Report::default());
-    let r = super::super::measure_with(pkg, None, &|c, pj, _| {
+    let r = super::super::measure_with(pkg, None, |c, pj, _| {
         let w = World {
             pkg,
             g,

@@ -57,6 +57,15 @@ impl CacheEntry {
     }
 }
 
+/// What OCW Studio saves beside an open world.
+fn is_studio_work(name: &str) -> bool {
+    name == "routes"
+        || name == "patched"
+        || Path::new(name)
+            .extension()
+            .is_some_and(|x| x == ocw_world::patch::EXTENSION)
+}
+
 /// `id` or `id@version`.
 pub fn parse_spec(spec: &str) -> Result<(&str, Option<u64>), String> {
     let (id, version) = match spec.split_once('@') {
@@ -154,7 +163,10 @@ impl WorldCache {
     }
 
     /// Moves a complete, verified download directory into place
-    /// (replacing an older copy of the same version).
+    /// (replacing an older copy of the same version). What OCW Studio saved
+    /// beside that copy – patches, `routes/`, `patched/` – moves along: an
+    /// uninstall leaves it there without the world (spec 11.7), and the
+    /// next download must not delete it.
     pub fn commit(&self, staged: &Path, id: &str, version: u64) -> Result<CacheEntry, String> {
         validate_id(id)?;
         let dir = self.dir(id, version);
@@ -162,6 +174,13 @@ impl WorldCache {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         if dir.exists() {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let to = staged.join(&name);
+                if is_studio_work(&name) && !to.exists() {
+                    std::fs::rename(e.path(), &to).map_err(|x| format!("{}: {x}", to.display()))?;
+                }
+            }
             std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
         std::fs::rename(staged, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -232,6 +251,22 @@ mod tests {
         let e = cache.commit(&staged, "test", 1).unwrap();
         assert_eq!(std::fs::read_to_string(e.manifest_path()).unwrap(), "new");
         assert!(!staged.exists());
+        // OCW Studio's work beside an older copy moves along; the copy's own
+        // files do not.
+        let studio = ["w.ocwpatch", "routes/mine.ocwroute", "patched/w.ocwpkg"];
+        for f in studio.iter().chain(&["old.ocwpkg"]) {
+            let p = e.dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "mine").unwrap();
+        }
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::write(staged.join(MANIFEST_FILE), "newer").unwrap();
+        let e = cache.commit(&staged, "test", 1).unwrap();
+        assert_eq!(std::fs::read_to_string(e.manifest_path()).unwrap(), "newer");
+        for f in studio {
+            assert_eq!(std::fs::read_to_string(e.dir.join(f)).unwrap(), "mine");
+        }
+        assert!(!e.dir.join("old.ocwpkg").exists());
         cache.remove("test", 1).unwrap();
         assert!(cache.resolve("test").is_none());
     }

@@ -534,6 +534,118 @@ pub fn of_crossings(
     out
 }
 
+/// All rows of a graph: of its crossings, and of the decks over the side of
+/// a way they do not cross.
+pub fn rows(g: &RoadGraph, crossings: &[PlannedCrossing], headroom: &[f64]) -> Vec<Clearance> {
+    let mut out = of_crossings(g, crossings, headroom);
+    out.extend(of_overhangs(g, crossings, headroom));
+    out
+}
+
+/// A way beside a bridge is looked at this far apart, and the bridge (m) …
+const SIDE_LOOK_M: f64 = 4.0;
+const SIDE_DECK_M: f64 = 1.0;
+/// … where the two carriageways lie nearer to each other than this (m) in
+/// plan: the deck is wider than its lanes by its edge beam.
+const SIDE_BEAM_M: f64 = 0.5;
+/// The row lifts the two ways apart by at most this much more than they
+/// are (m): a bridge that begins beside a road is no crossing.
+pub const SIDE_LIFT_M: f64 = 1.5;
+/// … but at least to this (m): a rider under the deck
+/// (`ocw_render::passages::RIDER_M`, 1.9 m, and the deck's own depth).
+pub const SIDE_ROOM_M: f64 = 3.1;
+/// A bridge this much over the way beside it (m) lies over it: lower it
+/// begins there.
+const SIDE_GAP_M: f64 = 1.5;
+
+/// Rows for every bridge whose deck hangs over the side of a way it does not
+/// cross (the middles never meet, so no crossing asks for a clearance): the
+/// deck's underside was 1.5 m over the lane (Andorra, way 182549282 under
+/// way 173168849; way 23925255 beside way 173168854, 1.3 m). Only ways that
+/// lie under it already ([`SIDE_GAP_M`]), and at most [`SIDE_LIFT_M`] more
+/// than now or [`SIDE_ROOM_M`].
+pub fn of_overhangs(
+    g: &RoadGraph,
+    crossings: &[PlannedCrossing],
+    headroom: &[f64],
+) -> Vec<Clearance> {
+    const CELL_M: f64 = 16.0;
+    let cell = |p: [f64; 2]| p.map(|v| (v / CELL_M).floor() as i64);
+    let looks = |e: usize, step: f64| {
+        let len = g.edges[e].length_m();
+        let n = (len / step).ceil().max(1.0) as usize;
+        (0..=n).map(move |k| len * k as f64 / n as f64)
+    };
+    /// A bridge's edge, the metres along it and the point there.
+    type Look = (usize, f64, [f64; 2]);
+    let mut decks: HashMap<[i64; 2], Vec<Look>> = HashMap::new();
+    for (i, e) in g.edges.iter().enumerate() {
+        if !e.bridge || e.points.len() < 2 || e.profile.is_empty() {
+            continue;
+        }
+        for s in looks(i, SIDE_DECK_M) {
+            let p = crate::surface_solve::point_along(&e.points, s);
+            decks.entry(cell(p)).or_default().push((i, s, p));
+        }
+    }
+    if decks.is_empty() {
+        return Vec::new();
+    }
+    let crossed: std::collections::HashSet<[usize; 2]> = crossings
+        .iter()
+        .map(|c| {
+            let (a, b) = (c.edges[0].0, c.edges[1].0);
+            [a.min(b), a.max(b)]
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (l, e) in g.edges.iter().enumerate() {
+        if e.bridge || e.tunnel || e.points.len() < 2 || e.profile.is_empty() {
+            continue;
+        }
+        for sl in looks(l, SIDE_LOOK_M) {
+            // The nearest place of each bridge.
+            let mut nearest: std::collections::BTreeMap<usize, (f64, f64)> = Default::default();
+            let q = crate::surface_solve::point_along(&e.points, sl);
+            let c = cell(q);
+            for d in (-1..=1).flat_map(|i| (-1..=1).map(move |k| [c[0] + i, c[1] + k])) {
+                for &(u, su, p) in decks.get(&d).into_iter().flatten() {
+                    let up = &g.edges[u];
+                    let off = (p[0] - q[0]).hypot(p[1] - q[1]);
+                    let ends = [up.from, up.to];
+                    if off > (up.width_m + e.width_m) / 2.0 + SIDE_BEAM_M
+                        || ends.contains(&e.from)
+                        || ends.contains(&e.to)
+                        || crossed.contains(&[u.min(l), u.max(l)])
+                    {
+                        continue;
+                    }
+                    let w = nearest.entry(u).or_insert((off, su));
+                    if off < w.0 {
+                        *w = (off, su);
+                    }
+                }
+            }
+            for (u, (_, su)) in nearest {
+                let (Some(hu), Some(hl)) = (g.edges[u].height_at(su), e.height_at(sl)) else {
+                    continue;
+                };
+                let gap = hu - hl;
+                let min_m = required_m(g, u, headroom[l]).min(SIDE_ROOM_M.max(gap + SIDE_LIFT_M));
+                if gap >= SIDE_GAP_M && min_m > gap + TOLERANCE_M {
+                    out.push(Clearance {
+                        upper: (u, su),
+                        lower: (l, sl),
+                        min_m,
+                        dip: false,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The most two ways crossing without a junction can be apart at the
 /// crossing where they also share a vertex: each rising from it at its
 /// steepest ramp – a cycle or foot path at [`DIP_GRADE`] (or its own
@@ -862,5 +974,49 @@ mod tests {
         // A way not in the data: by class.
         g.edges[1].osm_way = 99;
         assert_eq!(of_osm(&g, &osm)[1], PATH_CLEARANCE_M);
+    }
+
+    /// Andorra, 42.5184 N 1.5557 E (2026-12-26): a slip road's bridge runs
+    /// along the side of a street 3 m lower, its deck 1.5 m over the lane.
+    /// The middles never meet, so nothing asked for a clearance.
+    #[test]
+    fn a_deck_over_the_side_of_a_way_asks_for_room() {
+        let v = [
+            [0.0, 0.0],
+            [40.0, 0.0],
+            [0.0, 5.0],
+            [40.0, 5.0],
+            [0.0, 30.0],
+            [40.0, 30.0],
+        ];
+        let lane = |h: f64, a, b| Road::straight(&v, a, b, RoadClass::Primary, 7.5, move |_| h);
+        let world = |h: f64| {
+            let mut g = graph(&v, vec![lane(3.0, 0, 1), lane(h, 2, 3), lane(h, 4, 5)]);
+            g.edges[0].bridge = true;
+            g
+        };
+        // (As the build asks for them.)
+        let rows = |g: &RoadGraph| rows(g, &crossings(g, |_| 0), &by_class(g));
+        let r = rows(&world(0.0));
+        // All along it, as it hangs over all of it.
+        assert_eq!(r.len(), 11, "{r:?}");
+        assert_eq!((r[0].upper.0, r[0].lower.0, r[0].dip), (0, 1, false));
+        assert!((r[0].min_m - (3.0 + SIDE_LIFT_M)).abs() < 1e-9, "{r:?}");
+        // Hardly over it: a rider's room at least.
+        let r = rows(&world(1.4));
+        assert!((r[0].min_m - SIDE_ROOM_M).abs() < 1e-9, "{r:?}");
+        // The lanes just clear of each other, the deck's beam not.
+        let mut g = world(0.0);
+        for p in g.edges[1].points.iter_mut() {
+            p[1] = 7.9;
+        }
+        assert_eq!(rows(&g).len(), 11);
+        for p in g.edges[1].points.iter_mut() {
+            p[1] = 8.1;
+        }
+        assert!(rows(&g).is_empty());
+        // Beside each other at one height, or far above: nothing.
+        assert!(rows(&world(2.5)).is_empty());
+        assert!(rows(&world(-4.0)).is_empty());
     }
 }
