@@ -72,7 +72,9 @@ pub fn bluetooth() -> Bluetooth {
 }
 
 /// Hand the chosen devices to the ride once. Repeating a grant in
-/// getDevices or choosing a live device must not start a second listener.
+/// getDevices or choosing a live device must not start a second listener;
+/// a new choice replaces an unguarded device that is not connected or was
+/// connected as something else ([`WebDevices::keeps_connection`]).
 pub fn hand_over(devices: &mut WebDevices) -> Vec<String> {
     let (mut picks, mut lines, paused) = PAGE.with_borrow_mut(|p| {
         if let Some(grants) = p.grants.take() {
@@ -103,7 +105,7 @@ pub fn hand_over(devices: &mut WebDevices) -> Vec<String> {
         if pick.manual {
             devices.select_browser_device(&id, kind);
         }
-        if devices.devices.iter().any(|d| d.id == id) {
+        if devices.keeps_connection(&id, kind, pick.manual) {
             if pick.manual
                 && kind == DeviceKind::HeartRate
                 && std::mem::take(&mut devices.pair_next_strap)

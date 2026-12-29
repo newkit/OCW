@@ -467,6 +467,19 @@ impl WebDevices {
         line
     }
 
+    /// Whether a device of the browser (picked by hand, or from its list
+    /// of permitted ones) stays on the connection it has. An unguarded one
+    /// (Chromium) picked again while it does not answer, or as another
+    /// kind, gets a new connection: that is how the rider restarts it.
+    pub fn keeps_connection(&self, id: &str, kind: DeviceKind, manual: bool) -> bool {
+        self.devices.iter().any(|d| {
+            d.id == id
+                && (!manual
+                    || d.access.is_some()
+                    || (d.kind == kind && matches!(d.state, LinkState::Connected(_))))
+        })
+    }
+
     /// Handle a manual choice of a device that may already be live.
     /// Reuse its listener. A trainer chosen as a meter loses control.
     pub fn select_browser_device(&mut self, id: &str, kind: DeviceKind) {
@@ -1418,6 +1431,36 @@ mod tests {
         assert!(d.uses_virtual());
         assert_eq!(d.remembered.kind_of("bt"), Some(DeviceKind::Trainer));
         assert!(matches!(commands.try_recv(), Ok(DeviceCommand::Shutdown)));
+    }
+
+    /// Choosing a trainer again in Chromium restarts it when it hangs, or
+    /// connects it as what it was chosen as now (a power meter, a strap);
+    /// a guarded one keeps its one listener.
+    #[test]
+    fn choosing_a_device_again_restarts_it_unless_it_is_live() {
+        use DeviceKind::{PowerMeter, Trainer};
+        let mut d = WebDevices::new(RiderProfile::default(), 200.);
+        assert!(!d.keeps_connection("t", Trainer, true));
+        let (handle, events, _commands) = backend("KICKR");
+        d.add(handle, Trainer, "t".into());
+        // Still connecting: a new choice starts over, the list does not.
+        assert!(!d.keeps_connection("t", Trainer, true));
+        assert!(d.keeps_connection("t", Trainer, false));
+        let mut client = joined_client();
+        events
+            .send(DeviceEvent::Connected { kind: "trainer" })
+            .unwrap();
+        d.poll(&mut client);
+        assert!(d.keeps_connection("t", Trainer, true));
+        assert!(!d.keeps_connection("t", PowerMeter, true));
+        events.send(DeviceEvent::Disconnected).unwrap();
+        d.poll(&mut client);
+        assert!(!d.keeps_connection("t", Trainer, true));
+
+        let (handle, _events, _commands) = backend("Guarded");
+        let gate = Arc::new(TrainerAccess::new(true));
+        d.add_with_access(handle, Trainer, "g".into(), Some(gate));
+        assert!(d.keeps_connection("g", PowerMeter, true));
     }
 
     #[test]
