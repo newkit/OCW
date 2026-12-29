@@ -8,7 +8,7 @@
 
 use std::fmt::Write;
 
-use ocw_render::road_rules::clear::{KEYS, measure_clear};
+use ocw_render::road_rules::clear::KEYS;
 use ocw_render::road_rules::{RuleFinding, RuleReport};
 use ocw_world::WorldPackage;
 use ocw_worldgen::findings::CLEAR_OPEN;
@@ -23,10 +23,6 @@ fn open(key: &str) -> Option<&'static str> {
 pub struct Clear(pub RuleReport);
 
 impl Clear {
-    pub fn measure(pkg: &WorldPackage) -> Self {
-        Self(measure_clear(pkg, None))
-    }
-
     fn of(&self, key: &str) -> impl Iterator<Item = &RuleFinding> {
         self.0.findings.iter().filter(move |f| f.key == key)
     }

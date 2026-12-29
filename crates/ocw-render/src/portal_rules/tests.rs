@@ -11,7 +11,12 @@ fn the_portals_close_in_every_shape() {
     for (name, s) in shapes() {
         let (r, n) = measure_portals(&world(&s), None);
         assert_eq!(n, 2, "{name}");
-        for f in &r.findings {
+        // (A tube bare over the terrain alone is listed with what the earth
+        // over it leaves: `portal_earth`.)
+        let gaps = |f: &&crate::road_rules::RuleFinding| {
+            f.key != BARE || f64::from(f.value) >= crate::portal_earth::tests::ROAD_AT_CORNER_M2
+        };
+        for f in r.findings.iter().filter(gaps) {
             open.push(format!(
                 "{name}: {:.2} % at {:?}: {}",
                 f.value, f.at, f.note
@@ -78,6 +83,44 @@ fn a_gap_is_found() {
     // The walls in front.
     let walls = |v: &[Vec3; 3]| v.iter().all(|p| p.x < x - 0.55);
     assert!(level(scene(&walls)) > 20);
+}
+
+/// Andorra, way 6242756 (2026-12-27): the road bends right at the portal, so
+/// frame and lining end on a plane three degrees off the mouth's. The
+/// lining's floor 8 mm over the road's strip on the side where it reaches
+/// farther out lies behind the frame, where it is the road.
+#[test]
+fn the_linings_floor_behind_a_turned_frame_is_no_floor_on_the_road() {
+    let pkg = world(&Shape::default());
+    let g = pkg.graph.as_deref().unwrap();
+    let i = ocw_world::tunnels::fixture::TUNNEL as u32;
+    let next = ocw_world::tunnels::mouth::goes_on(g, &[i])[&i];
+    let t = PackageTunnel::of(&pkg, g, i, next).unwrap();
+    let m = &t.mouths[0];
+    let x = m.road[0];
+    let straight = drawn_out(&t, m);
+    assert!((straight[0] - x.dir[0]).hypot(straight[1] - x.dir[1]) < 1e-3);
+    let (sin, cos) = 4.0f64.to_radians().sin_cos();
+    let turned = [
+        x.dir[0] * cos - x.dir[1] * sin,
+        x.dir[0] * sin + x.dir[1] * cos,
+    ];
+    // A strip across the road from 2 m behind the frame to its plane.
+    let floor = |out: [f64; 2], up: f64| {
+        let at = |l: f64, back: f64| {
+            Vec3::new(
+                (x.p[0] - out[1] * l - out[0] * back) as f32,
+                (x.road_y + up) as f32,
+                (x.p[1] + out[0] * l - out[1] * back) as f32,
+            )
+        };
+        let (a, b, c, d) = (at(-4.0, 2.0), at(4.0, 2.0), at(-4.0, 0.0), at(4.0, 0.0));
+        vec![[a, b, c], [c, b, d]]
+    };
+    let road = floor(x.dir.map(|v| -v), 0.0);
+    let on = |out| over_the_road(m, t.width, out, &[(i, floor(turned, 0.008))], &road).0;
+    assert!(on(x.dir) > 0, "it does reach past the mouth's plane");
+    assert_eq!(on(turned), 0);
 }
 
 /// The first pictures of the closed portals (2026-12-26): a line of sky a

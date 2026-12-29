@@ -83,6 +83,9 @@ const DECK_MAX_M: f64 = 1.05;
 /// What stands within this of a road lying on the lane is that road's edge
 /// (m).
 const ON_IT_M: f64 = 1.0;
+// (The dress of a road that lies on the lane lower than [`SURFACE_M`] is its
+// edge right beside it, within [`EDGE_M`]: two tunnels mapped in each other,
+// 0.28 m apart in front of the one's portal, Tenerife 24331330.)
 /// A surface's edge lies up to this much lower than the surface beside it
 /// (m): a road drawn so little over [`MIN_GAP_M`] lies on the lane, too.
 const ON_IT_TOL_M: f64 = 0.15;
@@ -96,7 +99,9 @@ const JOINT_UP_M: f64 = 0.6;
 const PROBE_M: f64 = 0.2;
 /// The terrain's cuts are chosen anew every so many axis points.
 const CUT_CHUNK: usize = 40;
-/// A deck lower than the headroom by no more than this is not listed (m).
+/// A deck lower than the headroom by no more than this is not listed (m),
+/// and one so little under [`RIDER_M`] does not close the way: the drawn
+/// deck lies on its road's surface to within some centimetres.
 const LOW_TOL_M: f64 = 0.05;
 
 /// A drawn triangle that may stand in a passage.
@@ -198,13 +203,15 @@ pub fn sweep(
         // The upper road's own deck hangs there: a matter of the heights.
         // In front of it nothing of its verge or wall has any business.
         let over = ways.over([x, z], a.y, FACE_M);
-        let deck = up >= RIDER_M && (o.2 || over.is_some_and(|y| f64::from(q.y) >= y - DECK_MAX_M));
+        let deck = up >= RIDER_M - LOW_TOL_M
+            && (o.2 || over.is_some_and(|y| f64::from(q.y) >= y - DECK_MAX_M));
         if deck && up >= p.headroom - LOW_TOL_M {
             return;
         }
         let key = if deck {
             LOW
         } else if ways.on_it([x, z], a.y, SURFACE_M, ON_IT_M)
+            || (matches!(o.0, VERGE | WALL) && ways.on_it([x, z], a.y, FOOT_M, EDGE_M))
             || on_lane(
                 x,
                 z,
@@ -296,7 +303,7 @@ pub fn sweep(
             Some(Block {
                 // What hangs a rider's height above the way all along is
                 // the edge of what lies over it: open, but low.
-                key: if key == CLOSED && up >= RIDER_M && part != TERRAIN {
+                key: if key == CLOSED && up >= RIDER_M - LOW_TOL_M && part != TERRAIN {
                     LOW
                 } else {
                     key
@@ -352,6 +359,7 @@ fn add(out: &mut Vec<Obstacle>, m: &MeshArrays, part: &'static str, who: Option<
 /// galleries), and the tunnels, for the terrain cut out there.
 pub(crate) fn tunnel_structures(
     pkg: &WorldPackage,
+    pj: Option<&PackageJunctions>,
     edges: &[u32],
 ) -> (Vec<(u32, MeshArrays)>, Vec<PackageTunnel>) {
     let (mut meshes, mut structures) = (Vec::new(), Vec::new());
@@ -370,6 +378,7 @@ pub(crate) fn tunnel_structures(
         let m = t.meshes(0);
         let mut all = m.tube;
         all.append(m.lit);
+        all.append(crate::portal_earth::earth(pkg, pj, ei, &t).face);
         meshes.push((ei, all));
         structures.push(t);
     }
@@ -398,84 +407,108 @@ pub fn measure_passages(
     pkg: &WorldPackage,
     tiles: Option<&BTreeSet<TileKey>>,
 ) -> (RuleReport, usize) {
-    let (Some(g), Some(pj)) = (pkg.graph.as_deref(), PackageJunctions::new(pkg)) else {
+    let Some((sweep, rest)) = PassageSweep::new(pkg, tiles) else {
         return Default::default();
     };
-    let size = f64::from(pkg.tile_size_m);
-    let sections = pkg.look.tunnels.as_ref();
-    // The tiles a passage starts in, with its ways.
-    type Tile = (LowerWays, Vec<Passage>);
-    let mut found: BTreeMap<TileKey, Tile> = BTreeMap::new();
-    let mut count = 0;
-    for &key in pkg.tiles.keys() {
-        if tiles.is_some_and(|t| !t.contains(&key)) {
-            continue;
+    let r = crate::road_rules::measure_each(pkg, &[sweep]).pop();
+    rest.finish(pkg, tiles, r.unwrap_or_default())
+}
+
+/// [`measure_passages`] as one of several sweeps: what is left to do after
+/// it.
+pub(crate) struct PassageSweep {
+    count: usize,
+}
+
+/// The passages are looked for with one set of junctions for so many tiles
+/// (it keeps all it works out).
+const BATCH_TILES: usize = crate::road_rules::drawn::BATCH_TILES;
+
+impl PassageSweep {
+    pub(crate) fn new<'a>(
+        pkg: &'a WorldPackage,
+        tiles: Option<&BTreeSet<TileKey>>,
+    ) -> Option<(crate::road_rules::Sweep<'a>, Self)> {
+        let g = pkg.graph.as_deref()?;
+        let mut pj = Some(PackageJunctions::new(pkg)?);
+        let size = f64::from(pkg.tile_size_m);
+        let sections = pkg.look.tunnels.as_ref();
+        // The tiles a passage starts in, with its ways.
+        type Tile = (LowerWays, Vec<Passage>);
+        let mut found: BTreeMap<TileKey, Tile> = BTreeMap::new();
+        let mut count = 0;
+        let keys = (pkg.tiles.keys()).filter(|k| tiles.is_none_or(|t| t.contains(k)));
+        for (i, &key) in keys.enumerate() {
+            if i > 0 && i % BATCH_TILES == 0 {
+                drop(pj.take());
+                pj = PackageJunctions::new(pkg);
+            }
+            let pj = pj.as_ref()?;
+            let (ways, mut runs) = pj.passages.of_tile(g, sections, Stretches::All, key);
+            runs.retain(|p| {
+                p.axis
+                    .first()
+                    .is_some_and(|a| TileKey::containing(a.p, size) == key)
+            });
+            if !runs.is_empty() {
+                count += runs
+                    .iter()
+                    .filter(|p| !p.fork && p.axis.iter().any(|a| a.covered))
+                    .count();
+                found.insert(key, (ways, runs));
+            }
         }
-        let (ways, mut runs) = pj.passages.of_tile(g, sections, Stretches::All, key);
-        runs.retain(|p| {
-            p.axis
-                .first()
-                .is_some_and(|a| TileKey::containing(a.p, size) == key)
-        });
-        if !runs.is_empty() {
-            count += runs
-                .iter()
-                .filter(|p| !p.fork && p.axis.iter().any(|a| a.covered))
-                .count();
-            found.insert(key, (ways, runs));
-        }
-    }
-    let keys: BTreeSet<TileKey> = found.keys().copied().collect();
-    let index: BTreeMap<u64, u32> = g
-        .edges
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.id.0, i as u32))
-        .collect();
-    let mut report = crate::road_rules::measure_with(pkg, Some(&keys), &|c, pj, out| {
-        let (Some((ways, runs)), Some(pj)) = (found.get(&c.key), pj) else {
-            return;
-        };
-        // The bridges as drawn (settled), the tunnels, the terrain's cuts.
-        let near = crate::bridges::bridges_near(pkg, c.key);
-        let strips = crate::bridges::strips_around(pkg, c.key);
-        let surfaces = if near.is_empty() {
-            Default::default()
-        } else {
-            crate::bridges::deck_surfaces(g, pj, c.key, &strips, &near)
-        };
-        let bridges: Vec<Obstacle> = near
+        let keys: BTreeSet<TileKey> = found.keys().copied().collect();
+        let index: BTreeMap<u64, u32> = g
+            .edges
             .iter()
-            .flat_map(|b| {
-                let s = crate::bridges::drawn_bridge(
-                    pkg,
-                    Some(pj),
-                    b,
-                    &surfaces,
-                    &crate::bridges::own_strips(b, &strips),
-                );
-                let who = Who::Bridge(index.get(&b.edge.0).copied().unwrap_or(u32::MAX));
-                bridge_parts(s.as_ref().unwrap_or(b), who)
-            })
+            .enumerate()
+            .map(|(i, e)| (e.id.0, i as u32))
             .collect();
-        let (tubes, structures) = tunnel_structures(pkg, pj.passages.edges(c.key));
-        let ground = |x: f64, z: f64| pkg.surface_height(x, z);
-        let openings: Vec<_> = (-1..=1)
-            .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))
-            .filter_map(|(dx, dz)| {
-                let k = TileKey {
-                    x: c.key.x + dx,
-                    z: c.key.z + dz,
-                };
-                super::TilePassages::of_tile(pkg, pj, k)
-            })
-            .flat_map(|t| super::cuts(&t, &ground))
-            .collect();
-        for p in runs {
-            if p.fork {
-                let a = p.axis[p.axis.len() / 2];
-                let of = |e: u32| &g.edges[e as usize];
-                out.push(RuleFinding {
+        let sweep = crate::road_rules::Sweep::new(Some(&keys), move |c, pj, out| {
+            let (Some((ways, runs)), Some(pj)) = (found.get(&c.key), pj) else {
+                return;
+            };
+            // The bridges as drawn (settled), the tunnels, the terrain's cuts.
+            let near = crate::bridges::bridges_near(pkg, c.key);
+            let strips = crate::bridges::strips_around(pkg, c.key);
+            let surfaces = if near.is_empty() {
+                Default::default()
+            } else {
+                crate::bridges::deck_surfaces(g, pj, c.key, &strips, &near)
+            };
+            let bridges: Vec<Obstacle> = near
+                .iter()
+                .flat_map(|b| {
+                    let s = crate::bridges::drawn_bridge(
+                        pkg,
+                        Some(pj),
+                        b,
+                        &surfaces,
+                        &crate::bridges::own_strips(b, &strips),
+                    );
+                    let who = Who::Bridge(index.get(&b.edge.0).copied().unwrap_or(u32::MAX));
+                    bridge_parts(s.as_ref().unwrap_or(b), who)
+                })
+                .collect();
+            let (tubes, structures) = tunnel_structures(pkg, Some(pj), pj.passages.edges(c.key));
+            let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+            let openings: Vec<_> = (-1..=1)
+                .flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)))
+                .filter_map(|(dx, dz)| {
+                    let k = TileKey {
+                        x: c.key.x + dx,
+                        z: c.key.z + dz,
+                    };
+                    super::TilePassages::of_tile(pkg, pj, k)
+                })
+                .flat_map(|t| super::cuts(&t, &ground))
+                .collect();
+            for p in runs {
+                if p.fork {
+                    let a = p.axis[p.axis.len() / 2];
+                    let of = |e: u32| &g.edges[e as usize];
+                    out.push(RuleFinding {
                     key: FORK,
                     at: [a.p[0], a.y, a.p[1]],
                     value: (p.over_y - a.y) as f32,
@@ -491,105 +524,107 @@ pub fn measure_passages(
                         p.over_y - a.y,
                     ),
                 });
-                continue;
-            }
-            let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
-            for a in &p.axis {
-                let q = Vec2::new(a.p[0] as f32, a.p[1] as f32);
-                lo = lo.min(q - p.half as f32);
-                hi = hi.max(q + p.half as f32);
-            }
-            let mut all: Vec<Obstacle> = Vec::new();
-            c.near.tris_in(lo, hi, |t| {
-                let part = match t.kind {
-                    k if k == Kind::Surface as u8 => "road surface",
-                    k if k == Kind::Shoulder as u8 => VERGE,
-                    k if k == Kind::Wall as u8 && t.who == Who::Joint => "opening's wall or deck",
-                    k if k == Kind::Wall as u8 => WALL,
-                    k if k == Kind::Kerb as u8 => "kerb",
-                    k if k == Kind::Sidewalk as u8 => "sidewalk",
-                    _ => return,
-                };
-                all.push(Obstacle {
-                    part,
-                    who: Some(t.who),
-                    tri: t.v,
-                    surface: t.kind == Kind::Surface as u8,
-                    joint: None,
-                });
-            });
-            all.extend(bridges.iter().copied());
-            for (e, m) in &tubes {
-                add(&mut all, m, TUNNEL, Some(Who::Edge(*e)));
-            }
-            // The lower way's own bridge has its railings beside it (a bend
-            // at its end is the matter of *no wall on a road*), and a way
-            // that meets it has a step at the joint.
-            let low = &g.edges[p.edge as usize];
-            all.retain(|o| match o.who {
-                Some(Who::Bridge(b)) => g
-                    .edges
-                    .get(b as usize)
-                    .is_none_or(|b| b.osm_way != low.osm_way),
-                _ => true,
-            });
-            for o in &mut all {
-                if let Some(Who::Edge(e)) = o.who
-                    && e != p.edge
-                {
-                    o.joint = g.edges.get(e as usize).and_then(|e| joint(low, e));
+                    continue;
                 }
-            }
-            all.retain(|o| {
-                let (a, b) = (
-                    o.tri[0].min(o.tri[1]).min(o.tri[2]),
-                    o.tri[0].max(o.tri[1]).max(o.tri[2]),
-                );
-                a.x <= hi.x && b.x >= lo.x && a.z <= hi.y && b.z >= lo.y
-            });
-            // What is drawn cuts the pieces nearest the rider: along a long
-            // passage, those nearest each stretch of it.
-            let cut: Vec<TunnelCut> = p
-                .axis
-                .chunks(CUT_CHUNK)
-                .map(|c| {
-                    let mid = c[c.len() / 2].p;
-                    TunnelCut::new(&crate::tunnel_cut::nearest_pieces(
-                        crate::tunnel_cut::structure_cut_pieces(
-                            structures
-                                .iter()
-                                .map(|t| (&t.samples[..], &t.sections[..], &t.mouths[..])),
-                            &ground,
-                            mid,
-                        )
-                        .into_iter()
-                        .chain(openings.iter().copied()),
-                        mid,
-                    ))
-                })
-                .collect();
-            for b in sweep(p, ways, &all, &ground, &cut) {
-                let over = p.over.first().map_or(0, |&e| g.edges[e as usize].osm_way);
+                let (mut lo, mut hi) = (Vec2::MAX, Vec2::MIN);
+                for a in &p.axis {
+                    let q = Vec2::new(a.p[0] as f32, a.p[1] as f32);
+                    lo = lo.min(q - p.half as f32);
+                    hi = hi.max(q + p.half as f32);
+                }
+                let mut all: Vec<Obstacle> = Vec::new();
+                c.near.tris_in(lo, hi, |t| {
+                    let part = match t.kind {
+                        k if k == Kind::Surface as u8 => "road surface",
+                        k if k == Kind::Shoulder as u8 => VERGE,
+                        k if k == Kind::Wall as u8 && t.who == Who::Joint => {
+                            "opening's wall or deck"
+                        }
+                        k if k == Kind::Wall as u8 => WALL,
+                        k if k == Kind::Kerb as u8 => "kerb",
+                        k if k == Kind::Sidewalk as u8 => "sidewalk",
+                        _ => return,
+                    };
+                    all.push(Obstacle {
+                        part,
+                        who: Some(t.who),
+                        tri: t.v,
+                        surface: t.kind == Kind::Surface as u8,
+                        joint: None,
+                    });
+                });
+                all.extend(bridges.iter().copied());
+                for (e, m) in &tubes {
+                    add(&mut all, m, TUNNEL, Some(Who::Edge(*e)));
+                }
+                // The lower way's own bridge has its railings beside it (a bend
+                // at its end is the matter of *no wall on a road*), and a way
+                // that meets it has a step at the joint.
                 let low = &g.edges[p.edge as usize];
-                // A square's surface: which of the two roads are in it.
-                let square = match b.who {
-                    Some(Who::Place(k)) => pj
-                        .set
-                        .stored_places()
-                        .get(k as usize)
-                        .map(|r| {
-                            let has = |e: u32| r.members.iter().any(|m| m.edge == e);
-                            match (has(p.edge), p.over.iter().any(|&e| has(e))) {
-                                (true, true) => " (a square of both roads)",
-                                (true, false) => " (the lower road's square)",
-                                (false, true) => " (the upper road's square)",
-                                _ => " (another square)",
-                            }
-                        })
-                        .unwrap_or_default(),
-                    _ => "",
-                };
-                out.push(RuleFinding {
+                all.retain(|o| match o.who {
+                    Some(Who::Bridge(b)) => g
+                        .edges
+                        .get(b as usize)
+                        .is_none_or(|b| b.osm_way != low.osm_way),
+                    _ => true,
+                });
+                for o in &mut all {
+                    if let Some(Who::Edge(e)) = o.who
+                        && e != p.edge
+                    {
+                        o.joint = g.edges.get(e as usize).and_then(|e| joint(low, e));
+                    }
+                }
+                all.retain(|o| {
+                    let (a, b) = (
+                        o.tri[0].min(o.tri[1]).min(o.tri[2]),
+                        o.tri[0].max(o.tri[1]).max(o.tri[2]),
+                    );
+                    a.x <= hi.x && b.x >= lo.x && a.z <= hi.y && b.z >= lo.y
+                });
+                // What is drawn cuts the pieces nearest the rider: along a long
+                // passage, those nearest each stretch of it.
+                let cut: Vec<TunnelCut> = p
+                    .axis
+                    .chunks(CUT_CHUNK)
+                    .map(|c| {
+                        let mid = c[c.len() / 2].p;
+                        TunnelCut::new(&crate::tunnel_cut::nearest_pieces(
+                            crate::tunnel_cut::structure_cut_pieces(
+                                structures
+                                    .iter()
+                                    .map(|t| (&t.samples[..], &t.sections[..], &t.mouths[..])),
+                                &ground,
+                                mid,
+                            )
+                            .into_iter()
+                            .chain(openings.iter().copied()),
+                            mid,
+                        ))
+                    })
+                    .collect();
+                for b in sweep(p, ways, &all, &ground, &cut) {
+                    let over = p.over.first().map_or(0, |&e| g.edges[e as usize].osm_way);
+                    let low = &g.edges[p.edge as usize];
+                    // A square's surface: which of the two roads are in it.
+                    let square = match b.who {
+                        Some(Who::Place(k)) => pj
+                            .set
+                            .stored_places()
+                            .get(k as usize)
+                            .map(|r| {
+                                let has = |e: u32| r.members.iter().any(|m| m.edge == e);
+                                match (has(p.edge), p.over.iter().any(|&e| has(e))) {
+                                    (true, true) => " (a square of both roads)",
+                                    (true, false) => " (the lower road's square)",
+                                    (false, true) => " (the upper road's square)",
+                                    _ => " (another square)",
+                                }
+                            })
+                            .unwrap_or_default(),
+                        _ => "",
+                    };
+                    out.push(RuleFinding {
                     key: b.key,
                     at: [f64::from(b.at.x), f64::from(b.at.y), f64::from(b.at.z)],
                     value: b.width as f32,
@@ -611,52 +646,68 @@ pub fn measure_passages(
                         p.headroom,
                     ),
                 });
+                }
             }
-        }
-    });
-    // Crossings whose roads lie too near each other for any opening.
-    let layers = pkg.look.road_layers.as_ref();
-    for x in ocw_world::junction::plan::crossings(g, |e| RoadLayers::of(layers, &g.edges[e])) {
-        let key = TileKey::containing(x.at, size);
-        if !pkg.tiles.contains_key(&key) || tiles.is_some_and(|t| !t.contains(&key)) {
-            continue;
-        }
-        let [(a, sa), (b, sb)] = x.edges;
-        let (Some(ha), Some(hb)) = (g.edges[a].height_at(sa), g.edges[b].height_at(sb)) else {
-            continue;
-        };
-        if (ha - hb).abs() >= MIN_GAP_M {
-            continue;
-        }
-        let (up, low) = match x.upper {
-            Some(u) if u == b => (b, a),
-            None if hb > ha => (b, a),
-            _ => (a, b),
-        };
-        let gap = if up == a { ha - hb } else { hb - ha };
-        count += 1;
-        report.findings.push(RuleFinding {
-            key: NO_GAP,
-            at: [x.at[0], ha.min(hb), x.at[1]],
-            value: gap as f32,
-            samples: 1,
-            tile: key,
-            who: Who::Edge(up as u32),
-            other: Some(Who::Edge(low as u32)),
-            note: format!(
-                "way {} {:?}{} under way {} {:?}{}: only {gap:.2} m apart ({:?})",
-                g.edges[low].osm_way,
-                g.edges[low].class,
-                if g.edges[low].tunnel { " tunnel" } else { "" },
-                g.edges[up].osm_way,
-                g.edges[up].class,
-                if g.edges[up].bridge { " bridge" } else { "" },
-                x.separation,
-            ),
         });
+        Some((sweep, Self { count }))
     }
-    report
-        .findings
-        .sort_by(|a, b| a.key.cmp(b.key).then(b.value.total_cmp(&a.value)));
-    (report, count)
+
+    /// The report of the sweep with the crossings whose roads lie too near each
+    /// other for any opening.
+    pub(crate) fn finish(
+        self,
+        pkg: &WorldPackage,
+        tiles: Option<&BTreeSet<TileKey>>,
+        mut report: RuleReport,
+    ) -> (RuleReport, usize) {
+        let mut count = self.count;
+        let Some(g) = pkg.graph.as_deref() else {
+            return (report, count);
+        };
+        let size = f64::from(pkg.tile_size_m);
+        let layers = pkg.look.road_layers.as_ref();
+        for x in ocw_world::junction::plan::crossings(g, |e| RoadLayers::of(layers, &g.edges[e])) {
+            let key = TileKey::containing(x.at, size);
+            if !pkg.tiles.contains_key(&key) || tiles.is_some_and(|t| !t.contains(&key)) {
+                continue;
+            }
+            let [(a, sa), (b, sb)] = x.edges;
+            let (Some(ha), Some(hb)) = (g.edges[a].height_at(sa), g.edges[b].height_at(sb)) else {
+                continue;
+            };
+            if (ha - hb).abs() >= MIN_GAP_M {
+                continue;
+            }
+            let (up, low) = match x.upper {
+                Some(u) if u == b => (b, a),
+                None if hb > ha => (b, a),
+                _ => (a, b),
+            };
+            let gap = if up == a { ha - hb } else { hb - ha };
+            count += 1;
+            report.findings.push(RuleFinding {
+                key: NO_GAP,
+                at: [x.at[0], ha.min(hb), x.at[1]],
+                value: gap as f32,
+                samples: 1,
+                tile: key,
+                who: Who::Edge(up as u32),
+                other: Some(Who::Edge(low as u32)),
+                note: format!(
+                    "way {} {:?}{} under way {} {:?}{}: only {gap:.2} m apart ({:?})",
+                    g.edges[low].osm_way,
+                    g.edges[low].class,
+                    if g.edges[low].tunnel { " tunnel" } else { "" },
+                    g.edges[up].osm_way,
+                    g.edges[up].class,
+                    if g.edges[up].bridge { " bridge" } else { "" },
+                    x.separation,
+                ),
+            });
+        }
+        report
+            .findings
+            .sort_by(|a, b| a.key.cmp(b.key).then(b.value.total_cmp(&a.value)));
+        (report, count)
+    }
 }

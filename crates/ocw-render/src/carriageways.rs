@@ -38,6 +38,8 @@ pub const START_LEVEL_M: f32 = 0.2;
 /// Which surface a triangle belongs to (a strip's index, then the
 /// junction and place surfaces).
 pub type Owner = u32;
+/// The lanes in tunnels' tubes: their owners' numbers begin here.
+pub const TUBES: Owner = 1 << 30;
 
 /// The carriageways of a tile (see the module).
 #[derive(Debug, Default, Clone)]
@@ -264,7 +266,8 @@ impl Carriageways {
     /// `width` may reach before it lies over another surface than
     /// `owner`'s: `dress_y(t)` is the verge's height `t` metres out.
     /// Surfaces it starts on are left out (a junction's arms at its
-    /// mouth), and surfaces it passes under by more than [`CLEAR_M`] (a
+    /// mouth; not a lane in a tunnel's tube: the open stretch beside it
+    /// joins it nowhere, Tenerife 24331330), and surfaces it passes under by more than [`CLEAR_M`] (a
     /// bridge over the road, a road above a cutting). `width` where it
     /// reaches over none.
     pub fn reach(
@@ -285,7 +288,7 @@ impl Carriageways {
         }
         let start: Vec<Owner> = self
             .at(o + d * START_M)
-            .filter(|&(_, h)| (h - from.y).abs() <= START_LEVEL_M)
+            .filter(|&(w, h)| (h - from.y).abs() <= START_LEVEL_M && w < TUBES)
             .map(|(w, _)| w)
             .collect();
         let over = |t: f32| {
@@ -387,6 +390,12 @@ mod tests {
             c.reach(1, Vec3::new(50.0, 100.05, 6.0), -Vec3::Z, 3.0, &level),
             3.0
         );
+        // … not on a tunnel's lane in its tube: nothing joins it there
+        // (Tenerife 24331330, 2026-12-28) …
+        let mut tube = Carriageways::default();
+        tube.add_edges(&road(0.0, 7.0, 100.0), TUBES);
+        let w = tube.reach(1, Vec3::new(50.0, 100.05, 6.0), -Vec3::Z, 3.0, &level);
+        assert!(w < 0.05, "{w}");
         // … but one starting over a road 1.3 m lower (two ways lying on
         // each other, 4.8.6 Q2) ends at once: no verge on that road
         // (decision 2026-12-21).

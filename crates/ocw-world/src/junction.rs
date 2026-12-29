@@ -3337,6 +3337,9 @@ pub struct JunctionSet {
     /// … and how far its drawn edges move in for the wall between them
     /// (spec 4.8.6, [`ledge`]); made at their first use.
     ledges: Slots<Option<Arc<ledge::Cuts>>>,
+    /// The tunnels with their stretches under the open sky: roads for
+    /// the walls beside them ([`Self::set_tunnels`]).
+    open: Arc<ledge::Open>,
     /// The stored places' lookups (spec 4.8.10 W2c (2b-3)): the ridden
     /// height on a place's surface ([`JunctionSet::place_height`]); made at
     /// its first use.
@@ -3377,9 +3380,31 @@ impl JunctionSet {
             ledge_wants: Slots::new(ne),
             ledge_needs: Slots::new(ne),
             ledges: Slots::new(ne),
+            open: Default::default(),
             places: OnceLock::new(),
             place_runs: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Takes the sections of the tunnels of `g`: where they lie under the
+    /// open sky their edges, too, move in for the wall beside them (an open
+    /// stretch 1.5 m under the twin carriageway beside it had that one's
+    /// wall in its lane, Andorra 182549287).
+    pub fn set_tunnels(&mut self, g: &RoadGraph, t: Option<&crate::tunnels::TunnelSections>) {
+        let open = |t: &crate::tunnels::TunnelSections| -> ledge::Open {
+            (g.edges.iter().enumerate())
+                .filter(|(_, e)| e.tunnel && t.edges.contains_key(&e.id.0))
+                .map(|(i, e)| (i, t.sky_spans(e.id.0)))
+                .collect()
+        };
+        let open = t.map(open).unwrap_or_default();
+        if *self.open == open {
+            return;
+        }
+        self.open = Arc::new(open);
+        self.ledge_wants.clear();
+        self.ledge_needs.clear();
+        self.ledges.clear();
     }
 
     /// The same junctions with nothing made yet: the settings and the
@@ -3393,6 +3418,7 @@ impl JunctionSet {
             crossings: self.crossings.clone(),
             edge_grid: self.edge_grid.clone(),
             plan_at: self.plan_at.clone(),
+            open: self.open.clone(),
             place_runs: self.place_runs.clone(),
             ..Self::of_parts(
                 self.adjacency.clone(),
@@ -5375,6 +5401,19 @@ impl JunctionSet {
         self.narrow(g, ei, pts, half, shaped)
     }
 
+    /// The strip `pts` of edge `ei` with nothing but its edges moved in for
+    /// the walls beside it ([`ledge`]): a tunnel's stretch under the open
+    /// sky. `None`: no wall beside it.
+    pub fn narrowed(
+        &self,
+        g: &RoadGraph,
+        ei: usize,
+        pts: &[[f32; 3]],
+        half: f32,
+    ) -> Option<Shaped> {
+        self.narrow(g, ei, pts, half, None)
+    }
+
     /// `shaped` (`None`: the strip `pts` as it is) with its edges moved in
     /// for the walls beside it ([`ledge`]).
     fn narrow(
@@ -5448,6 +5487,19 @@ impl JunctionSet {
         if m[0] > 0.0 {
             whole.push((0.0, m[0]));
         }
+        // A tunnel's tubes and galleries.
+        if g.edges[ei].tunnel {
+            let mut from = 0.0;
+            for &(a, b) in self.open.get(&ei).into_iter().flatten() {
+                if a > from + 1e-3 {
+                    whole.push((from, a));
+                }
+                from = b;
+            }
+            if l > from + 1e-3 {
+                whole.push((from, l));
+            }
+        }
         if m[1] > 0.0 {
             whole.push((l - m[1], l));
         }
@@ -5507,6 +5559,7 @@ impl JunctionSet {
                 grid: self.grid(g),
                 band: &self.side,
                 degree: &self.degree,
+                open: &self.open,
                 heights: &drawn,
             };
             let whole = |e: usize| self.drawn_whole(g, e);
@@ -5595,8 +5648,14 @@ impl JunctionSet {
     /// the wall between them and what is missing ([`ledge::stretches`]).
     pub fn ledge_stretches(&self, g: &RoadGraph) -> Vec<ledge::Stretch> {
         (0..g.edges.len())
-            .flat_map(|ei| ledge::stretches(&g.edges[ei], ei, &self.ledge_needs(g, ei)))
+            .flat_map(|ei| self.ledge_stretches_of(g, ei))
             .collect()
+    }
+
+    /// [`Self::ledge_stretches`] of edge `ei`.
+    pub fn ledge_stretches_of(&self, g: &RoadGraph, ei: usize) -> Vec<ledge::Stretch> {
+        let needs = self.ledge_needs(g, ei);
+        (g.edges.get(ei)).map_or_else(Vec::new, |e| ledge::stretches(e, ei, &needs))
     }
 
     /// How far the drawn edges of edge `ei` move in for the walls beside it

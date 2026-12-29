@@ -445,6 +445,17 @@ pub fn settle_terrain_under_surfaces(
     clearance: f64,
     extra: &[[f64; 3]],
 ) -> SettleStats {
+    settle_terrain_in(pkg, clearance, extra, None)
+}
+
+/// [`settle_terrain_under_surfaces`] looking only at the strips of `tiles`
+/// (all with `None`).
+pub fn settle_terrain_in(
+    pkg: &mut WorldPackage,
+    clearance: f64,
+    extra: &[[f64; 3]],
+    tiles: Option<&std::collections::BTreeSet<TileKey>>,
+) -> SettleStats {
     let n = pkg.samples as usize;
     let step = (n - 1) as i64;
     let sp = pkg.spacing_m();
@@ -460,7 +471,10 @@ pub fn settle_terrain_under_surfaces(
         Under::at(x, z, sp, max, &|i, k| height(pkg, i, k))
     };
     // Collected per tile on all cores (crate::par), in tile order.
-    let tiles: Vec<&ocw_world::package::Tile> = pkg.tiles.values().collect();
+    let tiles: Vec<&ocw_world::package::Tile> = (pkg.tiles.iter())
+        .filter(|(k, _)| tiles.is_none_or(|t| t.contains(k)))
+        .map(|(_, t)| t)
+        .collect();
     let shared: &WorldPackage = pkg;
     let per_tile = crate::par::map(&tiles, crate::par::threads(), |tile| {
         let pkg = shared;

@@ -96,9 +96,10 @@ pub mod photographer;
 pub mod picture_gate;
 pub mod place_mesh;
 pub mod platform;
-// The rider's portrait (spec 9.2.1 P1): head and shoulders, transparent.
+pub mod portal_earth;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod portal_rules;
+// The rider's portrait (spec 9.2.1 P1): head and shoulders, transparent.
 pub mod portrait;
 pub mod profile;
 pub mod quality;

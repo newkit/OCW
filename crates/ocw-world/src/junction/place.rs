@@ -497,15 +497,20 @@ impl PlaceSurface {
                 }))
             })
             .collect();
+        Self::of_triangles(self.vertices.clone(), tris)
+    }
+
+    /// The surface of these triangles.
+    pub fn of_triangles(vertices: Vec<[f64; 3]>, triangles: Vec<[u32; 3]>) -> Self {
         let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-        for v in &self.vertices {
+        for v in &vertices {
             lo = [lo[0].min(v[0]), lo[1].min(v[2])];
             hi = [hi[0].max(v[0]), hi[1].max(v[2])];
         }
-        let index = CellIndex::of(&self.vertices, &tris, lo, hi);
+        let index = CellIndex::of(&vertices, &triangles, lo, hi);
         Self {
-            vertices: self.vertices.clone(),
-            triangles: tris,
+            vertices,
+            triangles,
             index,
         }
     }

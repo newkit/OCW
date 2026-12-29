@@ -14,7 +14,8 @@ use ocw_world::package::{TileKey, WorldPackage};
 use ocw_world::water_lines::{WaterLine, WaterLines};
 use ocw_worldgen::road_places;
 
-use crate::{PackageArgs, SourceArgs, settle_under_drawn_roads};
+use crate::ground_marks::Marks;
+use crate::{PackageArgs, SourceArgs, settle_changed, settle_under_drawn_roads};
 
 const KEY: TileKey = TileKey { x: 0, z: 0 };
 const N: usize = 201;
@@ -246,13 +247,80 @@ fn ground_raised_after_the_settling_is_laid_under_the_road_again() {
     assert_eq!(area(&pkg, TERRAIN), 0.0);
 }
 
-/// The ground in front of a portal is cut away when drawn as far as it lies
-/// over the road: laid under a road crossing there it ends sooner, and what
-/// lies behind the crossing is settled too, on a tunnel's way in a cutting
-/// (no strip of the package's; Andorra, 2026-12-26:
-/// 44 m² on way 124674263).
+/// Only what changed is settled again (Tenerife, 2026-12-27: an hour of
+/// sweeps over the whole island for the ends of some tunnels): nothing
+/// without a change, and a change where it is, with the same result.
 #[test]
-fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
+fn only_the_tiles_that_changed_are_settled_again() {
+    let mut pkg = cut_out(include_str!("fixtures/path.txt"));
+    let mut had = Marks::default();
+    let all = settle_changed(&mut pkg, &mut had);
+    assert!(all[0].contains("in 1 of 1 tiles"), "{}", all[0]);
+    let none = settle_changed(&mut pkg, &mut had);
+    assert!(none[0].contains("in 0 of 1 tiles"), "{}", none[0]);
+    // Far from any other tile: its neighbours alone are looked at.
+    let mut wide = pkg.clone();
+    let far = TileKey { x: 5, z: 5 };
+    wide.tiles.insert(far, pkg.tiles[&KEY].clone());
+    assert_eq!(had.changed(&wide).into_iter().collect::<Vec<_>>(), [far]);
+    // A change in a tile's middle is its own, near a border the next one's
+    // too.
+    let mut row = pkg.clone();
+    let next = TileKey {
+        x: KEY.x + 1,
+        z: KEY.z,
+    };
+    row.tiles.insert(next, pkg.tiles[&KEY].clone());
+    let was = Marks::of(&row);
+    let changed = |i: usize| {
+        let mut row = row.clone();
+        row.tiles.get_mut(&KEY).expect("the tile").heights[100 * N + i] += 0.1;
+        was.changed(&row).into_iter().collect::<Vec<_>>()
+    };
+    assert_eq!(changed(100), [KEY]);
+    assert_eq!(changed(195), [KEY, next]);
+    // Raised somewhere: as if all were settled.
+    for h in &mut pkg.tiles.get_mut(&KEY).expect("the tile").heights {
+        *h += 0.3;
+    }
+    let mut whole = pkg.clone();
+    settle_changed(&mut pkg, &mut had);
+    settle_under_drawn_roads(&mut whole);
+    assert_eq!(pkg.tiles[&KEY].heights, whole.tiles[&KEY].heights);
+    assert_eq!(area(&pkg, TERRAIN), 0.0);
+}
+
+/// Water that only dries up in the last look leaves nothing to look at (the
+/// tunnels' step swept all of Tenerife again for five grid points,
+/// 2026-12-28).
+#[test]
+fn water_drying_up_leaves_no_tile_to_settle_again() {
+    use ocw_world::landuse::{LandClass, LandUse, LandUseTile};
+    let mut pkg = cut_out(include_str!("fixtures/path.txt"));
+    settle_under_drawn_roads(&mut pkg);
+    // A sheet 10 m over the ground, far from the path.
+    let heights = &pkg.tiles[&KEY].heights;
+    let water: Vec<(u32, f32)> = (20..26)
+        .flat_map(|k| (20..26).map(move |i| k * N + i))
+        .map(|at| (at as u32, heights[at] + 10.0))
+        .collect();
+    let t = LandUseTile {
+        classes: vec![LandClass::Meadow; 4],
+        water,
+    };
+    pkg.landuse = Some(LandUse {
+        cells: 2,
+        tiles: [(KEY, t)].into(),
+    });
+    let mut had = Marks::default();
+    settle_changed(&mut pkg, &mut had);
+    assert!(pkg.landuse.as_ref().unwrap().tiles[&KEY].water.is_empty());
+    assert!(had.changed(&pkg).is_empty());
+}
+
+/// A road crossing between the portals of two tunnels, under a slope of 45
+/// degrees, with `more` lines.
+fn between_two_portals(more: &str) -> WorldPackage {
     let level = |n: usize| "100 ".repeat(n);
     let mut text =
         String::from("v 400 502.5\nv 500 502.5\nv 508 502.5\nv 600 502.5\nv 508 450\nv 508 555\n");
@@ -280,6 +348,7 @@ fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
     for k in 86..=115 {
         text += &format!("h {k} 76 {hill}\n");
     }
+    text += more;
     let mut pkg = cut_out(&text);
     use ocw_world::tunnels::{Section, SectionKind, TunnelSections};
     let whole = |kind| {
@@ -296,12 +365,59 @@ fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
         ]
         .into(),
     });
+    pkg
+}
+
+/// The ground in front of a portal is cut away when drawn as far as it lies
+/// over the road: laid under a road crossing there it ends sooner, and what
+/// lies behind the crossing is settled too, on a tunnel's way in a cutting
+/// (no strip of the package's; Andorra, 2026-12-26:
+/// 44 m² on way 124674263).
+#[test]
+fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
+    let mut pkg = between_two_portals("");
     assert!(area(&pkg, TERRAIN) > 10.0);
     settle_under_drawn_roads(&mut pkg);
     assert_eq!(area(&pkg, TERRAIN), 0.0);
     // Not dug down in front of the portal.
     let h = pkg.surface_height(500.0, 502.5).expect("ground");
     assert!(h > 99.8, "{h}");
+}
+
+/// The ground on a tube's floor is laid once, however often the ground is
+/// looked at again for a bank elsewhere: each look ate one grid cell more of
+/// the hill behind the portal (Tenerife, way 25344485, 2026-12-28: 10 m).
+#[test]
+fn a_bank_elsewhere_does_not_eat_into_the_hill_over_a_tunnel() {
+    // A path on a plain of its own, 2 m under a lake.
+    let mut lake = String::from("v 700 700\nv 800 700\n");
+    let level = "100 ".repeat(21);
+    lake += &format!("e 6 7 Path 1.8 0 0 No 67;700 700 800 700;{level}\n");
+    for k in 125..=155 {
+        lake += &format!("h {k} 135 {}\n", "100 ".repeat(31));
+        for i in 135..=165 {
+            lake += &format!("w {i} {k} 102\n");
+        }
+    }
+    let hill = |mut pkg: WorldPackage| {
+        let lines = settle_changed(&mut pkg, &mut Marks::default());
+        let looks = (lines.iter())
+            .filter(|l| l.contains("terrain settled under"))
+            .count();
+        let h = &pkg.tiles[&KEY].heights;
+        let near: Vec<f32> = (86..=115)
+            .flat_map(|k| h[k * N + 76..=k * N + 100].to_vec())
+            .collect();
+        (looks, near)
+    };
+    let (once, alone) = hill(between_two_portals(""));
+    let (again, beside) = hill(between_two_portals(&lake));
+    assert!(once == 1 && again > 1, "{once} and {again} looks");
+    let other: Vec<_> = (alone.iter().zip(&beside).enumerate())
+        .filter(|(_, (a, b))| a != b)
+        .map(|(at, (a, b))| (76 + at % 25, 86 + at / 25, *a, *b))
+        .collect();
+    assert!(other.is_empty(), "column, row, alone, beside: {other:?}");
 }
 
 /// The post-steps settle what they leave: run as the build runs them, on a
@@ -317,6 +433,24 @@ fn the_steps_after_the_package_lay_the_ground_under_the_roads() {
     crate::tunnels(&before, Some(after("tunnels")), &[], true, None);
     let pkg = crate::read_package(&after("tunnels"));
     assert_eq!(area(&pkg, TERRAIN), 0.0);
+}
+
+/// Two ways under a road that the walls beside them closed (2026-12-27): a
+/// path and a trunk road with a square beside them, whose verge and wall ran
+/// straight on between two of its points over the bend of the way.
+#[test]
+fn nothing_beside_a_way_under_a_road_stands_in_it() {
+    for (name, text) in [
+        ("path", include_str!("fixtures/path-corner.txt")),
+        ("roundabout", include_str!("fixtures/roundabout.txt")),
+    ] {
+        let (r, n) = ocw_render::passages::measure_passages(&cut_out(text), None);
+        assert!(n > 0, "{name}: no passages");
+        let closed: Vec<&RuleFinding> = (r.findings.iter())
+            .filter(|f| f.key == ocw_render::passages::CLOSED)
+            .collect();
+        assert!(closed.is_empty(), "{name}: {closed:?}");
+    }
 }
 
 /// A protobuf field with its bytes.
@@ -511,4 +645,34 @@ fn a_built_package_has_no_ground_and_no_water_on_its_roads() {
         let moved = (a.heights.iter().zip(&b.heights)).fold(0.0f32, |m, (a, b)| m.max(b - a));
         assert!(moved < 0.003, "{moved} m");
     }
+}
+
+/// The build gives water over a path its bank, along the path, before the
+/// shores are closed (the step's own line says so).
+#[test]
+fn water_over_a_path_gets_a_bank_beside_it() {
+    let mut pkg = cut_out(include_str!("fixtures/path.txt"));
+    settle_under_drawn_roads(&mut pkg);
+    // A lake 2 m over the ground all over the window.
+    let heights = &pkg.tiles[&KEY].heights;
+    let low = heights.iter().copied().fold(f32::INFINITY, f32::min);
+    let water: Vec<(u32, f32)> = (heights.iter().enumerate())
+        .filter(|(_, h)| **h > low)
+        .map(|(i, h)| (i as u32, h + 2.0))
+        .collect();
+    let t = LandUseTile {
+        classes: vec![LandClass::Meadow; 4],
+        water,
+    };
+    pkg.landuse = Some(LandUse {
+        cells: 2,
+        tiles: [(KEY, t)].into(),
+    });
+    let lines = settle_changed(&mut pkg, &mut Marks::default());
+    let bank = (lines.iter())
+        .find(|l| l.starts_with("clean: a bank between"))
+        .unwrap_or_else(|| panic!("no bank: {lines:#?}"));
+    assert!(!bank.contains(" 0 vertices raised"), "{bank}");
+    assert_eq!(area(&pkg, WATER), 0.0);
+    assert_eq!(area(&pkg, TERRAIN), 0.0);
 }
