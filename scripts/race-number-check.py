@@ -169,10 +169,12 @@ def main():
 
             def press_at(x, y):
                 if touch:
-                    # A finger: 120 ms on the glass, as on a phone.
+                    # A finger: 120 ms on the glass, as on a phone, and
+                    # seen by one frame. (Not more: from 0.45 s it is no tap
+                    # any more, two frames here with the rider drawn.)
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
                     pg.wait_for_timeout(120)
-                    frames(3)
+                    frames(1)
                     cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
                 else:
                     # The pointer glides there over what lies between.
