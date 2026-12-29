@@ -246,6 +246,24 @@ fn step(app: &mut App, title: &str, by: i32) {
     }
 }
 
+/// The rows of the open tab's list, by name.
+fn row(app: &App, name: &str) -> Target {
+    let rows = page(app).list;
+    let i = rows.iter().position(|r| r.name == name);
+    Target::Row(i.unwrap_or_else(|| panic!("no {name:?} in {rows:#?}")))
+}
+
+/// Taps `key` until the marker is on `t`.
+fn go_to(app: &mut App, key: KeyCode, t: Target) {
+    for _ in 0..24 {
+        if view(app).page_focus.map(|f| f.0) == Some(t) {
+            return;
+        }
+        tap(app, key);
+    }
+    panic!("{t:?} not reached: {:?}", view(app).page_focus);
+}
+
 fn open_page(app: &mut App, name: &str) {
     run(app, &format!("workshop.page {name}"));
     frames(app, 45);
@@ -281,7 +299,7 @@ fn a_new_rider_rides_the_folding_bike_with_1000_hearts() {
     let mut app = app_with(ocw_client::riders::Rider::default());
     open_from_menu(&mut app);
     let v = view(&app);
-    assert_eq!(v.hearts, "1,000 ♥ · local test wallet");
+    assert_eq!(page(&app).hearts, "1,000 ♥");
     assert_eq!(v.bikes.len(), 7);
     {
         let s = app.world().resource::<WorkshopState>();
@@ -299,10 +317,11 @@ fn the_menu_opens_the_scene_and_leaving_returns_to_it() {
     let v = view(&app);
     assert!(v.open, "the scene is open");
     assert_eq!(v.bikes.len(), 7, "the seven starter bikes");
-    assert_eq!(
-        v.hearts, "1,000 ♥ · local test wallet",
-        "signed out: marked local"
-    );
+    // At the bike's list, the bike beside it.
+    let p = page(&app);
+    assert_eq!((p.tabs.1, &p.title), (0, &None));
+    assert_eq!(p.hearts, "1,000 ♥");
+    assert!(v.rider.is_none());
     assert!(!app.world().resource::<ocw_render::menu::MenuView>().open);
     assert_eq!(
         *app.world().resource::<InputContext>(),
@@ -311,23 +330,46 @@ fn the_menu_opens_the_scene_and_leaving_returns_to_it() {
     // The ride goes on under it in autodrive.
     let c = &app.world().resource::<ClientState>().0;
     assert!(c.autodrive() && c.steering_held());
-    // Esc in the overview leaves to the menu's top page; the ride's
+    // Esc in the list leaves to the menu's top page; the ride's
     // steering comes back.
     tap(&mut app, KeyCode::Escape);
     frames(&mut app, 3);
     assert!(!view(&app).open);
     let menu = app.world().resource::<ocw_render::menu::MenuView>().clone();
     assert!(menu.open && menu.title == "Open Cycling World", "{menu:?}");
+    // Next time it opens at the tab left last.
+    run(&mut app, "menu close");
+    run(&mut app, "workshop.page rider");
+    leave(&mut app);
+    run(&mut app, "menu close");
+    run(&mut app, "workshop open");
+    assert_eq!(page(&app).tabs.1, 2, "the Rider's list");
+    assert!(view(&app).rider.is_some());
 }
 
+/// *Room* with the keys: from the first row up to the tabs, → to *Room*,
+/// Enter; the arrows to a bike of the wall, Enter puts it onto the stand;
+/// Esc from the room is the panel; leaving applies the bike.
 #[test]
-fn keyboard_cycles_swaps_and_leaving_applies_the_bike() {
+fn a_bike_of_the_wall_with_the_keyboard() {
     let mut app = app();
     run(&mut app, "workshop open");
-    assert!(view(&app).open);
-    // The arrows move the focus over the room's items (the user,
-    // 2026-12-01): to the first hung bike; Enter flies to it on the wall,
-    // Enter again puts it onto the stand.
+    go_to(&mut app, KeyCode::ArrowUp, Target::Tab(0));
+    go_to(&mut app, KeyCode::ArrowRight, Target::Room);
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 50);
+    let v = view(&app);
+    assert_eq!(scene(&app).view(), camera::View::Overview);
+    assert!(v.page.is_none() && v.back, "the room, with a way back");
+    assert_eq!(
+        v.hearts, "1,000 ♥ · local test wallet",
+        "signed out: marked local"
+    );
+    tap(&mut app, KeyCode::Escape);
+    frames(&mut app, 45);
+    assert_eq!(page(&app).tabs.1, 0, "the panel again");
+    run(&mut app, "workshop room");
+    frames(&mut app, 50);
     use KeyCode::{ArrowLeft as L, ArrowRight as R, ArrowUp as U};
     for k in [R, R, R, R, L, L, L, L, L, L, L, U, R, R, R, R] {
         if scene(&app).room_sel == Some(ocw_ui::workshop::model::RoomItem::Bike(1)) {
@@ -335,20 +377,13 @@ fn keyboard_cycles_swaps_and_leaving_applies_the_bike() {
         }
         tap(&mut app, k);
     }
-    assert_eq!(scene(&app).focus, 1);
     assert_eq!(view(&app).focus, Some(1));
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 50);
-    assert_eq!(
-        scene(&app).view(),
-        camera::View::Wall(1),
-        "flown to the wall"
-    );
     tap(&mut app, KeyCode::Enter);
     assert!(view(&app).swap.is_some(), "the swap plays");
     frames(&mut app, 80);
     let s = scene(&app);
     assert_eq!(s.stand, 1);
+    assert_eq!(page(&app).tabs.1, 0, "its parts");
     let id = s.bikes[1].clone();
     let st = app.world().resource::<WorkshopState>();
     assert_eq!(st.wallet.get("Rider").unwrap().active, id);
@@ -361,36 +396,33 @@ fn keyboard_cycles_swaps_and_leaving_applies_the_bike() {
     assert_eq!(c.profile().bike.id(), id, "applied on leaving");
 }
 
+/// The tabs and the list with the keyboard: E / Q the tabs, ↓ and Enter a
+/// row's page, Esc the list with the marker on that row.
 #[test]
-fn the_stand_hotspots_and_their_pages_with_the_keyboard() {
+fn the_tabs_and_the_list_with_the_keyboard() {
     let mut app = app();
-    run(&mut app, "hearts.grant 1000");
-    assert_eq!(balance(&app), START + 1000);
     run(&mut app, "workshop open");
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 40);
-    let v = view(&app);
-    assert_eq!(v.hotspots.len(), ocw_assets::bikes::HOTSPOT_SLOTS.len());
-    assert_eq!(v.hotspots.iter().filter(|h| h.focused).count(), 1);
-    // E / Q step through the slots.
-    let before = scene(&app).hotspot;
-    tap(&mut app, KeyCode::KeyE);
-    assert_eq!(scene(&app).hotspot, before + 1);
-    tap(&mut app, KeyCode::KeyQ);
-    assert_eq!(scene(&app).hotspot, before);
-    // Enter opens the page the marked part is on; Esc its list, the dots.
-    let slot = Slot::parse(ocw_assets::bikes::HOTSPOT_SLOTS[before]).unwrap();
+    assert_eq!(page(&app).tabs.0, ["Bike", "Clothes", "Rider"]);
+    for (key, tab) in [
+        (KeyCode::KeyE, 1),
+        (KeyCode::KeyE, 2),
+        (KeyCode::KeyE, 0),
+        (KeyCode::KeyQ, 2),
+        (KeyCode::KeyQ, 1),
+        (KeyCode::KeyQ, 0),
+    ] {
+        tap(&mut app, key);
+        assert_eq!(page(&app).tabs.1, tab);
+        assert_eq!(view(&app).rider.is_some(), tab > 0);
+    }
+    let wheels = row(&app, "Wheels & tyres");
+    go_to(&mut app, KeyCode::ArrowDown, wheels);
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 45);
-    let row = ocw_ui::workshop::pages::row_of_part(slot).0;
-    assert_eq!(title(&app).as_deref(), Some(row.name()));
-    assert_eq!(page(&app).tabs.0, ["Bike", "Clothes", "Rider"]);
+    assert_eq!(title(&app).as_deref(), Some("Wheels & tyres"));
     tap(&mut app, KeyCode::Escape);
     assert_eq!(title(&app), None, "the list");
-    tap(&mut app, KeyCode::Escape);
-    frames(&mut app, 45);
-    assert!(view(&app).page.is_none());
-    assert_eq!(scene(&app).view(), camera::View::Stand);
+    assert_eq!(view(&app).page_focus, Some((wheels, true)));
 }
 
 #[test]
@@ -443,47 +475,81 @@ fn touch(app: &mut App, phase: TouchPhase, id: u64, at: Vec2) {
     app.update();
 }
 
+/// Fingers on the scene beside the panel: a tap on a wheel opens its page, a
+/// drag turns the bike and opens nothing, two fingers go back a step; no
+/// marker shows for them. *Room*, a tap on a bike of the wall, its ‹ Back.
 #[test]
-fn touch_swipes_through_the_bikes_and_two_fingers_go_back() {
+fn fingers_beside_the_panel_and_in_the_room() {
     let mut app = app();
     run(&mut app, "workshop open");
-    // A fast swipe to the left: the next bike.
+    frames(&mut app, 5);
+    let tap_at = |app: &mut App, at: Vec2| {
+        touch(app, TouchPhase::Started, 1, at);
+        touch(app, TouchPhase::Ended, 1, at);
+        frames(app, 45);
+    };
+    let two = |app: &mut App| {
+        let at = [Vec2::new(900.0, 600.0), Vec2::new(1000.0, 600.0)];
+        touch(app, TouchPhase::Started, 2, at[0]);
+        touch(app, TouchPhase::Started, 3, at[1]);
+        touch(app, TouchPhase::Ended, 2, at[0]);
+        touch(app, TouchPhase::Ended, 3, at[1]);
+        frames(app, 45);
+    };
+    let part = |app: &App, name: &str| {
+        let v = view(app);
+        let p = v.parts.iter().find(|p| p.label == name);
+        p.and_then(|p| p.screen)
+            .unwrap_or_else(|| panic!("{:?}", v.parts))
+    };
+    let wheels = part(&app, "Wheels");
+    tap_at(&mut app, wheels);
+    assert_eq!(title(&app).as_deref(), Some("Wheels & tyres"));
+    assert!(!view(&app).page_focus.unwrap().1, "no ring for a finger");
+    two(&mut app);
+    assert_eq!(title(&app), None, "the list");
+    // A fast drag over the bike.
+    let turned = scene(&app).orbit.yaw;
     let y = 400.0;
     touch(&mut app, TouchPhase::Started, 1, Vec2::new(900.0, y));
     touch(&mut app, TouchPhase::Moved, 1, Vec2::new(700.0, y));
     touch(&mut app, TouchPhase::Moved, 1, Vec2::new(500.0, y));
     touch(&mut app, TouchPhase::Ended, 1, Vec2::new(480.0, y));
-    assert_eq!(scene(&app).focus, 1);
-    assert!(view(&app).touch, "touch hints and the Back button");
-    assert!(
-        view(&app).hint.contains("Tap: go there"),
-        "{}",
-        view(&app).hint
-    );
-    // A two-finger tap: back (from the wall to the overview).
-    touch(&mut app, TouchPhase::Started, 2, Vec2::new(300.0, y));
-    touch(&mut app, TouchPhase::Started, 3, Vec2::new(400.0, y));
-    touch(&mut app, TouchPhase::Ended, 2, Vec2::new(300.0, y));
-    touch(&mut app, TouchPhase::Ended, 3, Vec2::new(400.0, y));
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    // The on-screen Back button leaves.
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Back);
-    frames(&mut app, 3);
-    assert!(!view(&app).open);
+    let s = scene(&app);
+    assert!((s.orbit.yaw - turned).abs() > 0.2, "turned");
+    assert_eq!((s.stand, title(&app)), (0, None), "and nothing else");
+    // The room: a bike of the wall onto the stand.
+    press(&mut app, Target::Room);
+    frames(&mut app, 50);
+    let (item, at) = {
+        let world = app.world();
+        let layout = ocw_assets::workshop::layout(7);
+        let pose = scene(&app).pose(&layout);
+        let hook = layout.hooks[3].bike.0;
+        let _ = world;
+        (3, pose.to_screen(Vec2::new(1280.0, 720.0), hook).unwrap())
+    };
+    tap_at(&mut app, at);
+    frames(&mut app, 60);
+    assert_eq!(scene(&app).stand, item);
+    press(&mut app, Target::Room);
+    frames(&mut app, 50);
+    assert!(view(&app).back);
+    point(&mut app, &[WorkshopPointerEvent::Back]);
+    assert_eq!(page(&app).tabs.1, 0, "‹ Back: the panel");
+    two(&mut app);
+    assert!(!view(&app).open, "back from the list leaves");
 }
 
 /// 4T (11.4.3 T4, through the app's input): while a finger is on the open
-/// panel, its swipe is the panel's – the scene does not swipe through the
-/// bikes (nor turn the rider); beside it the same swipe does.
+/// panel, its drag is the panel's – the bike behind it does not turn;
+/// beside it the same drag turns it.
 #[test]
-fn a_swipe_on_the_panel_is_not_the_scenes() {
+fn a_drag_on_the_panel_is_not_the_scenes() {
     use ocw_render::workshop_page::PagePointer;
     let mut app = app();
     run(&mut app, "workshop open");
-    let swipe = |app: &mut App| {
+    let drag = |app: &mut App| {
         let y = 400.0;
         touch(app, TouchPhase::Started, 1, Vec2::new(900.0, y));
         touch(app, TouchPhase::Moved, 1, Vec2::new(700.0, y));
@@ -491,13 +557,13 @@ fn a_swipe_on_the_panel_is_not_the_scenes() {
         touch(app, TouchPhase::Ended, 1, Vec2::new(480.0, y));
         frames(app, 30);
     };
-    assert_eq!(scene(&app).focus, 0);
+    let before = scene(&app).orbit.yaw;
     app.insert_resource(PagePointer::owning());
-    swipe(&mut app);
-    assert_eq!(scene(&app).focus, 0, "the panel's swipe");
+    drag(&mut app);
+    assert_eq!(scene(&app).orbit.yaw, before, "the panel's drag");
     app.world_mut().remove_resource::<PagePointer>();
-    swipe(&mut app);
-    assert_eq!(scene(&app).focus, 1, "the scene's swipe");
+    drag(&mut app);
+    assert_ne!(scene(&app).orbit.yaw, before, "the scene's drag");
 }
 
 #[test]
@@ -519,41 +585,39 @@ fn the_gamepad_reaches_every_screen() {
         app.update();
     };
     use ocw_ui::workshop::model::RoomItem;
-    // The focus starts on the stand bike; the D-pad moves it over the
-    // room's items (the user, 2026-12-01), A flies there, B back.
-    frames(&mut app, 2);
-    assert_eq!(
-        scene(&app).room_sel,
-        Some(RoomItem::Bike(scene(&app).stand))
-    );
-    press(&mut app, GamepadButton::DPadRight);
-    assert_ne!(
-        scene(&app).room_sel,
-        Some(RoomItem::Bike(scene(&app).stand)),
-        "moved"
-    );
-    assert!(view(&app).hint.contains("Ⓐ"), "{}", view(&app).hint);
-    choose(&mut app, RoomItem::Mirror);
-    press(&mut app, GamepadButton::South);
-    frames(&mut app, 50);
-    assert_eq!(scene(&app).view(), camera::View::Mirror);
-    press(&mut app, GamepadButton::East);
-    frames(&mut app, 50);
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    // A: the stand; RB: next slot; A: its page; RB: the next tab; B: back.
-    press(&mut app, GamepadButton::South);
-    frames(&mut app, 40);
-    assert_eq!(scene(&app).view(), camera::View::Stand);
-    press(&mut app, GamepadButton::RightTrigger);
-    assert_eq!(scene(&app).hotspot, 1);
-    press(&mut app, GamepadButton::South);
-    assert!(title(&app).is_some());
+    let mark = |app: &App| view(app).page_focus.map(|f| f.0);
+    // LB / RB the tabs, the D-pad the rows, A a row's page, B back.
     press(&mut app, GamepadButton::RightTrigger);
     assert_eq!(page(&app).tabs.1, 1, "Clothes");
     press(&mut app, GamepadButton::LeftTrigger);
     assert_eq!(page(&app).tabs.1, 0, "Bike");
+    press(&mut app, GamepadButton::DPadDown);
+    assert_eq!(mark(&app), Some(Target::Row(1)));
+    press(&mut app, GamepadButton::South);
+    frames(&mut app, 45);
+    assert_eq!(title(&app).as_deref(), Some(&*page(&app).list[1].name));
     press(&mut app, GamepadButton::East);
-    press(&mut app, GamepadButton::East);
+    assert_eq!((title(&app), mark(&app)), (None, Some(Target::Row(1))));
+    // Up to the tabs, right to *Room*, A.
+    for _ in 0..2 {
+        press(&mut app, GamepadButton::DPadUp);
+    }
+    for _ in 0..3 {
+        press(&mut app, GamepadButton::DPadRight);
+    }
+    assert_eq!(mark(&app), Some(Target::Room));
+    press(&mut app, GamepadButton::South);
+    frames(&mut app, 50);
+    assert_eq!(scene(&app).view(), camera::View::Overview);
+    let own = RoomItem::Bike(scene(&app).stand);
+    assert_eq!(scene(&app).room_sel, Some(own));
+    press(&mut app, GamepadButton::DPadRight);
+    assert_ne!(scene(&app).room_sel, Some(own), "moved");
+    // The mirror: the clothes.
+    choose(&mut app, RoomItem::Mirror);
+    press(&mut app, GamepadButton::South);
+    frames(&mut app, 50);
+    assert_eq!(page(&app).tabs.1, 1);
     press(&mut app, GamepadButton::East);
     frames(&mut app, 3);
     assert!(!view(&app).open);
@@ -569,155 +633,79 @@ fn choose(app: &mut App, item: ocw_ui::workshop::model::RoomItem) {
         .room_sel = Some(item);
 }
 
-/// Into the character editor: the mirror chosen, Enter flies there,
-/// Enter again dresses the rider.
+/// The list of the clothes, the camera at the rider.
 fn to_mirror(app: &mut App) {
     run(app, "workshop open");
-    choose(app, ocw_ui::workshop::model::RoomItem::Mirror);
-    tap(app, KeyCode::Enter);
-    frames(app, 50);
-    assert_eq!(scene(app).view(), camera::View::Mirror);
-    tap(app, KeyCode::Enter);
+    tap(app, KeyCode::KeyE);
     frames(app, 40);
-    assert_eq!(
-        scene(app).view(),
-        camera::View::Dress {
-            front: false,
-            face: false,
-            part: None,
-        }
-    );
+    assert_eq!(page(app).tabs.1, 1, "Clothes");
+    assert_eq!(scene(app).view(), camera::View::List(camera::Shot::Body));
 }
 
-/// From the dressing room to the workshop (the user's iPhone, 2026-12-02:
-/// "i cannot switch to the workshop from there, how should that work?",
-/// "add a clickable arrow on the left side that says < workshop"): the
-/// "‹ Workshop" at the left edge shows, the arrows reach it and Enter
-/// flies to the room; its tap / click does the same; Esc goes back to the
-/// room too. The body markers sit on the turned rider's bones.
+/// What a press on the rider opens is where their bones are, also turned
+/// (the user's iPhone, 2026-12-02: "when the torso is rotated, the blue
+/// dots stay in their place").
 #[test]
-fn the_dressing_room_goes_back_to_the_workshop() {
+fn the_riders_parts_turn_with_the_rider() {
     let mut app = app();
     to_mirror(&mut app);
-    frames(&mut app, 5);
-    assert_eq!(view(&app).to_workshop, Some(false), "‹ Workshop shown");
-    assert!(
-        view(&app).hint.contains("Esc: workshop"),
-        "{}",
-        view(&app).hint
-    );
-    // The arrows reach it (it is the leftmost item).
-    for _ in 0..16 {
-        if scene(&app).to_workshop_focus {
-            break;
-        }
-        tap(&mut app, KeyCode::ArrowLeft);
-    }
-    assert!(scene(&app).to_workshop_focus, "the arrows reach ‹ Workshop");
-    assert_eq!(view(&app).to_workshop, Some(true));
-    assert!(view(&app).hotspots.iter().all(|h| !h.focused));
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 60);
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    assert_eq!(view(&app).to_workshop, None);
-    // A tap or a click on it: the room as well.
-    to_mirror(&mut app);
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::ToWorkshop);
-    frames(&mut app, 60);
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    assert!(view(&app).open, "still in the workshop");
-    // Esc: the room (one step), not out of the workshop.
-    to_mirror(&mut app);
-    tap(&mut app, KeyCode::Escape);
-    frames(&mut app, 60);
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    assert!(view(&app).open);
-    // The markers follow the turned rider (the user's iPhone, 2026-12-02:
-    // "when the torso is rotated, the blue dots stay in their place").
-    to_mirror(&mut app);
-    // (The gloves' button: on the hand.)
-    let rest = view(&app).hotspots[9].pos;
-    app.world_mut()
-        .resource_mut::<WorkshopState>()
-        .scene
-        .as_mut()
-        .expect("open")
-        .dress
-        .yaw = 2.0;
+    // (The gloves: on the hand.)
+    let rest = view(&app).parts[9].pos;
+    run(&mut app, "workshop orbit 115");
     frames(&mut app, 2);
     let v = view(&app);
     let t = app.world().resource::<Time>().elapsed_secs();
     let layout = ocw_assets::workshop::layout(scene(&app).bikes.len());
-    let character = v.rider.as_ref().expect("the rider").look.character;
-    let want = ocw_render::workshop::standing_rider_spots(&layout, &character, 2.0, t);
-    for (h, w) in v.hotspots.iter().zip(want) {
-        assert!(h.pos.distance(w) < 1e-3, "{} {} {}", h.label, h.pos, w);
+    let rider = v.rider.as_ref().expect("the rider");
+    let want =
+        ocw_render::workshop::standing_rider_spots(&layout, &rider.look.character, rider.yaw, t);
+    assert_eq!(v.parts.len(), want.len());
+    for (p, w) in v.parts.iter().zip(want) {
+        assert!(p.pos.distance(w) < 1e-3, "{} {} {}", p.label, p.pos, w);
     }
-    assert!(
-        v.hotspots[9].pos.distance(rest) > 0.05,
-        "the hands' marker turned with the rider"
-    );
+    assert!(v.parts[9].pos.distance(rest) > 0.05, "the hand turned");
 }
 
-/// From the bike stand to the dressing room (the user's iPhone,
-/// 2026-12-02: "similar to the workshop switch arrow, make one for the
-/// dressing room to go there from the bike stand"): "Dressing room ›" at
-/// the right edge shows at the stand, the arrows reach it as the
-/// rightmost item and Enter flies into the dressing room; its tap / click
-/// does the same; not shown in the dressing room or over a page.
+/// The old room's names on the console, in scripts and in web links open
+/// what is there now: the clothes for the mirror and the dressing room, *My
+/// bikes* for the bench and the "+" hook, the bike for the stand.
 #[test]
-fn the_stand_goes_to_the_dressing_room() {
+fn the_old_names_open_the_new_places() {
     let mut app = app();
     run(&mut app, "workshop open");
-    frames(&mut app, 5);
-    run(&mut app, "workshop station 3");
-    frames(&mut app, 60);
-    assert_eq!(scene(&app).view(), camera::View::Stand);
-    assert_eq!(view(&app).to_dressing, Some(false), "Dressing room › shown");
-    for _ in 0..16 {
-        if scene(&app).to_dressing_focus {
-            break;
-        }
-        tap(&mut app, KeyCode::ArrowRight);
+    for (line, tab, page_title) in [
+        ("workshop mirror", 1, None),
+        ("workshop station 3", 0, None),
+        ("workshop dressing", 1, None),
+        ("workshop bench", 0, Some("My bikes")),
+        ("workshop station 5", 1, None),
+        ("workshop plus", 0, Some("My bikes")),
+        ("workshop station 4", 0, Some("My bikes")),
+        ("workshop.dress torso", 1, Some("Jersey")),
+    ] {
+        run(&mut app, line);
+        frames(&mut app, 45);
+        let p = page(&app);
+        assert_eq!((p.tabs.1, p.title.as_deref()), (tab, page_title), "{line}");
     }
-    assert!(scene(&app).to_dressing_focus, "the arrows reach it");
-    assert_eq!(view(&app).to_dressing, Some(true), "its focus frame");
-    assert!(view(&app).hotspots.iter().all(|h| !h.focused));
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 60);
-    assert!(
-        matches!(scene(&app).view(), camera::View::Dress { .. }),
-        "{:?}",
-        scene(&app).view()
-    );
-    assert_eq!(view(&app).to_dressing, None, "not in the dressing room");
-    assert!(view(&app).to_workshop.is_some(), "‹ Workshop there instead");
-    // A tap or a click on it from the stand: the dressing room as well.
-    run(&mut app, "workshop station 3");
-    frames(&mut app, 60);
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::ToDressing);
-    frames(&mut app, 60);
-    assert!(matches!(scene(&app).view(), camera::View::Dress { .. }));
-    assert!(view(&app).open, "still in the workshop");
-    // Over an open page it hides.
-    run(&mut app, "workshop station 3");
-    frames(&mut app, 60);
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 30);
-    assert!(view(&app).page.is_some());
-    assert_eq!(view(&app).to_dressing, None, "not over a page");
+    for line in ["workshop station 1", "workshop station 2", "workshop room"] {
+        run(&mut app, "workshop back");
+        run(&mut app, line);
+        frames(&mut app, 45);
+        assert_eq!(scene(&app).view(), camera::View::Overview, "{line}");
+    }
+    run(&mut app, "workshop.dress try-on");
+    frames(&mut app, 45);
+    assert_eq!(scene(&app).view(), camera::View::TryOn);
+    run(&mut app, "workshop close");
+    assert!(!view(&app).open);
 }
 
 /// The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05: 'Add a new
 /// button on the garage door "Go Ride! 🚴🏻"'; spec 4C *Go Ride*): opened
-/// from the menu, its click, the arrows with Enter and the pad's D-pad
-/// with A each leave the workshop into the ride – the menu stays closed,
+/// from the menu, the list's *Go Ride!* and in the room the door's – its
+/// click, the arrows with Enter and the pad's D-pad with A – each leave the
+/// workshop into the ride – the menu stays closed,
 /// the steering comes back.
 #[test]
 fn go_ride_leaves_the_workshop_into_the_ride() {
@@ -733,8 +721,24 @@ fn go_ride_leaves_the_workshop_into_the_ride() {
         let c = &app.world().resource::<ClientState>().0;
         assert!(!c.steering_held(), "the steering is back");
     };
-    // Its click (the button's pointer event).
+    // The list's: pressed, and with the keys.
     open_from_menu(&mut app);
+    frames(&mut app, 60);
+    assert_eq!(view(&app).go_ride, None, "the door's is the room's");
+    press(&mut app, Target::GoRide);
+    frames(&mut app, 5);
+    riding(&app);
+    open_from_menu(&mut app);
+    go_to(&mut app, KeyCode::ArrowDown, Target::GoRide);
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 5);
+    riding(&app);
+    // The door's click (the button's pointer event).
+    let open_room = |app: &mut App| {
+        open_from_menu(app);
+        run(app, "workshop room");
+    };
+    open_room(&mut app);
     frames(&mut app, 60);
     assert_eq!(view(&app).go_ride, Some(false), "Go Ride! shown");
     app.world_mut()
@@ -744,7 +748,7 @@ fn go_ride_leaves_the_workshop_into_the_ride() {
     frames(&mut app, 5);
     riding(&app);
     // The keys: Up onto it (its focus frame), Enter.
-    open_from_menu(&mut app);
+    open_room(&mut app);
     frames(&mut app, 60);
     for _ in 0..12 {
         if scene(&app).go_ride_focus {
@@ -758,10 +762,10 @@ fn go_ride_leaves_the_workshop_into_the_ride() {
     frames(&mut app, 5);
     riding(&app);
     // The pad: D-pad Up onto it, A.
-    open_from_menu(&mut app);
+    open_room(&mut app);
     frames(&mut app, 60);
     let pad = app.world_mut().spawn(Gamepad::default()).id();
-    let press = |app: &mut App, b: GamepadButton| {
+    let button = |app: &mut App, b: GamepadButton| {
         app.world_mut()
             .get_mut::<Gamepad>(pad)
             .unwrap()
@@ -777,24 +781,16 @@ fn go_ride_leaves_the_workshop_into_the_ride() {
         if scene(&app).go_ride_focus {
             break;
         }
-        press(&mut app, GamepadButton::DPadUp);
+        button(&mut app, GamepadButton::DPadUp);
     }
     assert!(scene(&app).go_ride_focus, "the D-pad reaches it");
-    press(&mut app, GamepadButton::South);
+    button(&mut app, GamepadButton::South);
     frames(&mut app, 5);
     riding(&app);
-    // Not in the dressing room.
-    run(&mut app, "workshop open");
-    frames(&mut app, 30);
-    run(&mut app, "workshop dressing");
-    frames(&mut app, 60);
-    assert_eq!(view(&app).go_ride, None, "not in the dressing room");
 }
 
-/// The dressing room with the keyboard (spec 4C, 4T): the rider's thirteen
-/// dots (one per category) open the pages; Tab goes to the next tab, the
-/// arrows over the list and the page, and what the marker is on shows on
-/// the rider; the TT helmet one heart short, then tried on and bought with X
+/// The clothes with the keyboard (spec 4C, 4T): the arrows over the list and
+/// the page, and what the marker is on shows on the rider; the TT helmet one heart short, then tried on and bought with X
 /// and no question, with an *Undo*; the glasses and a mirror lens put on at
 /// once; *On the bike* and back; leaving sends the look and the kit.
 #[test]
@@ -802,44 +798,24 @@ fn the_dressing_room_with_the_keyboard() {
     let mut app = app();
     to_mirror(&mut app);
     let v = view(&app);
-    let rider = v.rider.clone().expect("the rider at the mirror");
+    let rider = v.rider.clone().expect("the rider beside the list");
     assert!(!rider.on_stand && rider.kit.is_empty(), "the base kit");
     assert!(v.mirror, "the reflection");
-    assert_eq!(
-        v.hotspots.len(),
-        13,
-        "a button for every category: helmet, cap, hair, glasses, face, moustache, beard, jersey, body, gloves, shorts, socks, shoes"
-    );
-    // Down / up in screen space between the hotspots.
-    let torso = scene(&app).dress.hotspot;
-    tap(&mut app, KeyCode::ArrowUp);
-    assert_ne!(scene(&app).dress.hotspot, torso);
-    tap(&mut app, KeyCode::ArrowDown);
-    assert_eq!(scene(&app).dress.hotspot, torso);
-    // Enter: the jersey's page, the marker on the one that is worn. Esc:
-    // its list; down to the helmet, Enter.
+    assert_eq!(v.parts.len(), 13, "a press on every category");
+    // Down to the jersey, Enter: its page, the marker on the one that is
+    // worn. Esc: the list, the marker on the row.
+    let jersey = row(&app, "Jersey");
+    go_to(&mut app, KeyCode::ArrowDown, jersey);
     tap(&mut app, KeyCode::Enter);
     assert_eq!(title(&app).as_deref(), Some("Jersey"));
     let on = card(&page(&app), "Club").map(|c| c.0);
     assert_eq!(view(&app).page_focus.map(|f| f.0), on);
     tap(&mut app, KeyCode::Escape);
-    let p = page(&app);
-    let row = |p: &PageView, name: &str| p.list.iter().position(|r| r.name == name).unwrap();
-    assert_eq!(
-        view(&app).page_focus,
-        Some((Target::Row(row(&p, "Jersey")), true))
-    );
+    assert_eq!(view(&app).page_focus, Some((jersey, true)));
     // The TT helmet costs 500 ♥, the rider has 499.
     run(&mut app, &format!("hearts.grant {}", 499 - START));
-    let to = row(&p, "Helmet & cap") as i32 - row(&p, "Jersey") as i32;
-    for _ in 0..to.abs() {
-        let k = if to > 0 {
-            KeyCode::ArrowDown
-        } else {
-            KeyCode::ArrowUp
-        };
-        tap(&mut app, k);
-    }
+    let helmet = row(&app, "Helmet & cap");
+    go_to(&mut app, KeyCode::ArrowUp, helmet);
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 40);
     assert_eq!(title(&app).as_deref(), Some("Helmet & cap"));
@@ -1107,16 +1083,7 @@ fn the_dressing_room_with_gamepad_mouse_and_touch() {
         g.digital_mut().clear();
         app.update();
     };
-    // RB: the next dot; A: its page; RB: the next tab; B: back.
-    button(&mut app, GamepadButton::RightTrigger);
-    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::Pattern);
-    button(&mut app, GamepadButton::South);
-    frames(&mut app, 40);
-    assert_eq!(
-        title(&app).as_deref(),
-        Some("Jersey"),
-        "the designs are there"
-    );
+    // RB: the next tab, LB: back.
     button(&mut app, GamepadButton::RightTrigger);
     assert_eq!((page(&app).tabs.1, title(&app)), (2, None), "Rider");
     button(&mut app, GamepadButton::LeftTrigger);
@@ -1140,26 +1107,19 @@ fn the_dressing_room_with_gamepad_mouse_and_touch() {
     button(&mut app, GamepadButton::South);
     frames(&mut app, 40);
     assert_eq!(scene(&app).view(), camera::View::TryOn);
-    assert!(view(&app).hint.contains("Ⓑ"), "{}", view(&app).hint);
+    assert!(view(&app).back, "a button for the way back");
     button(&mut app, GamepadButton::East);
-    frames(&mut app, 40);
-    button(&mut app, GamepadButton::East);
-    frames(&mut app, 40);
-    assert!(view(&app).page.is_none());
-    assert!(matches!(scene(&app).view(), camera::View::Dress { .. }));
-    // The hotspots' screen positions (the 1280 × 720 default window).
-    let points = |app: &App| {
-        let st = app.world().resource::<WorkshopState>();
-        let s = st.scene.as_ref().unwrap();
-        let layout = ocw_assets::workshop::layout(s.bikes.len());
-        let pose = s.pose(&layout);
-        layout
-            .rider_hotspots(1.0)
-            .map(|p| pose.to_screen(Vec2::new(1280.0, 720.0), p))
+    frames(&mut app, 60);
+    assert_eq!(page(&app).tabs.1, 1, "the list again");
+    let part = |app: &App, name: &str| {
+        let v = view(app);
+        let p = v.parts.iter().find(|p| p.label == name);
+        p.and_then(|p| p.screen)
+            .unwrap_or_else(|| panic!("{:?}", v.parts))
     };
-    // Touch: a tap on the socks' button opens the socks with their colours;
+    // Touch: a tap on the socks opens the socks with their colours;
     // a press on a square is the socks' colour, kept in the rider.
-    let feet = points(&app)[11].expect("the socks in view");
+    let feet = part(&app, "Socks");
     touch(&mut app, TouchPhase::Started, 7, feet);
     touch(&mut app, TouchPhase::Ended, 7, feet);
     frames(&mut app, 2);
@@ -1169,11 +1129,10 @@ fn the_dressing_room_with_gamepad_mouse_and_touch() {
     press(&mut app, square);
     let look = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
     assert_eq!(look(&app).design.socks, Some(colour));
-    // The mouse: back to the whole rider, a click near the jersey's dot.
-    tap(&mut app, KeyCode::Escape);
+    // The mouse: back to the whole rider, a click on the chest.
     tap(&mut app, KeyCode::Escape);
     frames(&mut app, 40);
-    let torso = points(&app)[7].expect("the jersey in view");
+    let torso = part(&app, "Jersey");
     app.world_mut()
         .resource_mut::<WorkshopState>()
         .queued
@@ -1550,25 +1509,8 @@ fn the_character_command_and_the_front_view() {
         "out of the palette: refused"
     );
     run(&mut app, "workshop.mirror off");
-    to_mirror_front(&mut app);
+    to_mirror(&mut app);
     assert!(!view(&app).mirror);
-}
-
-fn to_mirror_front(app: &mut App) {
-    run(app, "workshop open");
-    choose(app, ocw_ui::workshop::model::RoomItem::Mirror);
-    tap(app, KeyCode::Enter);
-    frames(app, 50);
-    tap(app, KeyCode::Enter);
-    frames(app, 40);
-    assert_eq!(
-        scene(app).view(),
-        camera::View::Dress {
-            front: true,
-            face: false,
-            part: None,
-        }
-    );
 }
 
 /// The bench (spec 4D) in the app: `workshop plus` opens *My bikes* with
@@ -1580,7 +1522,6 @@ fn bikes_are_bought_onto_the_plus_hook_and_sold() {
     run(&mut app, "hearts.grant 10000");
     run(&mut app, "workshop open");
     run(&mut app, "workshop plus");
-    // The list shows as the camera lands at the hook.
     frames(&mut app, 30);
     let v = view(&app);
     let p = v.page.expect("the panel");
@@ -1669,15 +1610,8 @@ fn the_wheels_page_with_every_device() {
     use bevy::input::gamepad::{Gamepad, GamepadButton};
     let mut app = app();
     run(&mut app, "workshop open");
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 40);
-    let wheels = ocw_assets::bikes::HOTSPOT_SLOTS
-        .iter()
-        .position(|s| *s == "wheels")
-        .unwrap();
-    while scene(&app).hotspot != wheels {
-        tap(&mut app, KeyCode::KeyE);
-    }
+    let wheels = row(&app, "Wheels & tyres");
+    go_to(&mut app, KeyCode::ArrowDown, wheels);
     let bare = stand_variants(&app);
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 45);

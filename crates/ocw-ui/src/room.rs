@@ -376,8 +376,8 @@ fn follow_list(world: &mut World, was_home: &mut bool) {
             None => {}
             Some(None) if s.to_list => show = !flying,
             Some(None) => {
-                if home && !flying {
-                    w.go_station(crate::workshop::model::Station::Overview, &layout);
+                if home && !flying && w.page.is_none() {
+                    w.open_tab(w.tab);
                 }
             }
             Some(Some(page)) => {

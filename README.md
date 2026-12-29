@@ -1591,8 +1591,8 @@ paged (*Previous* / *Next*, or ← / → on a list row).
 *Workshop* in the menu (or `workshop open`) opens a 3D bicycle workshop over
 the running ride (spec §14 Phase 4, W1 – W4): the ride goes on in autodrive
 underneath and shows in a small live ride window (top right; `workshop.ride_window off`
-hides it). Your bike stands on the repair stand in front, your other bikes hang
-on the wall – every new rider starts with seven starter bikes, one per
+hides it). It opens at your bike with the panel beside it; *Room* shows the
+whole workshop: your bike on the repair stand, your other bikes on the wall – every new rider starts with seven starter bikes, one per
 physics profile, on the **folding bike** (on the stand), and **1,000 ♥**. Hearts are earned only by riding: **1 ♥ per 10 kJ** of
 work and **1 ♥ per 20 m** climbed, credited by the local server from the power
 it accepted – never for virtual power (the virtual trainer, keyboard power,
@@ -1602,21 +1602,18 @@ real list price (generic parts, no brands: `assets/parts.toml`).
 
 | | Keyboard | Mouse | Gamepad | Touch |
 |---|---|---|---|---|
-| Choose a bike | ← / → | hover / click | D-pad ← / → | swipe, tap |
-| Zones (wall, stand, bench, mirror) | ↑ / ↓ | click | D-pad ↑ / ↓ | tap |
-| Swap a wall bike onto the stand / open the stand | Enter | click | A | tap |
-| Next / previous part (stand) | Q / E, or the arrows (on screen) | hover / click a marker | LB / RB, D-pad | tap a marker |
-| The panel: move / press / next tab | arrows / Enter / Q, E | hover / click | D-pad / A / LB, RB | drag scrolls, tap |
-| Orbit / zoom the stand view | I J K L or Shift + arrows, + / − | drag, wheel | right stick, LT / RT | drag, pinch |
-| The panel's button (buy, move) | X | click | X | tap |
-| Back (leaves from the overview) | Esc | right click | B | two-finger tap, ‹ Back |
+| Tabs *Bike*, *Clothes*, *Rider* | Q / E, Tab | click | LB / RB | tap |
+| List and page: move / press | arrows / Enter | hover / click | D-pad or left stick / A | drag scrolls, tap |
+| A part directly | | click it on the bike or rider | | tap it |
+| The page's button (buy, move) | X | click | X | tap |
+| Turn / zoom the bike or rider | W A S D, + / − | drag, wheel | right stick, LT / RT | drag, pinch |
+| *Room*: the whole workshop | ↑ to the tabs, → *Room*, Enter | click | the same, A | tap |
+| In the room: a bike onto the stand | arrows, Enter | click | D-pad, A | tap |
+| Back (leaves from the list) | Esc | right click, ‹ Back | B | two-finger tap, ‹ Back |
 
-On the stand a marker sits on every part (frame, wheels, tyres, groupset,
-crankset, cassette, chain, cockpit, bar tape, saddle, seat post, pedals,
-bottle cages, lights, computer, bag, paint); choosing one opens the **panel**
-(spec §14 Phase 4, 4T) at the page of that part. The panel has three tabs –
-*Bike*, *Clothes*, *Rider* –, each with a short list, and one page per thing
-with small pictures, colour squares and values (`workshop.page wheels`,
+The **panel** (spec §14 Phase 4, 4T) has three tabs – *Bike*, *Clothes*,
+*Rider* –, each with a short list, *Go Ride!* at its end, and one page per
+thing with small pictures, colour squares and values (`workshop.page wheels`,
 `workshop.page jersey --choose jersey.aero.upper`). What the pointer or the
 marker is on shows on the bike or rider and changes nothing. A press puts on
 what is yours or free; a part with a price is **tried on**, and the box below
@@ -1634,8 +1631,8 @@ free ride and outside events (in an event: when it is over, from the next
 start); the server answers with the effect it applied.
 
 **The bench: new bikes and spare parts (spec §14 Phase 4, 4D).** The
-workbench zone (↑ / ↓ to the bench, Enter), or a click or tap on the
-**"+"** hook at the end of the wall, opens the page *My bikes*:
+page *My bikes*, the first row of the *Bike* list (in the room also the
+workbench and the **"+"** hook at the end of the wall):
 - **New bikes** by type and tier, cheapest first, with the base parts (entry
   tier) or as a complete build (mid-tier gear set and wheels, or the nearest
   tier the shop has) at the sum of the prices, on a new hook. The wall takes
@@ -1675,15 +1672,13 @@ parts on your bike (sent once per change, not in every snapshot). The wallet
 is local until the backend (`<data dir>/ocw/workshop.toml` and
 `hearts-ledger.jsonl`). The rider list and kit colours: `menu workshop-page`.
 
-**The changing corner (W4, spec §14 Phase 4, 4C).** ↓ ↓ to the mirror and
-Enter (or `workshop mirror`) opens the character editor: your rider stands in
-front of the mirror, seen over the shoulder and in the mirror from the front
-(a planar reflection; `workshop.mirror off` shows a direct front view instead,
-for slow graphics). The arrows (D-pad, hover, tap) move between the rider's
-hotspots – head, torso, hands, legs, feet – and Q / E (LB / RB) step through
-the slots: helmet, cap, glasses, hair, hair colour, face, jersey, body, skin
-tone, gloves, bib shorts / tights, socks, shoes and *Try on the bike*; Enter
-opens the slot's page in the panel, R-stick / IJKL / drag turn the rider. **Body, skin,
+**Clothes and rider (W4, spec §14 Phase 4, 4C, 4T).** The tabs *Clothes*
+(helmet and cap, glasses, jersey, gloves, shorts, socks, shoes) and *Rider*
+(body and skin, face, eyes and lips, hair, beard; the first row is the name,
+height and weight) show your rider beside the list, facing you; hair and
+socks turn them round, and while a race number is typed you see their back.
+`workshop mirror` opens the clothes. In the room the rider stands before the
+mirror (`workshop.mirror off` for slow graphics). **Body, skin,
 face, hair and the first three glasses are free** (`character --build
 slim|medium|strong --skin 1…12 --face 1…4 --hair 1…6 --hair-colour #RRGGBB
 --glasses 1…3`; the height comes from the rider profile, `riders.edit NAME
@@ -1702,7 +1697,7 @@ tiny efficiency step); comfort items nothing. A TT helmet and a skinsuit are
 about +0.5 % on the flat; bike and kit share the same caps and count only in
 *Open*. Buying, wearing, taking off and selling work as for parts
 (`workshop.buy helmet.tt.top`, `workshop.unequip helmet`, `workshop.sell
-ITEM`). *Try on the bike* puts the rider on the bike on the stand, pedalling
+ITEM`). *On the bike*, below the list of the clothes, puts the rider on the bike on the stand, pedalling
 slowly; Back stands them up again. Others see your look: the character and the
 kit go to the server when the workshop closes and to everyone once per change.
 
@@ -2298,7 +2293,8 @@ scripted run (`--screenshot`, `--cmd`, …) rides at once, as before.
   (type or paste `ocw://HOST:PORT?cert=…`, or `HOST` on this machine, or pick
   one of the recent servers, kept in `ocw.toml [servers]`), *Host a ride*.
 - **Planned rides**: not in the app yet.
-- **Workshop**: the camera turns to the bikes; Back leads to the list.
+- **Workshop**: the camera turns to your bike, the workshop's panel beside
+  it; Back leads to the list.
 - **Trainer & sensors**: while no trainer is chosen *Connect your trainer* is
   the first row instead. A ride without a trainer asks once: *Connect
   trainer* or *Ride with the test rider*. A ride waits for a trainer that is
@@ -2479,10 +2475,10 @@ the garage (`workshop.toml`) between rides; the injury heals over real time
 (10 % an hour), the bike is repaired in the **workshop** for hearts:
 `ceil(price × (1 − condition) × 0.3)` ♥ (the price paid for the part; a base
 part is priced like the slot's cheapest paid part; a frame or wheel below
-10 % is replaced at the full price) – at the part's hotspot (its colour
-shows the damage, the dialog has *Repair* and *Repair all*) or
-`workshop.repair PART|all`; the mirror shows the injury and the time to
-heal. Anonymous browser riders never keep damage. `dev.damage TARGET [PCT]`
+10 % is replaced at the full price) – on the part's page (a red mark in the
+list shows the damage; *My bikes* has *Repair all*) or
+`workshop.repair PART|all`; the *Rider* tab shows the injury and the time
+to heal. Anonymous browser riders never keep damage. `dev.damage TARGET [PCT]`
 stages damage on the local server, `workshop.damage PART PCT` in the garage.
 
 **Free ride** (spec §2.2.1, §2.2.2): ride anywhere on the world package's road

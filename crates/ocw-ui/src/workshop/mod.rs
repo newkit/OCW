@@ -59,7 +59,7 @@ use ocw_core::{ProfileId, Rgb, RiderLook};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_render::menu::InputContext;
 use ocw_render::workshop::{
-    BikeModels, BikeView, HotspotView, RiderShow, WorkshopCorePlugin, WorkshopPointer,
+    BikeModels, BikeView, PartView, RiderShow, WorkshopCorePlugin, WorkshopPointer,
     WorkshopPointerEvent, WorkshopView, bike_corners, bike_pose,
 };
 use ocw_render::workshop_page::Target;
@@ -68,7 +68,7 @@ use wallet::shown as hearts;
 use crate::profiles::RiderProfiles;
 pub use host::{ActAnswer, WorkshopHost, WorkshopUpdate, host};
 
-use input::{Act, ActiveInput, Gestures, HintCtx, MouseState, Pad, StickLatch, Touch};
+use input::{Act, ActiveInput, Gestures, MouseState, Pad, StickLatch, Touch};
 use model::{Ctx, Out, Workshop};
 use ocw_account_api::workshop::Action;
 use wallet::{AccountView, Garage, Wallet};
@@ -174,11 +174,13 @@ pub struct WorkshopState {
     /// Signed in, the account's workshop not known yet: "connecting".
     pub connecting: bool,
     /// The page has the way back (the browser's `?open=` from the account
-    /// page): no ‹ Back of the scene's own ([`model::Workshop::page_back`]).
+    /// page): the list has no ‹ Back ([`model::Workshop::page_back`]).
     pub page_back: bool,
     /// The scene is the start room (spec 3.2.8): it opens at the wall with
-    /// the list, and Back from the workshop's overview leads to the list.
+    /// the list, and Back from the workshop leads to the list.
     pub room: bool,
+    /// The tab open last: the workshop opens there again.
+    pub last_tab: order::Tab,
     /// The start room's list is wanted ([`crate::room`] opens it once the
     /// camera is there).
     pub to_list: bool,
@@ -233,6 +235,7 @@ impl WorkshopState {
             connecting: false,
             page_back: false,
             room: false,
+            last_tab: order::Tab::Bike,
             to_list: false,
             hold_flight: false,
             pending: std::collections::BTreeMap::new(),
@@ -410,7 +413,8 @@ impl Plugin for WorkshopPlugin {
 }
 
 /// Console lines of the scene's actions (scripts, scenes, tests).
-const ACTIONS: [&str; 24] = [
+const ACTIONS: [&str; 25] = [
+    "room",
     "photos",
     "station",
     "bench",
@@ -524,10 +528,9 @@ fn register_commands(app: &mut App) {
                         return Err("the workshop is not open".into());
                     }
                     s.queued.push(Act::BackButton);
-                    // Back until it leaves (at most keys, page, list, stand,
-                    // overview).
-                    s.queued
-                        .extend([Act::Back; 5]);
+                    // Back until it leaves (at most the room, a question, the
+                    // keys, the page, the list).
+                    s.queued.extend([Act::Back; 5]);
                     Ok(String::new())
                 }
                 a => {
@@ -552,32 +555,24 @@ fn register_commands(app: &mut App) {
                             (m.get_one::<f32>("amount").copied().unwrap_or(0.0) as u8).min(9),
                         ),
                         "reset" => Act::ResetView,
-                        "bench" => Act::Catalogue { plus: false },
-                        "plus" => Act::Catalogue { plus: true },
-                        // The stations by number (1 overview, 2 wall, 3 stand,
-                        // 4 bench, 5 mirror: the keys 1 – 5; scripts).
-                        "station" => Act::Station(
-                            (m.get_one::<f32>("amount").copied().unwrap_or(1.0) as usize)
-                                .clamp(1, 5)
-                                - 1,
-                        ),
+                        // The stations of the old room (1 overview, 2 wall,
+                        // 3 stand, 4 bench, 5 mirror) and its corners by
+                        // name: where what was there is now (scripts).
+                        "bench" | "plus" => Act::Catalogue,
+                        "station" => match m.get_one::<f32>("amount").map_or(1, |n| *n as i32) {
+                            ..=2 => Act::Room,
+                            3 => Act::OpenTab(order::Tab::Bike),
+                            4 => Act::Catalogue,
+                            _ => Act::OpenTab(order::Tab::Clothes),
+                        },
+                        "mirror" | "dressing" => Act::OpenTab(order::Tab::Clothes),
+                        "room" => Act::Room,
                         "zoom" => {
                             Act::Zoom(m.get_one::<f32>("amount").copied().unwrap_or(3.0))
                         }
                         "photos" => Act::PhotoWall,
-                        // The stand's and the room's "Dressing room ›".
-                        "dressing" => Act::ToDressing,
                         // The garage door's "Go Ride! 🚴🏻".
                         "ride" => Act::GoRide,
-                        "mirror" => {
-                            // Straight to the character editor (scripts).
-                            let mut s = world.resource_mut::<WorkshopState>();
-                            if s.scene.is_none() {
-                                return Err("the workshop is not open (workshop open)".into());
-                            }
-                            s.queued.extend([Act::Station(4), Act::Confirm]);
-                            return Ok(String::new());
-                        }
                         _ => {
                             let deg = m.get_one::<f32>("amount").copied().unwrap_or(30.0);
                             Act::Orbit(Vec2::new(deg.to_radians(), 0.0), 0.0)
@@ -596,7 +591,7 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("workshop.dress")
-            .about("The dressing room: open a tab (character, head, face, torso, hands, legs, feet, try-on) and one of its slots (e.g. jersey, jersey-designs, socks, glasses); opens the workshop and goes to the mirror first; no tab: what is open")
+            .about("The dressing room's old names: opens what is there now – a tab (character, head, face, torso, hands, legs, feet, try-on) and one of its slots (e.g. jersey, jersey-designs, socks, glasses); opens the workshop first; no tab: what is open")
             .arg(Arg::new("tab"))
             .arg(Arg::new("slot")),
         |world, m| {
@@ -609,7 +604,7 @@ fn register_commands(app: &mut App) {
                                 format!("dressing room: {} (open)", row.name())
                             }
                             Some((tab, None)) => format!("dressing room: {tab}"),
-                            None => format!("dressing room: {}", w.dress.slot().name()),
+                            None => "dressing room: on the bike".into(),
                         }
                     }
                     _ => "the dressing room is not open".into(),
@@ -1906,8 +1901,8 @@ fn bike_value(g: &Garage, b: &wallet::Bike) -> u32 {
         .sum()
 }
 
-/// Opens the workshop over the ride; in the start room, whose scene is open,
-/// the camera turns from the list's wall to the bikes.
+/// Opens the workshop over the ride, at the tab open last; in the start room,
+/// whose scene is open, the camera turns there from the list's wall.
 fn open(world: &mut World) -> Result<String, String> {
     let mut s = world.resource_mut::<WorkshopState>();
     let s = &mut *s;
@@ -1915,8 +1910,8 @@ fn open(world: &mut World) -> Result<String, String> {
         && let Some(w) = s.scene.as_mut()
     {
         if w.view().at_wall() {
-            let l = ocw_assets::workshop::layout(w.bikes.len());
-            w.go_station(model::Station::Overview, &l);
+            // (The camera turns there with the first frame.)
+            w.open_tab(s.last_tab);
         }
         s.to_list = false;
         return Ok(String::new());
@@ -1932,9 +1927,8 @@ fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
     // The start room's flight is part of a capture (the video of a start).
     let room = world.resource::<WorkshopState>().room;
     let fly = fly && !crate::access::wants_reduced_motion(world) && (room || !host(world).capture);
-    // A touch-first device (a phone, a tablet) starts with the touch
-    // hints and no focus ring (the user's iPhone, 2026-12-02: the keys'
-    // hints and the torso's focus showed until the first tap).
+    // A touch-first device (a phone, a tablet) starts without a focus ring
+    // (the user's iPhone, 2026-12-02: it showed until the first tap).
     let touch_first = world
         .get_resource::<crate::quality::QualityContext>()
         .is_some_and(|q| {
@@ -1958,8 +1952,11 @@ fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
         if s.room {
             w.at_home(&layout, fly);
             s.to_list = true;
-        } else if fly {
-            w.fly_in(&layout);
+        } else {
+            w.at_panel(s.last_tab, &layout);
+            if fly {
+                w.fly_in(&layout);
+            }
         }
         s.scene = Some(w);
         layout
@@ -2503,17 +2500,12 @@ fn looks(
 }
 
 /// The scene's pointer gestures that a press on the open panel takes for
-/// itself: the drag's turn, the swipe, the wheel's zoom, the tap, the hover
-/// and the double tap.
+/// itself: the drag's turn, the wheel's zoom, the tap, the hover and the
+/// double tap.
 pub fn panel_owns(a: &Act) -> bool {
     matches!(
         a,
-        Act::Orbit(..)
-            | Act::Swipe(_)
-            | Act::Zoom(_)
-            | Act::Activate(_)
-            | Act::Point(_)
-            | Act::ResetView
+        Act::Orbit(..) | Act::Zoom(_) | Act::Activate(_) | Act::Point(_) | Act::ResetView
     )
 }
 
@@ -2575,8 +2567,8 @@ fn workshop_input(
         }
         dt = if st.hold_flight { 0.0 } else { dt.min(0.05) };
     }
-    // The device that worked the start room's list has the workshop's first
-    // hints too.
+    // The device that worked the start room's list has the workshop's marker
+    // too.
     if st.room && *context == InputContext::Menu {
         if !touch_events.is_empty() {
             st.last_touch_s = now;
@@ -2716,10 +2708,6 @@ fn workshop_input(
                 WorkshopPointerEvent::PageHover(None) => continue,
                 WorkshopPointerEvent::PageHover(t) => Act::Hover(t),
                 WorkshopPointerEvent::Back => Act::BackButton,
-                // The dressing room's "‹ Workshop": the room's overview.
-                WorkshopPointerEvent::ToWorkshop => Act::Station(0),
-                // The stand's and the room's "Dressing room ›".
-                WorkshopPointerEvent::ToDressing => Act::ToDressing,
                 // The garage door's "Go Ride! 🚴🏻".
                 WorkshopPointerEvent::GoRide => Act::GoRide,
             });
@@ -2764,11 +2752,9 @@ fn workshop_input(
         .map(|r| r.riding.character())
         .unwrap_or_default();
     let rider_look = riders.as_ref().map(|r| r.riding.look()).unwrap_or_default();
-    let mirror = st.mirror;
     let page_back = st.page_back;
     let room = st.room;
     let scene = st.scene.as_mut().expect("open");
-    scene.front_view = !mirror;
     scene.page_back = page_back;
     scene.room = room;
     let layout = ocw_assets::workshop::layout(scene.bikes.len());
@@ -2792,7 +2778,7 @@ fn workshop_input(
         refused: offer.as_ref().and_then(Offer::refusal),
         waiting,
     };
-    // The body's markers where its bones are (the taps hit them there).
+    // The rider's parts where its bones are (the taps hit them there).
     let spots = body_spots(scene, &ctx, time.elapsed_secs());
     let ctx = Ctx {
         rider_spots: &spots,
@@ -2818,6 +2804,7 @@ fn workshop_input(
     let before = (row(scene), tried(scene));
     let mut out = scene.update(&acts, &ctx);
     out.extend(scene.tick(dt));
+    st.last_tab = scene.tab;
     let now = (row(scene), tried(scene));
     // Undo is offered until the page is left; a refusal goes with what it
     // is about.
@@ -2896,14 +2883,9 @@ pub fn room_items() -> Vec<(String, Vec2)> {
     ROOM_ITEMS.with(|r| r.borrow().clone())
 }
 
-/// The scene → [`WorkshopView`].
-#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
-/// The body markers' world points now (spec 4C *Markers on their
-/// parts*): in the dressing room on the shown rider's bones – turned with
-/// it, moving with its idle animation at time `t` (s) –, else the layout's
-/// rest points (the user's iPhone, 2026-12-02: "when the torso is
-/// rotated, the blue dots stay in their place, but they have to rotate
-/// with the torso").
+/// The world points of the rider's parts now: on the shown rider's bones –
+/// turned with it, moving with its idle animation at time `t` (s) –, else
+/// the layout's rest points.
 pub fn body_spots(scene: &Workshop, ctx: &Ctx, t: f32) -> Vec<Vec3> {
     if !scene.dressing() || scene.trying_on() {
         return ctx.rider_spots.to_vec();
@@ -2913,6 +2895,7 @@ pub fn body_spots(scene: &Workshop, ctx: &Ctx, t: f32) -> Vec<Vec3> {
         .to_vec()
 }
 
+/// The scene → [`WorkshopView`].
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
 fn write_view(
     time: Res<Time>,
@@ -2969,7 +2952,7 @@ fn write_view(
         refused: offer.and_then(Offer::refusal),
         waiting: !state.paying.is_empty(),
     };
-    // The body markers on the rider's bones this frame (the turn, the idle
+    // The rider's parts on its bones this frame (the turn, the idle
     // animation; the same time and pose `ocw_render`'s rider takes).
     let spots = body_spots(scene, &ctx, time.elapsed_secs());
     let ctx = Ctx {
@@ -2979,7 +2962,6 @@ fn write_view(
     let stand_look = scene.stand_look(&ctx);
     let all = looks(scene, g, Some(stand_look));
     let pose = scene.pose(&layout);
-    let in_stand = matches!(scene.view(), camera::View::Stand) && !scene.cam.moving();
     let bikes = scene
         .bikes
         .iter()
@@ -3010,79 +2992,30 @@ fn write_view(
             })
         })
         .collect();
-    let at_the_mirror = matches!(scene.view(), camera::View::Dress { .. });
-    let dress = at_the_mirror && !scene.cam.moving();
-    let rider_screen = scene.rider_points(&ctx);
-    let rider_points_label = |i: usize, r: picker::Region| HotspotView {
-        damage: None,
-        screen: rider_screen.get(i).copied().flatten(),
-        pos: spots[i],
-        label: if i == scene.dress.hotspot && state.active != ActiveInput::Touch {
-            let slot = scene.dress.slot();
-            // The button's own category, or another slot of it
-            // ("Hair – Hair colour"); *Try on the bike* belongs to no
-            // button: its name alone.
-            if slot != r.slot() && slot.region() == Some(r) {
-                format!("{} – {}", r.name(), slot.name())
-            } else {
-                slot.name().to_string()
-            }
-        } else {
-            r.name().to_string()
-        },
-        // The focus ring only for the keys, the pad and the mouse (a touch:
-        // none until a key or the pad is used; the user's iPhone, 2026-12-02).
-        focused: i == scene.dress.hotspot
-            && !scene.to_workshop_focus
-            && state.active != ActiveInput::Touch,
-    };
-    let hotspots = if dress {
+    // What of the bike or the rider a press opens.
+    let parts: Vec<PartView> = if !scene.panel_shows() || scene.cam.moving() {
+        Vec::new()
+    } else if scene.dressing() {
         picker::Region::ALL
             .iter()
-            .enumerate()
-            .map(|(i, r)| rider_points_label(i, *r))
-            .collect()
-    } else if in_stand {
-        let stand = g.bike(&scene.bikes[scene.stand]);
-        anchors
-            .iter()
-            .enumerate()
-            .map(|(i, (slot, pos))| {
-                // Damage (W6): the worst part of the slot in its colour and
-                // words.
-                let damage = stand.and_then(|b| picker::slot_damage(b, *slot));
-                let mut label = format!(
-                    "{} – {}",
-                    slot.name(),
-                    stand.and_then(|b| g.part_on(cat(), b, *slot)).map_or_else(
-                        || {
-                            stand
-                                .and_then(|b| b.paint())
-                                .map_or("rider's colour".into(), |c| {
-                                    ocw_core::bike::paint_name(c)
-                                        .map_or_else(|| c.to_string(), str::to_string)
-                                })
-                        },
-                        |p| p.name.clone()
-                    )
-                );
-                if let (Some(b), Some((p, _))) = (stand, damage) {
-                    label.push_str(&format!("\n{}", picker::repair_line(cat(), g, b, p)));
-                }
-                HotspotView {
-                    screen: None,
-                    pos: *pos,
-                    label,
-                    focused: i == scene.hotspot
-                        && !scene.to_dressing_focus
-                        && !scene.go_ride_focus
-                        && state.active != ActiveInput::Touch,
-                    damage: damage.map(|(_, c)| ocw_sim::damage::part_status(c)),
-                }
+            .zip(&spots)
+            .zip(scene.rider_points(&ctx))
+            .map(|((r, pos), screen)| PartView {
+                label: r.name().to_string(),
+                pos: *pos,
+                screen,
             })
             .collect()
     } else {
-        Vec::new()
+        anchors
+            .iter()
+            .zip(scene.part_points(&ctx))
+            .map(|((slot, pos), screen)| PartView {
+                label: slot.name().to_string(),
+                pos: *pos,
+                screen,
+            })
+            .collect()
     };
     // The open panel (4T).
     let page = scene.panel_view(&ctx).map(|mut p| {
@@ -3101,8 +3034,8 @@ fn write_view(
         .page
         .as_ref()
         .map(|o| (o.mark, state.active != ActiveInput::Touch));
-    // The rider in the changing corner (W4): standing at the mirror, or on
-    // the stand bike; with the live preview of the picker.
+    // The rider in the changing corner (W4), or on the stand bike; with what
+    // is tried on.
     let rider_show = scene.dressing().then(|| {
         let (look, kit) = scene.rider_look(&ctx);
         RiderShow {
@@ -3120,42 +3053,10 @@ fn write_view(
             }),
         }
     });
-    let hint_ctx = if page.is_some() {
-        HintCtx::Page
-    } else {
-        match scene.view() {
-            camera::View::Stand => HintCtx::Stand,
-            camera::View::Bench | camera::View::Mirror => HintCtx::Corner,
-            camera::View::Dress { .. } => HintCtx::Dress,
-            camera::View::TryOn => HintCtx::TryOn,
-            _ => HintCtx::Room,
-        }
-    };
-    // The condition card (W6): the stand bike's damage and its repairs; at
-    // the mirror the rider's injury and the time to heal.
-    let at_mirror = scene.dressing()
-        || matches!(
-            scene.view(),
-            camera::View::Mirror | camera::View::Dress { .. } | camera::View::TryOn
-        );
     let home = scene.view().at_wall();
-    let condition = if home || page.is_some() {
-        // The start room's list and wall: nothing else to read.
-        Vec::new()
-    } else if at_mirror {
-        injury_card(g.rider_condition(state.wallet.clock()))
-    } else {
-        g.bike(&scene.bikes[scene.stand])
-            .map(|b| repair_card(g, b, balance))
-            .unwrap_or_default()
-    };
     let keys_or_pad = state.active != ActiveInput::Touch;
-    // (In the start room Back leads to its list.)
-    let own_back = !state.page_back || state.room;
-    // "Dressing room ›" with the focus: no room item has it.
-    let room_sel = scene
-        .room_sel
-        .filter(|_| !scene.to_dressing_focus && !scene.go_ride_focus);
+    // (The door with the focus: no room item has it.)
+    let room_sel = scene.room_sel.filter(|_| !scene.go_ride_focus);
     let items: Vec<(String, Vec2)> = scene
         .room_items(&ctx)
         .into_iter()
@@ -3163,7 +3064,6 @@ fn write_view(
         .collect();
     ROOM_ITEMS.with(|r| *r.borrow_mut() = items);
     let new = WorkshopView {
-        condition,
         open: true,
         eye: pose.eye,
         target: pose.target,
@@ -3191,17 +3091,7 @@ fn write_view(
             })
         },
         moving: scene.cam.moving(),
-        arrival: scene.arrived.and_then(|(name, t)| {
-            // Fades in and out over LABEL_S once the camera stopped.
-            (t >= 0.0).then(|| {
-                let k = t / model::LABEL_S;
-                (
-                    name.to_string(),
-                    (1.0 - (2.0 * k - 1.0).abs()).clamp(0.0, 1.0).sqrt(),
-                )
-            })
-        }),
-        hotspots,
+        parts,
         page_focus,
         // No ride HUD in the workshop (the user, 2026-12-01; v7.96): only
         // the hearts at the top.
@@ -3212,38 +3102,17 @@ fn write_view(
         } else {
             balance_label(&state, balance)
         },
-        hint: if home {
-            String::new()
-        } else if state.room {
-            input::start_room_hint(state.active, hint_ctx)
-        } else {
-            input::hint(state.active, hint_ctx, own_back)
-        },
         caption: scene.caption.clone().filter(|_| page.is_none()),
         // Opened from the account page there is no ride behind the scene:
         // no ride window (its camera drew the test route for nothing; a
         // phone's memory, spec 4C *The phone's memory budget*).
         ride_window: state.ride_window && !state.page_back,
-        touch: state.active == ActiveInput::Touch,
-        own_back: own_back && !home && page.is_none(),
-        // The start room: the mouse has the ‹ Back button too.
-        back_by_mouse: state.room && state.active == ActiveInput::Mouse,
+        // From the room, the photos and the bike to the panel.
+        back: !home && page.is_none(),
         wall_lights: state.room,
         board: (wall.as_ref().filter(|_| state.room)).map(|w| w.board.clone()),
         calendar: (wall.as_ref().filter(|_| state.room)).map(|w| w.calendar.clone()),
-        // "‹ Workshop" at the left edge of the dressing room (the user's
-        // iPhone, 2026-12-02): not during the fly-in, and not over an
-        // upright phone's picker (its own Back first).
-        to_workshop: (at_the_mirror && !scene.cam.flying_in() && page.is_none())
-            .then_some(scene.to_workshop_focus && keys_or_pad),
-        // "Dressing room ›" at the right edge of the stand and the room
-        // (the user's iPhone, 2026-12-02): not during the fly-in, not over
-        // an open picker or dialog.
-        to_dressing: scene
-            .shows_to_dressing()
-            .then_some(scene.to_dressing_focus && keys_or_pad),
-        // The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05): where
-        // "Dressing room ›" shows, with a ride behind the scene.
+        // The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05).
         go_ride: scene
             .go_ride_spot(&ctx)
             .map(|_| scene.go_ride_focus && keys_or_pad),
@@ -3261,45 +3130,7 @@ fn write_view(
     view.set_if_neq(new);
 }
 
-/// The stand bike's condition card (W6): its damaged parts, worst first,
-/// with the repair prices, and *Repair all*.
-pub fn repair_card(g: &Garage, b: &wallet::Bike, balance: i64) -> Vec<String> {
-    let damaged = b.damaged();
-    if damaged.is_empty() {
-        return Vec::new();
-    }
-    let mut d = ocw_sim::damage::Damage::fresh();
-    d.parts = b.conditions();
-    let mut out = vec![format!(
-        "{}: {} {:.0} % ({})",
-        b.name(),
-        d.bike_level().status().icon(),
-        d.bike() * 100.0,
-        d.bike_level().label()
-    )];
-    for (p, _) in &damaged {
-        out.push(picker::repair_line(cat(), g, b, *p));
-    }
-    let total: u32 = damaged
-        .iter()
-        .map(|(p, _)| wallet::repair_quote(cat(), g, b, *p))
-        .sum();
-    out.push(if i64::from(total) <= balance {
-        format!(
-            "Repair all: {} – at a part's hotspot, or workshop.repair all",
-            hearts(i64::from(total))
-        )
-    } else {
-        format!(
-            "Repair all: {} ({} more needed)",
-            hearts(i64::from(total)),
-            hearts(i64::from(total) - balance)
-        )
-    });
-    out
-}
-
-/// The rider's injury at the mirror (W6, Phase 12 Q6): the level and the
+/// The rider's injury over the Rider's list (W6, Phase 12 Q6): the level and the
 /// time to heal (real time; easy riding heals 1 % a minute).
 pub fn injury_card(rider: f64) -> Vec<String> {
     if rider >= 1.0 {

@@ -1,4 +1,4 @@
-//! The open panel of the simple workshop (spec 14 Phase 4, 4T stage 2):
+//! The open panel of the simple workshop (spec 14 Phase 4, 4T):
 //! which tab and row are open, what is tried on, where the keys' marker is
 //! and what a press does – the order itself is [`super::order`]. Every
 //! change comes out as a console line.
@@ -19,7 +19,7 @@ use ocw_render::workshop_page::{
     Target, Tone as ViewTone, on_phone, per_sheet,
 };
 
-use super::camera::{Shot, View};
+use super::camera::{MOVE_S, Shot, TURN_S, View};
 use super::designer::{DesignPage, Field};
 use super::input::Act;
 use super::model::{Ctx, Out, Workshop};
@@ -27,7 +27,7 @@ use super::order::{
     self, Choice, Does, Fold, Group, GroupId, Here, How, Page, Press, RowId, Status, Tab, Tone,
     What,
 };
-use super::picker::{CharSlot, Free, MirrorSlot};
+use super::picker::{CharSlot, Free, MirrorSlot, Region};
 
 /// A value stepped or typed is kept once it rests this long (s).
 pub const REST_S: f32 = 0.6;
@@ -77,6 +77,9 @@ pub struct Open {
     draft: Option<Draft>,
     /// The race number's keys show.
     pub keys: bool,
+    /// The race number is being changed: the rider shows their back, until
+    /// the marker goes elsewhere.
+    behind: bool,
     /// What just happened ("Not bought").
     pub said: Option<String>,
 }
@@ -97,6 +100,7 @@ impl Open {
             ask: None,
             draft: None,
             keys: false,
+            behind: false,
             said: None,
         }
     }
@@ -245,6 +249,7 @@ impl Workshop {
         self.leave_page();
         self.caption = None;
         let said = self.page.take().and_then(|o| o.said);
+        self.tab = tab;
         self.page = Some(Open {
             said,
             ..Open::new(tab)
@@ -309,6 +314,7 @@ impl Workshop {
         o.picked = None;
         o.ask = None;
         o.keys = false;
+        o.behind = false;
     }
 
     /// The value on its way becomes the rider's.
@@ -364,10 +370,26 @@ impl Workshop {
                 }
             }
         }
+        let number = index(RowId::Jersey, GroupId::Number);
+        if let Some(o) = &mut self.page {
+            o.behind &= o.keys || o.mark == Target::Value(number);
+        }
         if self.swap.is_none() && !self.trying_on() {
-            let want = View::Page(self.shot(ctx));
+            let shot = self.shot(ctx);
+            let page = self.page.as_ref().is_some_and(|o| o.row.is_some());
+            // (On a phone a page takes the list's place: nothing moves.)
+            let want = if page || on_phone(ctx.size) {
+                View::Page(shot)
+            } else {
+                View::List(shot)
+            };
             if want != self.view() {
-                self.go(want, ctx.layout);
+                let dur = if self.view().at_wall() {
+                    TURN_S
+                } else {
+                    MOVE_S
+                };
+                self.go_for(want, ctx.layout, dur);
             }
         }
     }
@@ -417,6 +439,7 @@ impl Workshop {
                 R::Gloves => Shot::Hands,
                 R::Shorts | R::Below => Shot::Legs,
                 R::Socks | R::Shoes => Shot::Feet,
+                R::Jersey if o.behind => Shot::Back,
                 _ => Shot::Torso,
             },
             (Tab::Rider, None | Some(R::Profile | R::Body)) => Shot::Body,
@@ -795,8 +818,6 @@ impl Workshop {
     /// The panel's share of an input: `false`, it is the scene's.
     pub(super) fn page_act(&mut self, a: Act, ctx: &Ctx) -> bool {
         if !self.panel_shows() {
-            // From the list a part of the bike or the rider can still be
-            // opened by a press on it (scripts, the dots).
             return false;
         }
         if !matches!(
@@ -873,18 +894,19 @@ impl Workshop {
             Act::Back | Act::BackButton | Act::Erase => self.back(ctx),
             Act::Orbit(d, dt) => {
                 if self.dressing() {
-                    self.dress.yaw += d.x;
+                    self.yaw += d.x;
                 } else {
                     self.orbit.turn(d, dt);
                 }
             }
-            // A press on the bike or the rider itself opens its row.
+            // A press on the bike or the rider itself opens its row; the
+            // mouse there marks it in the list.
             Act::Activate(at) if !asking => return self.press_scene(at, ctx),
+            Act::Point(at) if !asking => self.point_scene(at, ctx),
             Act::GoRide
-            | Act::Station(_)
+            | Act::Room
             | Act::PhotoWall
-            | Act::ToDressing
-            | Act::Catalogue { .. }
+            | Act::Catalogue
             | Act::OpenRow(..)
             | Act::OpenTab(_)
             | Act::Zoom(_) => return false,
@@ -893,26 +915,45 @@ impl Workshop {
         true
     }
 
+    /// The row and group of what of the bike or the rider is at `at`.
+    fn row_at(&self, at: Vec2, ctx: &Ctx) -> Option<(RowId, GroupId)> {
+        if self.dressing() {
+            let i = self.rider_hit(ctx, at)?;
+            Some(row_of_slot(Region::ALL[i].slot()))
+        } else {
+            let i = self.bike_hit(ctx, at)?;
+            Some(row_of_part(ctx.anchors[i].0))
+        }
+    }
+
     /// The part of the bike or the rider at `at`: its page.
     fn press_scene(&mut self, at: Vec2, ctx: &Ctx) -> bool {
-        let (row, group) = if self.dressing() {
-            let Some(i) = self.rider_hit(ctx, at) else {
-                return false;
-            };
-            self.dress.focus(i);
-            row_of_slot(self.dress.slot())
-        } else {
-            let Some(i) = super::nav::hit(&self.hotspot_points(ctx), at, 0.0) else {
-                return false;
-            };
-            self.hotspot = i;
-            row_of_part(ctx.anchors[i].0)
+        let Some((row, group)) = self.row_at(at, ctx) else {
+            return false;
         };
         self.open_row(row, Some(group), ctx);
         true
     }
 
-    /// One step back: the question, the keys, the page, the panel.
+    /// The mouse over the bike or the rider beside the list: the marker is
+    /// on the row a press there opens.
+    fn point_scene(&mut self, at: Vec2, ctx: &Ctx) {
+        let Some(tab) = (self.page.as_ref())
+            .filter(|o| o.row.is_none())
+            .map(|o| o.tab)
+        else {
+            return;
+        };
+        let row = self.row_at(at, ctx).and_then(|(row, _)| {
+            let here = self.here(ctx, None, false)?;
+            order::rows(&here, tab).iter().position(|r| r.id == row)
+        });
+        if let (Some(o), Some(i)) = (&mut self.page, row) {
+            o.mark = Target::Row(i);
+        }
+    }
+
+    /// One step back: the question, the keys, the page, and out.
     fn back(&mut self, ctx: &Ctx) {
         let Some(o) = &mut self.page else { return };
         if o.ask.take().is_some() {
@@ -942,14 +983,16 @@ impl Workshop {
             }
             return;
         }
-        let rider = o.tab != Tab::Bike;
-        self.close_page();
-        let v = if rider {
-            self.dress_view()
-        } else {
-            View::Stand
-        };
-        self.go(v, ctx.layout);
+        // Out: to the start room's list, or of the workshop. (Opened from
+        // the account page there is no ride behind it: the page's own Back.)
+        if self.room {
+            self.leave_page();
+            self.later.push(Out::ToList);
+        } else if !self.page_back {
+            self.leave_page();
+            let out = self.leave(None);
+            self.later.extend(out);
+        }
     }
 
     /// The pointer is on `t` (none: on nothing any more).
@@ -1023,6 +1066,7 @@ impl Workshop {
                     self.open_row(id, None, ctx);
                 }
             }
+            Target::Room => self.go_room(ctx.layout),
             Target::OnBike => {
                 self.leave_page();
                 self.go(View::TryOn, ctx.layout);
@@ -1038,6 +1082,7 @@ impl Workshop {
             Target::Value(group) => {
                 let number = row.map(|r| r.groups(answers())[group].0) == Some(GroupId::Number);
                 if number {
+                    o.behind = true;
                     o.keys = !o.keys;
                     if !o.keys {
                         self.keep_draft();
@@ -1267,6 +1312,7 @@ impl Workshop {
         let press = order::press(&here, c);
         let Some(o) = &mut self.page else { return };
         o.preview = None;
+        o.behind = g.id == GroupId::Number;
         let there = |w: &What| g.choices.iter().any(|c| c.what == *w);
         if press == Press::Try {
             // Looking only: it stays shown, the draft below keeps nothing –
@@ -1325,7 +1371,15 @@ impl Workshop {
         let upright = on_phone(ctx.size);
         let mark = o.mark;
         let list = list_lines(&v);
-        let page = page_lines(&v);
+        let mut page = page_lines(&v);
+        // (On a phone it is over the scene, above the page.)
+        if let Some(b) = &v.extra
+            && upright
+            && o.ask.is_none()
+            && !o.keys
+        {
+            page.insert(0, vec![b.target]);
+        }
         let in_list =
             v.title.is_none() || (!upright && o.ask.is_none() && place(&list, mark).is_some());
         let lines = if in_list { &list } else { &page };
@@ -1343,6 +1397,11 @@ impl Workshop {
                     Some(l + 1)
                 };
                 to.and_then(|i| lines.get(i)).map(|to| {
+                    // (To the open tab, not to another one.)
+                    let open = Target::Tab(v.tabs.1);
+                    if to.contains(&open) {
+                        return open;
+                    }
                     // The nearest one across.
                     let x = (c as f32 + 0.5) / lines[l].len() as f32;
                     to[((x * to.len() as f32) as usize).min(to.len() - 1)]
@@ -1391,7 +1450,8 @@ impl Workshop {
                         Some(Target::Choice { group, at })
                     } else if in_list && side > 0 && v.title.is_some() {
                         page.first().and_then(|l| l.first()).copied()
-                    } else if in_list && side > 0 {
+                    } else if in_list && side > 0 && matches!(mark, Target::Row(_)) {
+                        // (Not *Room* or *Go Ride!*: an arrow never leaves.)
                         return self.press(mark, ctx);
                     } else if !in_list && side < 0 && !upright {
                         v.list.iter().position(|r| r.open).map(Target::Row)
@@ -1418,19 +1478,15 @@ impl Workshop {
     }
 }
 
-/// The lines of the list, top to bottom.
+/// The lines of the list, top to bottom; *Room* over the scene is right of
+/// the tabs.
 fn list_lines(v: &PageView) -> Vec<Vec<Target>> {
-    let mut out = vec![(0..v.tabs.0.len()).map(Target::Tab).collect::<Vec<_>>()];
+    let tabs = (0..v.tabs.0.len()).map(Target::Tab);
+    let mut out: Vec<Vec<Target>> = vec![tabs.chain([Target::Room]).collect()];
     out.extend((0..v.list.len()).map(|i| vec![Target::Row(i)]));
-    let feet: Vec<Target> = v
-        .extra
-        .iter()
-        .map(|b| b.target)
-        .chain(v.go_ride.then_some(Target::GoRide))
-        .collect();
-    if !feet.is_empty() {
-        out.push(feet);
-    }
+    let ride = v.go_ride.then_some(Target::GoRide);
+    out.push(v.extra.iter().map(|b| b.target).chain(ride).collect());
+    out.retain(|l| !l.is_empty());
     out
 }
 

@@ -109,7 +109,8 @@ fn the_app_starts_into_the_workshop_and_the_dressing_room() {
     frames(&mut app, 10);
     let s = state_of(&app);
     assert_eq!(s["open"], true, "{s}");
-    assert_eq!(s["view"], "Overview", "{s}");
+    assert_eq!(s["view"], "List(Bike)", "{s}");
+    assert_eq!(s["page"]["tab"], "Bike", "{s}");
     assert!(s["signed_in"].is_null());
     assert_eq!(s["wallet"]["account"], false);
     assert_eq!(s["wallet"]["balance"], 1000, "{s}");
@@ -124,10 +125,10 @@ fn the_app_starts_into_the_workshop_and_the_dressing_room() {
     frames(&mut app, 60);
     let s = state_of(&app);
     assert_eq!(
-        s["view"], "Page(Body)",
+        s["view"], "List(Body)",
         "the rider in the dressing room: {s}"
     );
-    assert_eq!(s["page"]["tab"], "Rider", "{s}");
+    assert_eq!(s["page"]["tab"], "Clothes", "{s}");
     // The same rider as before (kept in the page's storage).
     assert_eq!(s["rider"]["name"], name.as_str());
 }
@@ -325,12 +326,13 @@ fn the_menu_has_the_workshop_apps_pages_and_the_riders() {
     assert_eq!(state_of(&again)["rider"]["name"], "Bea Climber");
 }
 
-/// Go Ride! hangs on the workshop room's exit door in the 3D scene (where
-/// the door is in the picture, else at the left edge; never in the top left corner, where the account page's back button is), and a
-/// tap on it asks the page to open the ride app in this tab – the app has
-/// no ride of its own (4Q; the user, 2026-12-07).
+/// Go Ride! at the list's bottom, and in the room on its exit door (where
+/// the door is in the picture, else at the left edge; never in the top left
+/// corner, where the account page's back button is), asks the page to open
+/// the ride app in this tab – the app has no ride of its own (4Q; the user,
+/// 2026-12-07).
 #[test]
-fn go_ride_is_on_the_door_and_opens_the_ride_app() {
+fn go_ride_opens_the_ride_app_from_the_list_and_the_door() {
     use ocw_ui::workshop::PageNavigation;
     use ocw_ui::workshop::input::Act;
     use ocw_ui::workshop::model::go_ride_point;
@@ -338,6 +340,17 @@ fn go_ride_is_on_the_door_and_opens_the_ride_app() {
     let storage = PageStorage::memory();
     let mut app = app_on(&storage, Open::Workshop);
     frames(&mut app, 200);
+    app.world_mut()
+        .resource_mut::<ocw_render::workshop::WorkshopPointer>()
+        .0
+        .push(ocw_render::workshop::WorkshopPointerEvent::Page(
+            ocw_render::workshop_page::Target::GoRide,
+        ));
+    frames(&mut app, 3);
+    let mut page = app.world_mut().resource_mut::<PageNavigation>();
+    assert_eq!(page.0.take().as_deref(), Some("../"), "the list's button");
+    run(&mut app, "workshop room");
+    frames(&mut app, 100);
     let size = bevy::math::Vec2::new(1280.0, 720.0);
     let at = {
         let ws = app.world().resource::<WorkshopState>();
@@ -646,6 +659,41 @@ fn back_goes_to_the_return_address_or_the_menu() {
     }
 }
 
+/// The workshop asked for just when the menu is about to come: the scene
+/// opens and no menu lies over it, whichever frame it is (2026-12-29).
+#[test]
+fn the_menu_never_comes_over_the_workshop_just_opened() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Workshop);
+    frames(&mut app, 10);
+    let mut waited = 0;
+    for wait in EMPTY_FRAMES - 8..EMPTY_FRAMES + 2 {
+        run(&mut app, "workshop close");
+        run(&mut app, "menu close");
+        frames(&mut app, wait as usize);
+        // (The menu was opened already, before the workshop was asked for.)
+        let log = app.world().resource::<ConsoleState>().log();
+        if log.last().is_some_and(|l| l.contains("menu open")) {
+            break;
+        }
+        waited = wait;
+        app.world_mut()
+            .resource_mut::<ocw_render::console::ConsoleState>()
+            .queue("workshop open");
+        frames(&mut app, 5);
+        let s = state_of(&app);
+        assert_eq!(s["open"], true, "{wait}: {s}");
+        assert_eq!(s["menu"]["open"], false, "{wait}: {s}");
+        frames(&mut app, EMPTY_FRAMES as usize + 5);
+        assert_eq!(state_of(&app)["menu"]["open"], false, "{wait}");
+    }
+    // The menu did come at the end, so its very frame was among them.
+    assert!(
+        (EMPTY_FRAMES - 8..EMPTY_FRAMES).contains(&waited),
+        "{waited}"
+    );
+}
+
 /// "Go Ride!" stays the ride app even with `return=`.
 #[test]
 fn go_ride_stays_the_ride_app_with_a_return_address() {
@@ -655,6 +703,8 @@ fn go_ride_stays_the_ride_app_with_a_return_address() {
     let storage = PageStorage::memory();
     let mut app = app_back(&storage, Open::Workshop, accepted(ACCOUNT_PAGE));
     frames(&mut app, 200);
+    run(&mut app, "workshop room");
+    frames(&mut app, 100);
     let size = bevy::math::Vec2::new(1280.0, 720.0);
     let at = {
         let ws = app.world().resource::<WorkshopState>();

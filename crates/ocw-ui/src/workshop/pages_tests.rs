@@ -446,7 +446,7 @@ fn the_arrows_reach_everything() {
             world.step(&mut w, &[Act::Press(Target::More)]);
             // Breadth first over the marker's places.
             let v = view(&world, &w);
-            let want: Vec<Target> = (page_lines(&v).into_iter().flatten())
+            let mut want: Vec<Target> = (page_lines(&v).into_iter().flatten())
                 .filter(|t| {
                     matches!(
                         t,
@@ -461,6 +461,8 @@ fn the_arrows_reach_everything() {
                     assert!(names.contains(&n), "{row:?}: {n}");
                 }
             }
+            // (On the bike: beside the list, or on a phone over the scene.)
+            want.extend(v.extra.iter().map(|b| b.target));
             let mut seen = vec![mark(&w)];
             let mut open = seen.clone();
             while let Some(at) = open.pop() {
@@ -517,4 +519,42 @@ fn the_sheets_hold_every_style() {
     }
     assert_eq!(seen.len(), ocw_core::character::HAIR_STYLES.len());
     assert_eq!(sheet(&world, &w).1.0, 1, "round");
+}
+
+/// The list by the arrows, on every window: the tabs, *Room* over the scene,
+/// every row and the buttons at its bottom; from the first row up it is the
+/// open tab.
+#[test]
+fn the_arrows_reach_the_whole_list() {
+    for (t, tab) in Tab::ALL.into_iter().enumerate() {
+        let world = World::new();
+        let mut w = world.open();
+        w.at_panel(tab, &world.layout);
+        world.settle(&mut w);
+        assert_eq!(mark(&w), Target::Row(0));
+        world.step(&mut w, &[Act::Up]);
+        assert_eq!(mark(&w), Target::Tab(t));
+        for _ in t..3 {
+            world.step(&mut w, &[Act::Right]);
+        }
+        assert_eq!(mark(&w), Target::Room);
+        // An arrow past the end presses nothing.
+        world.step(&mut w, &[Act::Right]);
+        assert_eq!(mark(&w), Target::Room);
+        let v = view(&world, &w);
+        for i in 0..v.list.len() {
+            world.step(&mut w, &[Act::Down]);
+            assert_eq!(mark(&w), Target::Row(i));
+        }
+        world.step(&mut w, &[Act::Down]);
+        assert_eq!(mark(&w), Target::GoRide);
+        if v.extra.is_some() {
+            world.step(&mut w, &[Act::Left]);
+            assert_eq!(mark(&w), Target::OnBike, "{tab:?}");
+            world.step(&mut w, &[Act::Right]);
+            assert_eq!(mark(&w), Target::GoRide);
+        }
+        assert!(world.step(&mut w, &[Act::Right]).is_empty());
+        assert_eq!(mark(&w), Target::GoRide);
+    }
 }

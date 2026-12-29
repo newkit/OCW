@@ -59,18 +59,14 @@ pub struct BikeView {
     pub card: Vec<String>,
 }
 
+/// A part of the bike or the rider that a press on it opens (nothing is
+/// drawn there; the apps' and the browser's tests press it).
 #[derive(Debug, Clone, PartialEq)]
-pub struct HotspotView {
+pub struct PartView {
+    pub label: String,
     /// World position (metres, the workshop's coordinates).
     pub pos: Vec3,
-    pub label: String,
-    pub focused: bool,
-    /// The part's damage (spec §14 Phase 4 W6, Phase 12 Q6): the marker
-    /// takes the status colour (the label says the condition in words);
-    /// `None`: as new.
-    pub damage: Option<ocw_sim::damage::Status>,
-    /// Where the scene's model puts it on the window (logical px; the
-    /// browser tests tap there, `window.ocw.workshop()`).
+    /// Where it is on the window (logical px).
     pub screen: Option<Vec2>,
 }
 
@@ -136,8 +132,9 @@ pub struct WorkshopView {
     pub swap: Option<(usize, usize, f32)>,
     pub focus: Option<usize>,
     pub plus_focused: bool,
-    pub hotspots: Vec<HotspotView>,
-    /// The simple workshop's panel (4T); `None`: the room with its dots.
+    /// The parts of the bike or the rider beside the open panel.
+    pub parts: Vec<PartView>,
+    /// The workshop's panel (4T); `None`: the room, or the rider on the bike.
     pub page: Option<crate::workshop_page::PageView>,
     /// What the keys, the pad or the pointer are on there, and whether it
     /// is ringed (not for a finger).
@@ -145,30 +142,10 @@ pub struct WorkshopView {
     /// The status strip (power, speed, trainer) and the balance.
     pub status: String,
     pub hearts: String,
-    pub hint: String,
     pub caption: Option<String>,
     pub ride_window: bool,
-    /// Touch mode: the ‹ Back button (spec §3.2.2).
-    pub touch: bool,
-    /// The scene has its own ‹ Back button in touch mode; off when the
-    /// page has the way back (the browser's `?open=` from the account
-    /// page: its *Back to my account* is the only Back, the user,
-    /// 2026-12-01).
-    pub own_back: bool,
-    /// The ‹ Back button shows for the mouse too (the start room, spec
-    /// 3.2.8: nothing else there leads to its list).
-    pub back_by_mouse: bool,
-    /// The dressing room's "‹ Workshop" at the left edge (spec 4C *Back
-    /// to the workshop*; the user's iPhone, 2026-12-02: "add a clickable
-    /// arrow on the left side that says < workshop"): `Some(focused)`
-    /// while shown.
-    pub to_workshop: Option<bool>,
-    /// "Dressing room ›" at the right edge of the stand and the room's
-    /// views (spec 4C *To the dressing room*; the user's iPhone,
-    /// 2026-12-02: "similar to the workshop switch arrow, make one for the
-    /// dressing room to go there from the bike stand"): `Some(focused)`
-    /// while shown.
-    pub to_dressing: Option<bool>,
+    /// The room's own ‹ Back button, for every device: to the panel.
+    pub back: bool,
     /// The garage door's "Go Ride! 🚴🏻" at the top left (spec 4C *Go
     /// Ride*; the user, 2026-12-05: 'Add a new button on the garage door
     /// "Go Ride! 🚴🏻"'): leaves the workshop into the ride;
@@ -182,19 +159,12 @@ pub struct WorkshopView {
     pub rider: Option<RiderShow>,
     /// The mirror's reflection (off: low graphics quality).
     pub mirror: bool,
-    /// The condition card (spec §14 Phase 4 W6): the stand bike's damaged
-    /// parts with their repair prices and *Repair all*, or at the mirror
-    /// the rider's injury and the time to heal; the first line is the
-    /// title. Empty: no card.
-    pub condition: Vec<String>,
     /// The helmet off (spec §14 Phase 4, 4N Q28): the worn kit's variants
     /// while it hangs on the hook beside the mirror; `None`: worn.
     pub helmet_on_hook: Option<Vec<String>>,
     /// The room's item with the focus of the keys, the pad or the mouse
     /// (where it is, its name; none for touch): a gold ring and its name.
     pub station_focus: Option<(Vec3, String)>,
-    /// A station's name as the camera arrives there (its opacity 0 … 1).
-    pub arrival: Option<(String, f32)>,
     /// The camera is flying (between two views; for the tests).
     pub moving: bool,
     /// The room's decoration (spec 14 Phase 4, 4P): what it is made of;
@@ -221,28 +191,21 @@ impl Default for WorkshopView {
             swap: None,
             focus: None,
             plus_focused: false,
-            hotspots: Vec::new(),
+            parts: Vec::new(),
             page: None,
             page_focus: None,
             status: String::new(),
             hearts: String::new(),
-            hint: String::new(),
             caption: None,
             ride_window: true,
-            touch: false,
-            own_back: true,
-            back_by_mouse: false,
-            to_workshop: None,
-            to_dressing: None,
+            back: false,
             go_ride: None,
             go_ride_at: None,
             frame: ocw_core::RiderLook::default().frame,
             rider: None,
             mirror: true,
-            condition: Vec::new(),
             helmet_on_hook: None,
             station_focus: None,
-            arrival: None,
             moving: false,
             decor: None,
             wall_lights: false,
@@ -260,10 +223,6 @@ pub enum WorkshopPointerEvent {
     Page(crate::workshop_page::Target),
     PageHover(Option<crate::workshop_page::Target>),
     Back,
-    /// The dressing room's "‹ Workshop" (the room's overview).
-    ToWorkshop,
-    /// The stand's and the room's "Dressing room ›" (the dressing room).
-    ToDressing,
     /// The garage door's "Go Ride! 🚴🏻" (out of the workshop, riding).
     GoRide,
 }
@@ -388,34 +347,27 @@ impl Plugin for WorkshopCorePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<WorkshopView>()
             .init_resource::<WorkshopPointer>()
-            .init_resource::<WorkshopMarkersDrawn>()
+            .init_resource::<WorkshopDrawn>()
             .init_resource::<BikeModels>();
     }
 }
 
 /// The workshop's drawing in `Update` (the app writes [`WorkshopView`]
-/// before it, so the markers are placed from this frame's camera).
+/// before it, so the cards are placed from this frame's camera).
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WorkshopDrawSet;
 
-/// Where the part / body markers were drawn this frame (window logical
-/// px, the dot's centre; after the UI's layout) and where their anchors
-/// project – for the tests: the dot sits on its part.
+/// What was drawn this frame (window logical px, after the UI's layout),
+/// for the tests.
 #[derive(Resource, Debug, Default, Clone, PartialEq)]
-pub struct WorkshopMarkersDrawn {
-    /// `(hotspot index, drawn centre)`.
-    pub drawn: Vec<(usize, Vec2)>,
-    /// The anchors' projections (window logical px; `None`: not shown).
-    pub projected: Vec<Option<Vec2>>,
+pub struct WorkshopDrawn {
     /// The tap targets laid out now (name, rectangle: left, top, width,
-    /// height in window logical px; the scene's ‹ Back is "back").
+    /// height; the room's ‹ Back is "back").
     pub targets: Vec<(String, [f32; 4])>,
-    /// The room's focus mark: its name and where it is (window px).
+    /// The room's focus mark: its name and where it is.
     pub focus: Option<(String, Vec2)>,
-    /// The body markers' bones as drawn this frame (the standing rider's
-    /// node entities after the transform propagation, each marker's point
-    /// on its bone; window logical px, `Region` order): the tests check
-    /// every body marker sits on its bone, the rider turned and idling.
+    /// The bones of the standing rider's parts (its node entities after the
+    /// transform propagation, `Region` order).
     pub bones: Vec<Option<Vec2>>,
 }
 
@@ -440,73 +392,6 @@ pub fn view_to_window(view: &WorkshopView, size: Vec2, p: Vec3) -> Option<Vec2> 
     (at.x >= 0.0 && at.y >= 0.0 && at.x <= size.x && at.y <= size.y).then_some(at)
 }
 
-/// The least distance between two markers' centres (window logical px):
-/// a dot's 18 px and a margin (spec 14 Phase 4, 4B *Markers apart*; the
-/// user, 2026-12-17: "when the buttons are overlaying each other, move
-/// them a little further apart, still so that they are marking what they
-/// change"). The focused dot (26 px) touches its neighbour at most.
-pub const MARKER_SPACING: f32 = 26.0;
-
-/// How far [`spread_markers`] may move a marker from its anchor's
-/// projection (window logical px); a thin line joins them past
-/// [`MARKER_LEADER_FROM`].
-pub const MARKER_MAX_OFFSET: f32 = 90.0;
-
-/// A moved marker's line to its part is drawn from this offset on (the
-/// dot's radius: closer, the dot still covers its anchor).
-pub const MARKER_LEADER_FROM: f32 = 9.0;
-
-/// The markers moved apart where they overlap (spec 14 Phase 4, 4B
-/// *Markers apart*): a small deterministic relaxation in window space –
-/// each pair closer than [`MARKER_SPACING`] pushed apart along the line
-/// between them (two at the same point: by a fixed angle from their
-/// indices), each marker pulled back towards its anchor between the
-/// pushes, the last rounds pushes only. The same anchors always give the
-/// same places, so the model's hit tests and the drawn dots agree.
-/// `None`: not shown (behind the camera, off the window), left as it is.
-pub fn spread_markers(anchors: &[Option<Vec2>]) -> Vec<Option<Vec2>> {
-    const ROUNDS: usize = 80;
-    const PUSH_ONLY: usize = 24;
-    const PULL: f32 = 0.08;
-    let mut p: Vec<Option<Vec2>> = anchors.to_vec();
-    let shown: Vec<usize> = (0..p.len()).filter(|i| p[*i].is_some()).collect();
-    if shown.len() < 2 {
-        return p;
-    }
-    for round in 0..ROUNDS {
-        for (a, &i) in shown.iter().enumerate() {
-            for &j in &shown[a + 1..] {
-                let (Some(pi), Some(pj)) = (p[i], p[j]) else {
-                    continue;
-                };
-                let d = pj - pi;
-                let len = d.length();
-                if len >= MARKER_SPACING {
-                    continue;
-                }
-                let dir = if len > 1e-3 {
-                    d / len
-                } else {
-                    // The golden angle per pair: never two the same way.
-                    let a = (i * 7 + j * 3) as f32 * 2.399_963;
-                    Vec2::new(a.cos(), a.sin())
-                };
-                let push = (MARKER_SPACING - len) * 0.5 + 0.01;
-                p[i] = Some(pi - dir * push);
-                p[j] = Some(pj + dir * push);
-            }
-        }
-        if round < ROUNDS - PUSH_ONLY {
-            for &i in &shown {
-                if let (Some(at), Some(a)) = (p[i], anchors[i]) {
-                    p[i] = Some(at + (a - at) * PULL);
-                }
-            }
-        }
-    }
-    p
-}
-
 /// A window position (logical px) as a UI position (UI px: the UI's area
 /// starts at `offset` – the safe area – and `Val::Px` is scaled by
 /// `UiScale`). On a phone `UiScale` is 0.75 (`crate::hud_fit`): without
@@ -521,10 +406,6 @@ pub fn window_to_ui(p: Vec2, offset: Vec2, ui_scale: f32) -> Vec2 {
 pub fn ui_to_window(p: Vec2, offset: Vec2, ui_scale: f32) -> Vec2 {
     p * ui_scale.max(0.1) + offset
 }
-
-/// A marker's dot (hotspot index).
-#[derive(Component)]
-struct MarkerDot(usize);
 
 /// Something of the scene's UI a finger can tap ("row:3", "swatch:0",
 /// "button:1", "prev", "next", "back"): measured for the tests.
@@ -566,54 +447,34 @@ impl Plugin for WorkshopPlugin {
             .add_systems(PostUpdate, (place_camera, place_mirror, ride_window))
             .add_systems(
                 PostUpdate,
-                measure_markers
+                measure
                     .after(bevy::ui::UiSystems::Layout)
                     .after(bevy::transform::TransformSystems::Propagate),
             );
     }
 }
 
-/// What tells the room's keys: the hint bar and the ring.
-type KeyHints = (Or<(With<HintBar>, With<Markers>)>, Without<FocusLabel>);
-
-/// Neither of them, nor the ring's name.
-type NoKeyHints = (Without<HintBar>, Without<Markers>, Without<FocusLabel>);
-
-/// While the loading strip lies over the start room (spec 3.2.8) it has the
-/// keys: the hint bar under it, the ring round what the keys chose and its
-/// name are not shown. A bar without words is not shown either.
+/// The bar at the top says nothing: it is not there. While the loading strip
+/// lies over the start room (spec 3.2.8) it has the keys, and the ring round
+/// what they chose is not shown.
+#[allow(clippy::type_complexity)] // a Bevy system
 fn quiet_bars(
     menu: Option<Res<crate::menu::MenuView>>,
     view: Option<Res<WorkshopView>>,
-    mut hint: Query<(&mut Node, Has<HintBar>), KeyHints>,
-    mut label: Query<&mut Node, With<FocusLabel>>,
-    mut status: Query<&mut Node, (With<StatusBar>, NoKeyHints)>,
+    mut ring: Query<&mut Node, (With<Markers>, Without<StatusBar>)>,
+    mut status: Query<&mut Node, With<StatusBar>>,
 ) {
     let strip = menu.is_some_and(|m| m.open && m.strip.is_some());
+    let says = view.is_none_or(|v| !(v.status.is_empty() && v.hearts.is_empty()));
     let shown = |on: bool| if on { Display::Flex } else { Display::None };
-    let (hints, says) = view.map_or((true, true), |v| {
-        (
-            !v.hint.is_empty(),
-            !(v.status.is_empty() && v.hearts.is_empty()),
-        )
-    });
-    for (mut n, bar) in &mut hint {
-        let display = shown(!strip && (hints || !bar));
-        if n.display != display {
-            n.display = display;
+    for mut n in &mut ring {
+        if n.display != shown(!strip) {
+            n.display = shown(!strip);
         }
     }
     for mut n in &mut status {
-        let display = shown(says);
-        if n.display != display {
-            n.display = display;
-        }
-    }
-    if strip {
-        for mut n in &mut label {
-            if n.display != Display::None {
-                n.display = Display::None;
-            }
+        if n.display != shown(says) {
+            n.display = shown(says);
         }
     }
 }
@@ -679,11 +540,6 @@ struct WorkshopUi;
 struct StatusText;
 #[derive(Component)]
 struct HeartsText;
-#[derive(Component)]
-struct HintText;
-/// The bar [`HintText`] stands in.
-#[derive(Component)]
-struct HintBar;
 /// The bar [`StatusText`] and [`HeartsText`] stand in.
 #[derive(Component)]
 struct StatusBar;
@@ -697,24 +553,8 @@ struct RideWindow;
 struct Cards;
 #[derive(Component)]
 struct Markers;
-/// The focused marker's label: one node kept for the scene and moved, not
-/// rebuilt every frame (spec 4C *No flicker*: on an iPhone the label
-/// rebuilt with the markers each frame showed as an empty dark box that
-/// came and went, its text not laid out yet).
-#[derive(Component)]
-struct FocusLabel;
-#[derive(Component)]
-struct FocusLabelText;
 #[derive(Component)]
 struct BackButton;
-/// The dressing room's "‹ Workshop" at the left edge.
-#[derive(Component)]
-struct ToWorkshopButton;
-
-/// The stand's and the room's "Dressing room ›" at the right edge.
-#[derive(Component)]
-struct ToDressingButton;
-
 /// The garage door's "Go Ride! 🚴🏻" at the top left.
 #[derive(Component)]
 struct GoRideButton;
@@ -758,11 +598,6 @@ pub fn scene_clusters(on_gl: bool) -> Option<bevy::light::cluster::ClusterConfig
     on_gl.then_some(bevy::light::cluster::ClusterConfig::Single)
 }
 
-/// The dressing room's way to the room's overview: its label.
-pub const TO_WORKSHOP: &str = "‹ Workshop";
-/// The stand's and the room's way to the dressing room: its label (the
-/// app has no German texts yet; *Umkleide ›* comes with the translations).
-pub const TO_DRESSING: &str = "Dressing room ›";
 /// The garage door's way out of the workshop into the ride: its label
 /// (the user, 2026-12-05; spec 4C *Go Ride*). The bicyclist with the
 /// light skin tone is drawn from the bundled emoji font
@@ -1175,7 +1010,8 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
             WorkshopUi,
         ))
         .with_children(|root| {
-            // Bike cards and hotspot markers, placed every frame.
+            // Bike cards and the ring round what the keys chose, placed every
+            // frame.
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1193,27 +1029,6 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                     ..default()
                 },
                 Markers,
-            ));
-            // The focused marker's label (moved every frame, never rebuilt).
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    padding: UiRect::axes(px(10.0), px(5.0)),
-                    border_radius: BorderRadius::all(px(6.0)),
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.85)),
-                FocusLabel,
-                TapTarget("label".to_string()),
-                Pickable::IGNORE,
-                children![(
-                    Text::new(""),
-                    crate::font::heading(FontSize::VMin(2.6)),
-                    TextColor(Color::WHITE),
-                    FocusLabelText,
-                    Pickable::IGNORE,
-                )],
             ));
             // The status strip: the hearts, top right (no ride status line
             // in the workshop, v7.96).
@@ -1263,7 +1078,7 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                 ImageNode::new(image),
                 RideWindow,
             ));
-            // Caption (bench, mirror, messages).
+            // What just happened.
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1284,28 +1099,7 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                 )],
                 CaptionText,
             ));
-            // The hint bar.
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: vh(1.5),
-                    left: vw(2.0),
-                    right: vw(2.0),
-                    justify_content: JustifyContent::Center,
-                    padding: UiRect::axes(vh(1.5), vh(0.7)),
-                    border_radius: BorderRadius::all(vh(1.0)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.7)),
-                HintBar,
-                children![(
-                    Text::new(""),
-                    font(3.0),
-                    TextColor(Color::srgb(0.85, 0.87, 0.9)),
-                    HintText
-                )],
-            ));
-            // Touch mode: the Back button (top left).
+            // Back to the panel (top left).
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -1324,88 +1118,10 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                 children![(Text::new("‹ Back"), font(3.4), TextColor(Color::WHITE))],
                 BackButton,
                 TapTarget("back".to_string()),
-            ))
-            .observe(
-                |click: On<PointerClick>, mut pointer: ResMut<WorkshopPointer>| {
-                    if click.button == PointerButton::Primary {
-                        pointer.0.push(WorkshopPointerEvent::Back);
-                    }
-                },
-            );
-            // The dressing room: "‹ Workshop" at the left edge, vertically
-            // centred – clear of the page's Back to my account and the
-            // hearts at the top (the user's iPhone, 2026-12-02: "add a
-            // clickable arrow on the left side that says < workshop"). 64
-            // UI px tall: 48 pt with a phone's `UiScale` of 0.75.
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: percent(50),
-                    margin: UiRect::top(px(-32)),
-                    left: px(0),
-                    min_height: px(64),
-                    padding: UiRect::new(px(14), px(20), px(6), px(6)),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::new(px(0), px(3), px(3), px(3)),
-                    border_radius: BorderRadius::right(px(16)),
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.85)),
-                BorderColor::all(Color::srgba(0.35, 0.85, 1.0, 0.9)),
-                children![(
-                    Text::new(TO_WORKSHOP),
-                    crate::font::heading(FontSize::Px(26.0)),
-                    TextColor(Color::WHITE)
-                )],
-                ToWorkshopButton,
-                TapTarget("workshop".to_string()),
-            ))
-            .observe(
-                |click: On<PointerClick>, mut pointer: ResMut<WorkshopPointer>| {
-                    if click.button == PointerButton::Primary {
-                        pointer.0.push(WorkshopPointerEvent::ToWorkshop);
-                    }
-                },
-            );
-            // The stand and the room: "Dressing room ›" at the right edge,
-            // vertically centred – the mirror image of "‹ Workshop" (the
-            // user's iPhone, 2026-12-02: "similar to the workshop switch
-            // arrow, make one for the dressing room to go there from the
-            // bike stand"). 64 UI px tall: 48 pt with a phone's `UiScale`.
-            root.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    top: percent(50),
-                    margin: UiRect::top(px(-32)),
-                    right: px(0),
-                    min_height: px(64),
-                    padding: UiRect::new(px(20), px(14), px(6), px(6)),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    border: UiRect::new(px(3), px(0), px(3), px(3)),
-                    border_radius: BorderRadius::left(px(16)),
-                    display: Display::None,
-                    ..default()
-                },
-                BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.85)),
-                BorderColor::all(Color::srgba(0.35, 0.85, 1.0, 0.9)),
-                children![(
-                    Text::new(TO_DRESSING),
-                    crate::font::heading(FontSize::Px(26.0)),
-                    TextColor(Color::WHITE)
-                )],
-                ToDressingButton,
-                TapTarget("dressing".to_string()),
-            ))
-            .observe(
-                |click: On<PointerClick>, mut pointer: ResMut<WorkshopPointer>| {
-                    if click.button == PointerButton::Primary {
-                        pointer.0.push(WorkshopPointerEvent::ToDressing);
-                    }
-                },
-            );
+                // (Pressed like the panel's buttons: the UI's own clicks do
+                // not reach it in the browser.)
+                crate::workshop_page::Pressed(crate::workshop_page::Target::Back),
+            ));
             // The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05: 'Add
             // a new button on the garage door "Go Ride! 🚴🏻"'): a small
             // roller-shutter door – grey slats under the label – at the
@@ -1683,9 +1399,8 @@ fn place_camera(
 
 /// Where the markers' dots were laid out (window logical px) – after the
 /// UI's layout, so a test sees what the rider sees.
-fn measure_markers(
+fn measure(
     view: Res<WorkshopView>,
-    dots: Query<(&MarkerDot, &ComputedNode, &UiGlobalTransform)>,
     taps: Query<(
         &TapTarget,
         &ComputedNode,
@@ -1694,27 +1409,16 @@ fn measure_markers(
     )>,
     windows: Query<&Window, With<PrimaryWindow>>,
     safe: Option<Res<crate::safe_area::SafeArea>>,
-    mut drawn: ResMut<WorkshopMarkersDrawn>,
+    mut drawn: ResMut<WorkshopDrawn>,
     (scene, globals): (Res<Scene>, Query<&GlobalTransform>),
 ) {
     if !view.open {
-        if !drawn.drawn.is_empty() || !drawn.projected.is_empty() || !drawn.targets.is_empty() {
-            *drawn = WorkshopMarkersDrawn::default();
-        }
+        drawn.set_if_neq(WorkshopDrawn::default());
         return;
     }
     let Ok(w) = windows.single() else { return };
     let offset = crate::safe_area::ui_offset(Some(w), safe.as_deref());
     let s = w.scale_factor().max(0.1);
-    let mut out: Vec<(usize, Vec2)> = dots
-        .iter()
-        .filter(|(_, n, _)| n.size().x > 0.0)
-        .map(|(d, _, t)| (d.0, t.translation / s + offset))
-        .collect();
-    out.sort_by_key(|(i, _)| *i);
-    if drawn.drawn != out {
-        drawn.drawn = out;
-    }
     let mut targets: Vec<(String, [f32; 4])> = taps
         .iter()
         .filter(|(_, n, _, v)| n.size().x > 0.0 && n.size().y > 0.0 && v.get())
@@ -1731,7 +1435,7 @@ fn measure_markers(
     if drawn.targets != targets {
         drawn.targets = targets;
     }
-    // The bones of the rider standing in the dressing room, as rendered.
+    // The bones of the standing rider, as rendered.
     let size = Vec2::new(w.width(), w.height());
     let bones: Vec<Option<Vec2>> = match &scene.rider {
         Some(r) if !r.key.on_stand => r
@@ -1784,43 +1488,25 @@ fn draw_ui(
     mut texts: ParamSet<(
         Query<&mut Text, With<StatusText>>,
         Query<&mut Text, With<HeartsText>>,
-        Query<&mut Text, With<HintText>>,
         Query<&mut Text, With<CaptionSpan>>,
-        Query<&mut Text, With<FocusLabelText>>,
     )>,
     mut nodes: ParamSet<(
         Query<&mut Node, With<RideWindow>>,
         Query<&mut Node, With<BackButton>>,
         Query<&mut Node, With<CaptionText>>,
-        Query<(&mut Node, &mut BorderColor), With<ToWorkshopButton>>,
-        Query<
-            (&mut Node, &mut BorderColor, Has<GoRideButton>),
-            (
-                Or<(With<ToDressingButton>, With<GoRideButton>)>,
-                Without<ToWorkshopButton>,
-            ),
-        >,
-        Query<&mut Node, With<FocusLabel>>,
+        Query<(&mut Node, &mut BorderColor), With<GoRideButton>>,
     )>,
     cards: Query<Entity, With<Cards>>,
     markers: Query<Entity, With<Markers>>,
-    mut last: Local<Option<WorkshopView>>,
-    mut last_ui: Local<Option<Entity>>,
     (windows, safe, ui_scale, mut drawn): (
         Query<&Window, With<PrimaryWindow>>,
         Option<Res<crate::safe_area::SafeArea>>,
         Option<Res<UiScale>>,
-        ResMut<WorkshopMarkersDrawn>,
+        ResMut<WorkshopDrawn>,
     ),
 ) {
     if !view.open || scene.ui.is_none() {
-        *last = None;
         return;
-    }
-    // A rebuilt scene (a bike bought, spec 4D): its new UI drawn whole.
-    if *last_ui != scene.ui {
-        *last_ui = scene.ui;
-        *last = None;
     }
     let font = |vh: f32| TextFont {
         font_size: FontSize::VMin(vh),
@@ -1832,9 +1518,6 @@ fn draw_ui(
     if let Ok(mut t) = texts.p1().single_mut() {
         t.0.clone_from(&view.hearts);
     }
-    if let Ok(mut t) = texts.p2().single_mut() {
-        t.0.clone_from(&view.hint);
-    }
     if let Ok(mut n) = nodes.p2().single_mut() {
         n.display = if view.caption.is_some() {
             Display::Flex
@@ -1842,7 +1525,7 @@ fn draw_ui(
             Display::None
         };
     }
-    if let Ok(mut t) = texts.p3().single_mut() {
+    if let Ok(mut t) = texts.p2().single_mut() {
         t.0 = view.caption.clone().unwrap_or_default();
     }
     if let Ok(mut n) = nodes.p0().single_mut() {
@@ -1853,49 +1536,13 @@ fn draw_ui(
         };
     }
     if let Ok(mut n) = nodes.p1().single_mut() {
-        n.display = if (view.touch || view.back_by_mouse) && view.own_back {
+        n.display = if view.back {
             Display::Flex
         } else {
             Display::None
         };
     }
-    for (shown, which) in [
-        (view.to_workshop, 5),
-        (view.to_dressing, 6),
-        (view.go_ride, 7),
-    ] {
-        let set = |mut n: Mut<Node>, mut b: Mut<BorderColor>| {
-            let display = if shown.is_some() {
-                Display::Flex
-            } else {
-                Display::None
-            };
-            if n.display != display {
-                n.display = display;
-            }
-            let colour = BorderColor::all(if shown == Some(true) {
-                FOCUS
-            } else {
-                Color::srgba(0.35, 0.85, 1.0, 0.9)
-            });
-            if *b != colour {
-                *b = colour;
-            }
-        };
-        if which == 5 {
-            if let Ok((n, b)) = nodes.p3().single_mut() {
-                set(n, b);
-            }
-        } else {
-            // "Dressing room ›" (6) and the garage door's "Go Ride!" (7).
-            for (n, b, ride) in nodes.p4().iter_mut() {
-                if ride == (which == 7) {
-                    set(n, b);
-                }
-            }
-        }
-    }
-    // Cards and markers follow the camera: rebuilt every frame (a few
+    // Cards and the ring follow the camera: rebuilt every frame (a few
     // nodes), placed from this frame's camera (the view the app wrote just
     // before, [`WorkshopDrawSet`]) and in UI px – the window position less
     // the safe area's offset, over `UiScale` (a phone's 0.75 put them off
@@ -1909,7 +1556,7 @@ fn draw_ui(
         },
         |w| Vec2::new(w.width(), w.height()),
     );
-    let (offset, ui_size) = window.map_or((Vec2::ZERO, size), |w| {
+    let (offset, _) = window.map_or((Vec2::ZERO, size), |w| {
         crate::safe_area::ui_area(w, safe.as_deref())
     });
     let k = ui_scale.map_or(1.0, |s| s.0).max(0.1);
@@ -1917,24 +1564,25 @@ fn draw_ui(
     let project = |p: Vec3| on_window(p).map(|at| window_to_ui(at, offset, k));
     let layout = ocw_assets::workshop::layout(view.bikes.len());
     // The door's "Go Ride!" sign hangs on the roller-shutter door in the
-    // 3D room (the user, 2026-12-07): placed from this frame's camera,
-    // hidden while the door is out of the picture.
-    for (mut n, _, ride) in nodes.p4().iter_mut() {
-        if !ride {
-            continue;
-        }
-        if view.go_ride.is_some() {
-            let at = on_window(go_ride_sign(&layout)).unwrap_or_else(|| go_ride_dock(size));
-            let at = window_to_ui(at, offset, k);
-            n.left = px(at.x - 100.0);
-            n.top = px(at.y - 28.0);
-        } else {
+    // 3D room (the user, 2026-12-07): placed from this frame's camera.
+    for (mut n, mut b) in nodes.p3().iter_mut() {
+        let Some(focused) = view.go_ride else {
             n.display = Display::None;
-        }
+            continue;
+        };
+        let at = on_window(go_ride_sign(&layout)).unwrap_or_else(|| go_ride_dock(size));
+        let at = window_to_ui(at, offset, k);
+        n.display = Display::Flex;
+        n.left = px(at.x - 100.0);
+        n.top = px(at.y - 28.0);
+        *b = BorderColor::all(if focused {
+            FOCUS
+        } else {
+            Color::srgba(0.35, 0.85, 1.0, 0.9)
+        });
     }
-    let width = ui_size.x / k;
-    // Name cards only in the room views (not at the stand or a page).
-    let rooms = view.page.is_none() && view.hotspots.is_empty() && view.rider.is_none();
+    // Name cards only in the room (not beside the panel).
+    let rooms = view.page.is_none() && view.rider.is_none();
     if let Ok(cards) = cards.single() {
         commands.entity(cards).despawn_children();
         for (i, b) in view.bikes.iter().enumerate() {
@@ -1951,16 +1599,27 @@ fn draw_ui(
             } else {
                 b.card.iter().take(1).cloned().collect()
             };
-            commands.entity(cards).with_children(|c| {
-                c.spawn((
+            // (A card as wide as its words, its middle under the hook: cards
+            // of one width lay on each other.)
+            let place = commands
+                .spawn((
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(at.x - 115.0),
                         top: px(at.y - 14.0 - 26.0 * (lines.len() as f32 - 1.0)),
                         width: px(230.0),
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    },
+                    ChildOf(cards),
+                ))
+                .id();
+            commands.entity(place).with_children(|c| {
+                c.spawn((
+                    Node {
                         flex_direction: FlexDirection::Column,
                         align_items: AlignItems::Center,
-                        padding: UiRect::all(px(4.0)),
+                        padding: UiRect::axes(px(8.0), px(4.0)),
                         border: UiRect::all(px(if focused { 3.0 } else { 1.0 })),
                         border_radius: BorderRadius::all(px(6.0)),
                         ..default()
@@ -1988,40 +1647,7 @@ fn draw_ui(
                                 font(1.7)
                             },
                             TextColor(Color::srgb(0.1, 0.1, 0.12)),
-                        ));
-                    }
-                });
-            });
-        }
-        // The condition card (W6): bottom left, while no page is open.
-        if !view.condition.is_empty() && view.page.is_none() {
-            commands.entity(cards).with_children(|c| {
-                c.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: vw(2.5),
-                        bottom: vh(16.0),
-                        max_width: vw(42.0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: vh(0.4),
-                        padding: UiRect::axes(vh(1.6), vh(1.1)),
-                        border: UiRect::all(px(2.0)),
-                        border_radius: BorderRadius::all(vh(1.0)),
-                        ..default()
-                    },
-                    BackgroundColor(Color::srgba(0.02, 0.03, 0.05, 0.82)),
-                    BorderColor::all(Color::srgba(0.98, 0.52, 0.12, 0.9)),
-                ))
-                .with_children(|card| {
-                    for (k, l) in view.condition.iter().enumerate() {
-                        card.spawn((
-                            Text::new(l.clone()),
-                            font(if k == 0 { 2.6 } else { 2.1 }),
-                            TextColor(if k == 0 {
-                                Color::srgb(1.0, 0.78, 0.24)
-                            } else {
-                                Color::WHITE
-                            }),
+                            TextLayout::no_wrap(),
                         ));
                     }
                 });
@@ -2059,127 +1685,13 @@ fn draw_ui(
             });
         }
     }
-    drawn.projected = view.hotspots.iter().map(|h| on_window(h.pos)).collect();
-    // The markers apart where they would overlap (4B *Markers apart*),
-    // each joined to its part by a thin line.
-    let spread = spread_markers(&drawn.projected);
     drawn.focus = view
         .station_focus
         .as_ref()
         .and_then(|(p, n)| on_window(*p).map(|a| (n.clone(), a)));
-    // The focused marker's label: where and what (None: hidden).
-    let mut label: Option<(Val, Val, f32, f32, String)> = None;
+    // The room's focus (keys, pad, mouse).
     if let Ok(markers) = markers.single() {
         commands.entity(markers).despawn_children();
-        for (i, h) in view.hotspots.iter().enumerate() {
-            let (Some(anchor), Some(dot)) = (drawn.projected[i], spread[i]) else {
-                continue;
-            };
-            let at = window_to_ui(dot, offset, k);
-            let part = window_to_ui(anchor, offset, k);
-            let r = if h.focused { 13.0 } else { 9.0 };
-            commands.entity(markers).with_children(|m| {
-                if dot.distance(anchor) > MARKER_LEADER_FROM {
-                    // The line from the part to the dot's edge and a small
-                    // point on the part: what the button changes.
-                    let d = at - part;
-                    let len = (d.length() - r).max(0.0);
-                    let mid = part + d.normalize_or_zero() * len * 0.5;
-                    m.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(mid.x - len * 0.5),
-                            top: px(mid.y - 1.0),
-                            width: px(len),
-                            height: px(2.0),
-                            ..default()
-                        },
-                        UiTransform::from_rotation(Rot2::radians(d.y.atan2(d.x))),
-                        BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.85)),
-                    ));
-                    m.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(part.x - 3.0),
-                            top: px(part.y - 3.0),
-                            width: px(6.0),
-                            height: px(6.0),
-                            border_radius: BorderRadius::all(px(3.0)),
-                            ..default()
-                        },
-                        BackgroundColor(Color::WHITE),
-                    ));
-                }
-                m.spawn((
-                    MarkerDot(i),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: px(at.x - r),
-                        top: px(at.y - r),
-                        width: px(2.0 * r),
-                        height: px(2.0 * r),
-                        border: UiRect::all(px(2.0)),
-                        border_radius: BorderRadius::all(px(r)),
-                        ..default()
-                    },
-                    BackgroundColor(match (h.focused, h.damage) {
-                        (true, _) => Color::srgba(1.0, 0.78, 0.24, 0.95),
-                        // A damaged part: its status colour (W6).
-                        (false, Some(s)) => crate::damage_hud::status_color(s).with_alpha(0.9),
-                        (false, None) => Color::srgba(0.35, 0.85, 1.0, 0.75),
-                    }),
-                    BorderColor::all(Color::WHITE),
-                ));
-                if h.focused {
-                    // Left of the marker on the right of the window.
-                    let right_side = at.x > width * 0.6;
-                    label = Some((
-                        if right_side {
-                            Val::Auto
-                        } else {
-                            px(at.x + 20.0)
-                        },
-                        if right_side {
-                            px(width - at.x + 20.0)
-                        } else {
-                            Val::Auto
-                        },
-                        0.45 * width,
-                        at.y - 16.0,
-                        h.label.clone(),
-                    ));
-                }
-            });
-        }
-    }
-    if let Ok(mut n) = nodes.p5().single_mut() {
-        let display = if label.is_some() {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if n.display != display {
-            n.display = display;
-        }
-        if let Some((left, right, max_w, top, _)) = &label {
-            let (left, right, max_w, top) = (*left, *right, px(*max_w), px(*top));
-            if n.left != left || n.right != right || n.max_width != max_w || n.top != top {
-                n.left = left;
-                n.right = right;
-                n.max_width = max_w;
-                n.top = top;
-            }
-        }
-    }
-    if let Some((_, _, _, _, text)) = &label
-        && let Ok(mut t) = texts.p4().single_mut()
-        && t.0 != *text
-    {
-        t.0 = text.clone();
-    }
-    // The room's focus (keys, pad, mouse) and the station's name on
-    // arrival.
-    if let Ok(markers) = markers.single() {
         if let Some((pos, name)) = &view.station_focus
             && let Some(at) = project(*pos)
         {
@@ -2213,27 +1725,7 @@ fn draw_ui(
                 ));
             });
         }
-        if let Some((name, alpha)) = &view.arrival {
-            commands.entity(markers).with_children(|m| {
-                m.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        top: vh(18.0),
-                        width: percent(100),
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    children![(
-                        Text::new(name.clone()),
-                        font(5.0),
-                        TextColor(Color::srgba(1.0, 1.0, 1.0, *alpha)),
-                        TextShadow::default(),
-                    )],
-                ));
-            });
-        }
     }
-    *last = Some(view.clone());
 }
 
 /// The mirror's render layer: the mirror's picture is seen by the
@@ -3172,50 +2664,31 @@ const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
 mod tests {
     use super::*;
 
-    /// The loading strip has the keys (spec 3.2.8): what the room says about
-    /// them, and the focused marker's name, are not shown under it.
+    /// The loading strip has the keys (spec 3.2.8): the room's ring is not
+    /// shown under it. A bar without words is not shown either (a rider
+    /// without an account has no hearts).
     #[test]
-    fn the_rooms_hints_go_under_the_loading_strip() {
+    fn the_rooms_ring_goes_under_the_loading_strip() {
         let mut app = App::new();
         app.init_resource::<crate::menu::MenuView>()
+            .insert_resource(WorkshopView::default())
             .add_systems(Update, quiet_bars);
-        let bar = app.world_mut().spawn((Node::default(), HintBar)).id();
         let ring = app.world_mut().spawn((Node::default(), Markers)).id();
-        let name = app.world_mut().spawn((Node::default(), FocusLabel)).id();
-        let mut shown = |strip: bool| {
+        let bar = app.world_mut().spawn((Node::default(), StatusBar)).id();
+        let mut shown = |strip: bool, hearts: &str| {
             *app.world_mut().resource_mut::<crate::menu::MenuView>() = crate::menu::MenuView {
                 open: strip,
                 strip: strip.then(Default::default),
                 ..default()
             };
+            app.world_mut().resource_mut::<WorkshopView>().hearts = hearts.into();
             app.update();
-            [bar, ring, name].map(|e| app.world().get::<Node>(e).unwrap().display)
-        };
-        assert_eq!(shown(false), [Display::Flex; 3]);
-        assert_eq!(shown(true), [Display::None; 3]);
-        // (The name comes back as the room draws it.)
-        assert_eq!(shown(false), [Display::Flex, Display::Flex, Display::None]);
-    }
-
-    /// The start room at its list has no hint, and a rider without an
-    /// account no hearts: no empty bar is drawn for them.
-    #[test]
-    fn a_bar_without_words_is_not_shown() {
-        let mut app = App::new();
-        app.insert_resource(WorkshopView::default())
-            .add_systems(Update, quiet_bars);
-        let bar = app.world_mut().spawn((Node::default(), HintBar)).id();
-        let ring = app.world_mut().spawn((Node::default(), Markers)).id();
-        let top = app.world_mut().spawn((Node::default(), StatusBar)).id();
-        let mut shown = |hint: &str, hearts: &str| {
-            let mut v = app.world_mut().resource_mut::<WorkshopView>();
-            (v.hint, v.status, v.hearts) = (hint.into(), String::new(), hearts.into());
-            app.update();
-            [bar, ring, top].map(|e| app.world().get::<Node>(e).unwrap().display)
+            [ring, bar].map(|e| app.world().get::<Node>(e).unwrap().display)
         };
         use Display::{Flex, None};
-        assert_eq!(shown("", ""), [None, Flex, None]);
-        assert_eq!(shown("Enter: go", "12"), [Flex, Flex, Flex]);
+        assert_eq!(shown(false, "12"), [Flex, Flex]);
+        assert_eq!(shown(true, "12"), [None, Flex]);
+        assert_eq!(shown(false, ""), [Flex, None]);
     }
 
     /// The phone's memory budget (spec 4C; the user's iPhone, 2026-12-02:

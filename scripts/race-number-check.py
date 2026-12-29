@@ -204,7 +204,7 @@ def main():
 
             def open_designer():
                 for _ in range(300):
-                    if str(state().get("view") or "").startswith(("Dress", "Mirror", "Page")):
+                    if str(state().get("view") or "").startswith(("Dress", "Mirror", "List", "Page")):
                         break
                     pg.wait_for_timeout(500)
                 console("menu close", 300)

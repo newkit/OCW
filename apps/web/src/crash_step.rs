@@ -15,25 +15,15 @@ pub fn workshop_step(v: &WorkshopView, rendering: usize, queued: usize, kept: us
     if !v.open {
         return String::new();
     }
-    let mut s = if v.to_workshop.is_some() {
-        "dressing room".to_string()
-    } else {
-        "workshop room".to_string()
+    let mut s = match &v.page {
+        None => "workshop room".to_string(),
+        Some(p) => match &p.title {
+            Some(t) => format!("workshop: page {t} open"),
+            None => format!("workshop: list {} open", p.tabs.0[p.tabs.1]),
+        },
     };
-    if let Some(p) = &v.page {
-        s = "workshop".to_string();
-        s += &match &p.title {
-            Some(t) => format!(": page {t} open"),
-            None => format!(": list {} open", p.tabs.0[p.tabs.1]),
-        };
-    }
-    // The dressing room on arrival (the user's iPhone, 2026-12-02: the
-    // page closed 1 – 2 s after the dressing room appeared, nothing
-    // selected): "camera flying" while it moves in, then "arrived".
     if v.moving {
         s += ", camera flying";
-    } else if v.to_workshop.is_some() && v.page.is_none() {
-        s += ": arrived";
     }
     if rendering + queued > 0 {
         s += &format!(", thumbnails {rendering} rendering, {queued} waiting");
@@ -96,7 +86,7 @@ mod tests {
     use super::*;
 
     /// The steps the crash panel names (spec 4C *The crash panel*): none
-    /// outside the workshop; the dressing room, a page, the
+    /// outside the workshop; the room, a list, a page, the
     /// flight and the thumbnails under way.
     #[test]
     fn the_steps_name_the_room_the_page_and_the_thumbnails() {
@@ -104,15 +94,14 @@ mod tests {
         assert_eq!(workshop_step(&v, 0, 0, 0), "");
         v.open = true;
         assert_eq!(workshop_step(&v, 0, 0, 3), "workshop room (3 kept)");
-        v.to_workshop = Some(false);
-        assert_eq!(
-            workshop_step(&v, 0, 0, 0),
-            "dressing room: arrived (0 kept)"
-        );
+        v.page = Some(ocw_render::workshop_page::PageView {
+            tabs: (vec!["Bike".into(), "Clothes".into()], 1),
+            ..Default::default()
+        });
         v.moving = true;
         assert_eq!(
             workshop_step(&v, 0, 0, 3),
-            "dressing room, camera flying (3 kept)"
+            "workshop: list Clothes open, camera flying (3 kept)"
         );
         v.moving = false;
         v.page = Some(ocw_render::workshop_page::PageView {

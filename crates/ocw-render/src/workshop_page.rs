@@ -26,6 +26,8 @@ pub enum Target {
     Row(usize),
     /// The rider on the stand's bike.
     OnBike,
+    /// The whole room without the panel.
+    Room,
     GoRide,
     Choice {
         group: usize,
@@ -69,6 +71,7 @@ impl Target {
             Self::Tab(i) => format!("tab:{i}"),
             Self::Row(i) => format!("row:{i}"),
             Self::OnBike => "on-bike".into(),
+            Self::Room => "room".into(),
             Self::GoRide => "ride".into(),
             Self::Choice { group, at } => format!("choice:{group}:{at}"),
             Self::Sheet { group, by } => format!("sheet:{group}:{}", sign(by)),
@@ -298,19 +301,27 @@ pub fn on_phone(size: Vec2) -> bool {
     size.y > size.x || size.y < SIDE_BELOW
 }
 
-/// Whether `at` (window px) is on the panel of a window of `size`.
-pub fn on_panel(size: Vec2, at: Vec2) -> bool {
+/// A phone on its side: the panel's share of the width.
+pub fn side_share(size: Vec2) -> Option<f32> {
+    (size.x >= size.y && on_phone(size)).then(|| SIDE_W / size.x)
+}
+
+/// Whether `at` (window px) is on the panel of a window of `size`, with a
+/// `page` open or only the list.
+pub fn on_panel(size: Vec2, at: Vec2, page: bool) -> bool {
     if size.y > size.x {
         at.y > size.y * UPRIGHT_TOP
     } else if on_phone(size) {
         at.x < SIDE_W
     } else {
-        at.x < WIDE_RIGHT / 720.0 * size.y
+        at.x < if page { WIDE_RIGHT } else { LIST_RIGHT } / 720.0 * size.y
     }
 }
 
-/// The panel's right edge on a wide window (logical px at 720 px height).
+/// The panel's right edge on a wide window (logical px at 720 px height),
+/// with a page open and with only the list.
 pub const WIDE_RIGHT: f32 = 643.0;
+pub const LIST_RIGHT: f32 = 16.0 + LIST_W + 2.0;
 
 /// A letter's width in the UI font, in font sizes (every letter has the
 /// same).
@@ -366,6 +377,46 @@ pub fn per_sheet(upright: bool, hair: bool) -> usize {
     }
 }
 
+/// How high the parts of a page are (px).
+#[derive(Clone, Copy)]
+struct Fit {
+    /// The pictures: so that all of the Jersey page is in sight on a wide
+    /// window while something is tried on, the race number on an upright
+    /// phone, and the colours on one on its side.
+    picture: f32,
+    /// ‹ and › of the sheets, a colour's button, a colour's square.
+    sheet: f32,
+    field: f32,
+    square: f32,
+    value: f32,
+    fold: f32,
+}
+
+const WIDE: Fit = Fit {
+    picture: 52.0,
+    sheet: 26.0,
+    field: 35.0,
+    square: 44.0,
+    value: 34.0,
+    fold: 36.0,
+};
+const UPRIGHT: Fit = Fit {
+    picture: 50.0,
+    sheet: 40.0,
+    field: 40.0,
+    square: 44.0,
+    value: 44.0,
+    fold: 44.0,
+};
+const ON_SIDE: Fit = Fit {
+    picture: 34.0,
+    sheet: 32.0,
+    field: 36.0,
+    square: 36.0,
+    value: 40.0,
+    fold: 40.0,
+};
+
 const PANEL: Color = Color::srgb(0.108, 0.113, 0.128);
 const CARD: Color = Color::srgb(0.165, 0.17, 0.19);
 const DARK: Color = Color::srgb(0.06, 0.063, 0.075);
@@ -378,6 +429,8 @@ const DAMAGE: Color = Color::srgb(0.95, 0.35, 0.3);
 
 /// The marker's ring.
 const RING: Color = Color::WHITE;
+/// Its width with the gap to what it is round (px).
+const RING_W: f32 = 3.0;
 
 #[derive(Component)]
 struct PageRoot;
@@ -385,7 +438,7 @@ struct PageRoot;
 struct FrontLight;
 /// What a node is for the pointer.
 #[derive(Component)]
-struct Pressed(Target);
+pub(crate) struct Pressed(pub(crate) Target);
 /// The panel (and what else lies over the scene): a press there is not the
 /// scene's.
 #[derive(Component)]
@@ -393,9 +446,12 @@ struct Panel;
 /// The part of the page that scrolls.
 #[derive(Component)]
 struct Scrolled;
-/// The sign at its lower edge that it goes on below.
+/// The line under it that says when it goes on below.
 #[derive(Component)]
 struct GoesOn;
+
+/// Its height and the space above it (px): nothing lies under it.
+const SIGN: f32 = 16.0;
 
 /// The pointer on the panel. The nodes are made anew when the page
 /// changes, so a press is remembered by its [`Target`], not by its node.
@@ -409,8 +465,12 @@ pub struct PagePointer {
     /// The scrolled page and how far (UI px).
     page: String,
     offset: f32,
+    /// The page is longer than its place: the sign has its line.
+    scrolls: bool,
     /// The marker to bring into view after the next layout.
     reveal: Option<Target>,
+    /// Nothing was scrolled by hand since.
+    brought: bool,
     focus: Option<Target>,
 }
 
@@ -506,7 +566,11 @@ fn page_pointer(
         st.last_touch = Some(now);
     }
     st.owned = st.down.is_some();
-    let Some(w) = windows.single().ok().filter(|_| view.page.is_some()) else {
+    let Some(w) = windows
+        .single()
+        .ok()
+        .filter(|_| view.page.is_some() || view.back)
+    else {
         st.down = None;
         st.hover = None;
         st.owned = false;
@@ -594,7 +658,12 @@ fn page_pointer(
             && !d.dragged
             && let Some(t) = d.target.filter(|t| hit(at) == Some(*t))
         {
-            out.0.push(WorkshopPointerEvent::Page(t));
+            // (Without the panel it is the room's own button.)
+            out.0.push(if view.page.is_none() && t == Target::Back {
+                WorkshopPointerEvent::Back
+            } else {
+                WorkshopPointerEvent::Page(t)
+            });
         }
     }
     if let Some(at) = cursor.filter(|_| mouse) {
@@ -626,6 +695,7 @@ fn page_pointer(
     if scroll != 0.0 {
         st.offset = (st.offset + scroll / scale).clamp(0.0, content);
         st.reveal = None;
+        st.brought = false;
     }
 }
 
@@ -658,13 +728,14 @@ fn reveal(
             .find(|(x, p, ..)| p.0 == want && parents.iter_ancestors(*x).any(|a| a == e))
     {
         let half = (n.size().y - tn.size().y) * 0.5;
-        // (With a line's room for its title above and the sign below.)
-        let room = (half - 26.0 / k).max(0.0);
+        // (With a line's room for its title above; the ring's below.)
+        let above = (half - 26.0 / k).max(0.0);
+        let below = (half - 4.0 / k).max(0.0);
         let off = tt.translation.y - t.translation.y;
-        let by = if off < -room {
-            off + room
-        } else if off > room {
-            off - room
+        let by = if off < -above {
+            off + above
+        } else if off > below {
+            off - below
         } else {
             0.0
         };
@@ -764,20 +835,42 @@ fn hidden_below(content: f32, height: f32, at: f32) -> bool {
     content - height - at > HIDDEN_MIN
 }
 
-/// The sign shows while there is more below.
+/// The sign has its line while the page is longer than its place, and says
+/// so while there is more below.
 fn goes_on(
+    mut st: ResMut<PagePointer>,
     page: Query<(&ComputedNode, &ScrollPosition), With<Scrolled>>,
-    mut sign: Query<&mut Visibility, With<GoesOn>>,
+    mut sign: Query<(&mut Node, &mut Visibility, &ComputedNode), With<GoesOn>>,
 ) {
-    let (Ok((n, at)), Ok(mut v)) = (page.single(), sign.single_mut()) else {
+    let (Ok((n, at)), Ok((mut line, mut v, own))) = (page.single(), sign.single_mut()) else {
         return;
     };
+    if n.size().y <= 0.0 {
+        return;
+    }
+    let (content, height) = (n.content_size().y, n.size().y);
+    // (Against the place with the sign's line, so that it does not come and
+    // go by itself.)
+    let scrolls = hidden_below(content, height + own.size().y, 0.0);
+    if st.scrolls != scrolls {
+        st.scrolls = scrolls;
+        line.display = sign_display(scrolls);
+        // The sign's line takes some of the place: the marker may lie under
+        // it now.
+        if st.brought {
+            st.reveal = st.focus;
+        }
+    }
     let at = at.y / n.inverse_scale_factor();
-    v.set_if_neq(if hidden_below(n.content_size().y, n.size().y, at) {
+    v.set_if_neq(if hidden_below(content, height, at) {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     });
+}
+
+fn sign_display(shown: bool) -> Display {
+    if shown { Display::Flex } else { Display::None }
 }
 
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
@@ -815,6 +908,7 @@ fn draw_page(
         st.focus = focus;
         if other || focus != st.hover {
             st.reveal = focus;
+            st.brought = true;
         }
     }
     let now = (p.clone(), size, k);
@@ -825,8 +919,16 @@ fn draw_page(
     old.iter().for_each(|e| commands.entity(e).despawn());
     let upright = size.y > size.x;
     let phone = on_phone(size);
+    let fit = match (phone, upright) {
+        (true, true) => UPRIGHT,
+        (true, false) => ON_SIDE,
+        _ => WIDE,
+    };
     let u = Px(if phone { k } else { k / (size.y / 720.0) });
-    let at = st.offset;
+    let at = Scroll {
+        at: st.offset,
+        sign: st.scrolls,
+    };
     let mut pic = |t: &ThumbKey| thumbs.image(t, &mut images);
     let root = commands
         .spawn((
@@ -845,15 +947,26 @@ fn draw_page(
     if phone {
         root.with_children(|r| {
             hearts_chip(r, u, &p.hearts);
-            if p.title.is_none() && p.back {
-                r.spawn(Node {
-                    position_type: PositionType::Absolute,
-                    left: u.v(if upright { 10.0 } else { SIDE_W + 10.0 }),
-                    top: u.v(10.0),
-                    ..default()
-                })
-                .with_children(|h| button(h, u, "‹ Back", 44.0, 15.0, Target::Back));
-            }
+            // Over the scene: the list's way out and *Room*; a page's *On the
+            // bike*.
+            r.spawn(Node {
+                position_type: PositionType::Absolute,
+                left: u.v(if upright { 10.0 } else { SIDE_W + 10.0 }),
+                // (Under the version in the web apps' top corner.)
+                top: u.v(if upright { 18.0 } else { 10.0 }),
+                column_gap: u.v(8.0),
+                ..default()
+            })
+            .with_children(|h| {
+                if p.title.is_none() {
+                    if p.back {
+                        chip(h, u, "‹ Back", 44.0, 15.0, Target::Back);
+                    }
+                    chip(h, u, "Room", 44.0, 15.0, Target::Room);
+                } else if let Some(b) = &p.extra {
+                    chip(h, u, &b.label, 44.0, 15.0, b.target);
+                }
+            });
             r.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -899,12 +1012,19 @@ fn draw_page(
                     button(h, u, &back, 40.0, 15.0, Target::Back);
                     h.spawn((Text::new(title), u.head(22.0), TextColor(Color::WHITE)));
                 });
-                page_body(c, u, p, at, true, &mut pic);
+                page_body(c, u, p, at, fit, &mut pic);
             });
         });
         return;
     }
     root.with_children(|r| {
+        r.spawn(Node {
+            position_type: PositionType::Absolute,
+            right: u.v(16.0),
+            top: u.v(16.0),
+            ..default()
+        })
+        .with_children(|h| chip(h, u, "Room", 34.0, 14.0, Target::Room));
         r.spawn((
             Node {
                 position_type: PositionType::Absolute,
@@ -982,7 +1102,7 @@ fn draw_page(
                         ..default()
                     },
                 ));
-                page_body(c, u, p, at, false, &mut pic);
+                page_body(c, u, p, at, fit, &mut pic);
             });
         });
     });
@@ -993,7 +1113,7 @@ fn presses(e: &mut EntityCommands, u: Px, t: Target) {
     e.insert((
         Pressed(t),
         TapTarget(t.name()),
-        Outline::new(u.v(2.0), u.v(1.0), Color::NONE),
+        Outline::new(u.v(RING_W - 1.0), u.v(1.0), Color::NONE),
     ));
 }
 
@@ -1013,6 +1133,18 @@ fn hearts_chip(c: &mut ChildSpawnerCommands, u: Px, hearts: &str) {
         BackgroundColor(PANEL.with_alpha(0.9)),
         children![(Text::new(hearts), u.font(16.0), TextColor(HEARTS))],
     ));
+}
+
+/// A button over the scene, dark behind its words.
+fn chip(c: &mut ChildSpawnerCommands, u: Px, text: &str, height: f32, font: f32, t: Target) {
+    c.spawn((
+        Node {
+            border_radius: u.round(7.0),
+            ..default()
+        },
+        BackgroundColor(PANEL.with_alpha(0.9)),
+    ))
+    .with_children(|c| button(c, u, text, height, font, t));
 }
 
 fn button(c: &mut ChildSpawnerCommands, u: Px, text: &str, height: f32, font: f32, t: Target) {
@@ -1040,8 +1172,12 @@ fn button(c: &mut ChildSpawnerCommands, u: Px, text: &str, height: f32, font: f3
     presses(&mut b, u, t);
 }
 
-/// A button as wide as its share of the line.
-fn wide_button(c: &mut ChildSpawnerCommands, u: Px, b: &ButtonView, height: f32) {
+/// The letters of a button of this height.
+fn face(height: f32) -> f32 {
+    if height < 40.0 { 13.0 } else { 16.0 }
+}
+
+fn wide_button(c: &mut ChildSpawnerCommands, u: Px, b: &ButtonView, height: f32, font: f32) {
     let (fill, text) = match b.look {
         Look::Gold => (GOLD, DARK),
         Look::Plain => (LINE, Color::WHITE),
@@ -1061,7 +1197,7 @@ fn wide_button(c: &mut ChildSpawnerCommands, u: Px, b: &ButtonView, height: f32)
         BackgroundColor(fill),
         children![(
             Text::new(&b.label),
-            u.font(if height < 40.0 { 13.0 } else { 16.0 }),
+            u.font(font),
             TextColor(text),
             TextLayout::no_wrap()
         )],
@@ -1200,6 +1336,8 @@ fn feet(c: &mut ChildSpawnerCommands, u: Px, p: &PageView) {
     if p.extra.is_none() && ride.is_none() {
         return;
     }
+    // (Two share the list's width.)
+    let font = if p.extra.is_some() { 13.5 } else { face(44.0) };
     c.spawn(Node {
         column_gap: u.v(6.0),
         flex_shrink: 0.0,
@@ -1207,7 +1345,7 @@ fn feet(c: &mut ChildSpawnerCommands, u: Px, p: &PageView) {
     })
     .with_children(|c| {
         for b in p.extra.iter().chain(&ride) {
-            wide_button(c, u, b, 44.0);
+            wide_button(c, u, b, 44.0, font);
         }
     });
 }
@@ -1221,11 +1359,18 @@ fn title(c: &mut ChildSpawnerCommands, u: Px, text: &str) {
     ));
 }
 
-/// What scrolls, with the sign that it goes on below.
+/// How far down the page is, and whether the sign has its line.
+#[derive(Clone, Copy)]
+struct Scroll {
+    at: f32,
+    sign: bool,
+}
+
+/// What scrolls, and under it the sign that it goes on below.
 fn scrolling(
     c: &mut ChildSpawnerCommands,
     u: Px,
-    at: f32,
+    scroll: Scroll,
     body: impl FnOnce(&mut ChildSpawnerCommands),
 ) {
     c.spawn(Node {
@@ -1245,27 +1390,24 @@ fn scrolling(
                 min_height: px(0),
                 row_gap: u.v(5.0),
                 overflow: Overflow::scroll_y(),
+                // (The marker's ring is round what it is on: room for it.)
+                margin: UiRect::new(u.v(-RING_W), u.v(-RING_W), u.v(-RING_W), px(0)),
+                padding: u.all(RING_W),
                 ..default()
             },
-            ScrollPosition(Vec2::new(0.0, at)),
+            ScrollPosition(Vec2::new(0.0, scroll.at)),
             Scrolled,
         ))
         .with_children(body);
         c.spawn((
             Node {
-                position_type: PositionType::Absolute,
-                left: px(0),
-                right: px(0),
-                bottom: px(0),
-                height: u.v(24.0),
+                display: sign_display(scroll.sign),
+                height: u.v(SIGN),
+                flex_shrink: 0.0,
                 align_items: AlignItems::End,
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            BackgroundGradient::from(LinearGradient::to_top(vec![
-                ColorStop::percent(PANEL, 60.0),
-                ColorStop::percent(PANEL.with_alpha(0.0), 100.0),
-            ])),
             Visibility::Hidden,
             GoesOn,
             children![(
@@ -1283,13 +1425,13 @@ fn page_body(
     c: &mut ChildSpawnerCommands,
     u: Px,
     p: &PageView,
-    at: f32,
-    upright: bool,
+    at: Scroll,
+    fit: Fit,
     pic: &mut impl FnMut(&ThumbKey) -> Handle<Image>,
 ) {
     scrolling(c, u, at, |c| {
         for b in &p.blocks {
-            block(c, u, b, upright, pic);
+            block(c, u, b, fit, pic);
         }
     });
     if let Some(b) = &p.buy {
@@ -1347,7 +1489,10 @@ fn the_box(c: &mut ChildSpawnerCommands, u: Px, b: &BoxView) {
                 flex_shrink: 0.0,
                 ..default()
             })
-            .with_children(|c| l.iter().for_each(|b| wide_button(c, u, b, height)));
+            .with_children(|c| {
+                l.iter()
+                    .for_each(|b| wide_button(c, u, b, height, face(height)))
+            });
         };
         if b.keys {
             for keys in NumberKey::ROWS {
@@ -1376,7 +1521,7 @@ fn block(
     c: &mut ChildSpawnerCommands,
     u: Px,
     b: &BlockView,
-    upright: bool,
+    fit: Fit,
     pic: &mut impl FnMut(&ThumbKey) -> Handle<Image>,
 ) {
     let mut cards = |c: &mut ChildSpawnerCommands, group: usize, cards: &[CardView]| {
@@ -1392,7 +1537,7 @@ fn block(
         })
         .with_children(|l| {
             for card in cards {
-                picture(l, u, group, card, upright, pic(&card.thumb));
+                picture(l, u, group, card, fit.picture, pic(&card.thumb));
             }
         });
     };
@@ -1417,7 +1562,7 @@ fn block(
             .with_children(|h| {
                 title(h, u, t);
                 if *of > 1 {
-                    let tall = if upright { 44.0 } else { 26.0 };
+                    let tall = fit.sheet;
                     let sheet = |by| Target::Sheet { group: *group, by };
                     h.spawn(Node {
                         align_items: AlignItems::Center,
@@ -1461,7 +1606,7 @@ fn block(
                 })
                 .with_children(|l| {
                     for f in fields {
-                        field(l, u, f, upright);
+                        field(l, u, f, fit.field);
                     }
                 });
             }
@@ -1473,7 +1618,7 @@ fn block(
             })
             .with_children(|g| {
                 for s in squares {
-                    square(g, u, *group, s);
+                    square(g, u, *group, s, fit.square);
                 }
             });
             cards(c, *group, items);
@@ -1485,7 +1630,7 @@ fn block(
             part,
             opens,
         } => {
-            let tall = if upright { 44.0 } else { 34.0 };
+            let tall = fit.value;
             let step = |by| Target::Step { group: *group, by };
             let mut line = c.spawn((
                 Node {
@@ -1554,13 +1699,13 @@ fn block(
         BlockView::Buttons(l) => {
             for b in l {
                 c.spawn(Node::default())
-                    .with_children(|c| wide_button(c, u, b, if upright { 44.0 } else { 34.0 }));
+                    .with_children(|c| wide_button(c, u, b, fit.value, face(fit.value)));
             }
         }
         BlockView::Fold { label, open } => {
             let mut e = c.spawn((
                 Node {
-                    height: u.v(if upright { 44.0 } else { 36.0 }),
+                    height: u.v(fit.fold),
                     flex_shrink: 0.0,
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::SpaceBetween,
@@ -1588,13 +1733,13 @@ fn block(
     });
 }
 
-fn field(l: &mut ChildSpawnerCommands, u: Px, f: &FieldView, upright: bool) {
+fn field(l: &mut ChildSpawnerCommands, u: Px, f: &FieldView, height: f32) {
     let mut e = l.spawn((
         Node {
             flex_grow: 1.0,
             flex_basis: px(0),
             min_width: px(0),
-            height: u.v(if upright { 44.0 } else { 35.0 }),
+            height: u.v(height),
             align_items: AlignItems::Center,
             column_gap: u.v(7.0),
             padding: UiRect::horizontal(u.v(7.0)),
@@ -1627,11 +1772,11 @@ fn field(l: &mut ChildSpawnerCommands, u: Px, f: &FieldView, upright: bool) {
     presses(&mut e, u, Target::Field(f.group));
 }
 
-fn square(g: &mut ChildSpawnerCommands, u: Px, group: usize, s: &SquareView) {
+fn square(g: &mut ChildSpawnerCommands, u: Px, group: usize, s: &SquareView, height: f32) {
     let mut e = g.spawn((
         Node {
             width: u.v(44.0),
-            height: u.v(44.0),
+            height: u.v(height),
             border: u.all(if s.on { 3.0 } else { 1.0 }),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
@@ -1667,12 +1812,9 @@ fn picture(
     u: Px,
     group: usize,
     card: &CardView,
-    upright: bool,
+    side: f32,
     image: Handle<Image>,
 ) {
-    // (So the race number stays in sight on a phone, and all of the Jersey
-    // page on a wide window while something is tried on.)
-    let side = if upright { 50.0 } else { 52.0 };
     let size = picture_size(&card.thumb, side);
     let on = card.tone == Tone::On;
     let trying = card.tone == Tone::Trying;
@@ -2065,6 +2207,68 @@ mod tests {
             p.title = Some("Socks".into());
             show(&mut app, &p);
             assert!(at(&mut app, Target::Value(0)).min.y > first.min.y, "{size}");
+        }
+    }
+
+    /// The race number's keys come under the page (4T stage 3): whatever the
+    /// page's length, the row that is typed in stays whole above them and
+    /// above "more below".
+    #[test]
+    fn the_marked_row_stays_whole_when_the_box_comes() {
+        for (size, k) in SIZES {
+            for n in 3..16 {
+                let mut app = panel_app(size, k);
+                let mut p = long_page();
+                p.blocks.truncate(n);
+                let keys = p.buy.take();
+                show(&mut app, &p);
+                p.buy = keys;
+                let last = Target::Value(n - 1);
+                app.world_mut().resource_mut::<WorkshopView>().page_focus = Some((last, true));
+                show(&mut app, &p);
+                frames(&mut app, 4);
+                let r = at(&mut app, last);
+                let mut q = (app.world_mut())
+                    .query_filtered::<(&ComputedNode, &UiGlobalTransform), With<Scrolled>>();
+                let (node, t) = q.single(app.world()).expect("the page");
+                let place = Rect::from_center_size(t.translation, node.size());
+                assert!(
+                    r.min.y >= place.min.y - 0.6 && r.max.y <= place.max.y + 0.6,
+                    "{size}, {n} rows: {r:?} in {place:?}"
+                );
+            }
+        }
+    }
+
+    /// The room's ‹ Back (no panel is open) is pressed the same way: the
+    /// UI's own clicks did not reach it in the browser (2026-12-29).
+    #[test]
+    fn the_rooms_back_button_is_pressed_like_the_panels() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            let mut v = app.world_mut().resource_mut::<WorkshopView>();
+            v.open = true;
+            v.back = true;
+            app.world_mut().spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(20),
+                    top: px(60),
+                    width: px(96),
+                    height: px(56),
+                    ..default()
+                },
+                Pressed(Target::Back),
+            ));
+            frames(&mut app, 4);
+            let middle = at(&mut app, Target::Back).center();
+            assert_eq!(tap(&mut app, middle), [WorkshopPointerEvent::Back]);
+            let beside = middle + Vec2::new(0.0, 100.0);
+            assert_eq!(tap(&mut app, beside), []);
+            // Where no way back shows, nothing is there.
+            app.world_mut().resource_mut::<WorkshopView>().back = false;
+            frames(&mut app, 2);
+            assert_eq!(tap(&mut app, middle), []);
         }
     }
 }

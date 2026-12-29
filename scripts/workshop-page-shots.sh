@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Pictures of the workshop's pages (spec 14 Phase 4, 4T): a Bike page, Paint,
-# Jersey, Glasses, Hair, the box with its button, Undo, a part of another
-# bike, too few hearts, two damaged wheels, signed out and the phone's list, at 1280x720 and on
-# an upright phone (390x844); on a Linux build machine with a graphics card,
-# headless (parts cost hearts there: `--workshop-as wallet`), with fresh
-# empty folders, made-up riders with looks and bikes of
-# their own, the virtual trainer and no sound.
-#
+# Pictures of the workshop's screens (spec 14 Phase 4, 4T): the three lists,
+# the room, *Try on the bike*, a Bike page, Paint, Jersey, Glasses, Hair, the
+# box with its button, Undo, a part of another bike, too few hearts, damaged
+# parts, signed out; at 1280x720, on an upright phone (390x844) and, the main
+# ones, on a phone on its side (844x390). On a Linux build machine with a
+# graphics card, headless (parts cost hearts there: `--workshop-as wallet`),
+# with fresh empty folders, made-up riders with looks and bikes of their own,
+# the virtual trainer and no sound.
 #   scripts/workshop-page-shots.sh [NAME...]     (default: all)
 #
 # Writes $OCW_SHOTS_OUT/NAME.jpg (default test-output/workshop-pages).
@@ -79,5 +79,18 @@ for s in wide phone; do
     "workshop.page wheels"
   shot "my-bikes-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page my-bikes --more"
 done
-shot "jersey-side" 844x390 "${BEA[@]}" -- "$RICH" "workshop.page jersey"
-shot "list-bike-side" 844x390 "${CARL[@]}" -- "$RICH" "workshop.page bike"
+SIDE=844x390
+for s in wide phone side; do
+  case $s in wide) size=$WIDE ;; phone) size=$PHONE ;; side) size=$SIDE ;; esac
+  shot "list-rider-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page rider"
+  shot "room-$s" $size "${CARL[@]}" -- "$RICH" "workshop open" "workshop room"
+  shot "try-on-$s" $size "${BEA[@]}" -- "$RICH" "workshop.dress try-on"
+  shot "list-damaged-$s" $size "${BEA[@]}" -- "$RICH" "workshop.damage front_wheel 40" \
+    "workshop.damage cockpit 55" "workshop.damage rider 45" "workshop.page bike"
+done
+shot "jersey-side" $SIDE "${BEA[@]}" -- "$RICH" "workshop.page jersey"
+shot "wheels-side" $SIDE "${CARL[@]}" -- "$RICH" "workshop.page wheels --choose wheels.road-carbon.top"
+shot "number-side" $SIDE "${CARL[@]}" -- "workshop.page jersey --choose value"
+shot "hair-side" $SIDE "${DANA[@]}" -- "workshop.page hair"
+shot "list-bike-side" $SIDE "${CARL[@]}" -- "$RICH" "workshop.page bike"
+shot "list-clothes-side" $SIDE "${BEA[@]}" -- "$RICH" "workshop.page clothes"

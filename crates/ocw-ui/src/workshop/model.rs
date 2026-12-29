@@ -1,38 +1,30 @@
-//! The workshop scene as a Bevy-free model (spec §14 Phase 4, 4A, 4B):
-//! the bikes on the stand and the wall, the zones, the camera states, the
-//! swap, the hotspots and the open panel. Input arrives as abstract
-//! [`Act`]s; what the app has to do comes back as [`Out`]: console
-//! command lines (the menu's rule, §3.2.1: menu, console and scripts
-//! share one code path) and leaving.
+//! The workshop scene as a Bevy-free model (spec 14 Phase 4, 4A, 4T): the
+//! bike on the stand and the ones on the wall, the camera's view, the swap
+//! and the open panel. Input arrives as abstract [`Act`]s; what the app has
+//! to do comes back as [`Out`]: console command lines (the menu's rule,
+//! 3.2.1: menu, console and scripts share one code path) and leaving.
 //!
-//! Navigation: in the room ← / → cycle the bikes (the stand's first,
-//! then the hooks left to right, wrapping), ↑ / ↓ step through the zones
-//! wall – stand – bench – mirror; Confirm on a wall bike swaps it onto
-//! the stand ([`SWAP_S`]), on the stand bike goes to the stand view with
-//! the part hotspots; there the directions move between the hotspots in
-//! screen space, LB / RB step through the slots, Confirm opens the part's
-//! page ([`super::pages`], 4T). Back goes one level up and leaves from the
-//! overview; leaving applies the changes ([`Out::Leave`]) – never before
-//! (4L Q1).
+//! The workshop is its panel ([`super::pages`]): the tabs *Bike*, *Clothes*
+//! and *Rider*, each a list whose rows open pages; the camera shows beside
+//! it what they are about. A press on a part of the bike or the rider opens
+//! its row. Back goes one level up and leaves from the list; leaving applies
+//! the changes ([`Out::Leave`]), never before (4L Q1).
 //!
-//! The changing corner (W4, spec 4C): Confirm at the mirror opens the
-//! character editor ([`View::Dress`]): the rider stands in front of the
-//! mirror; the directions move between the rider's hotspots (head,
-//! torso, hands, legs, feet) in screen space, LB / RB step through the
-//! slots ([`MirrorSlot::ALL`]: kit and free character slots), Confirm
-//! opens the page the slot is on; Back steps out again.
+//! *Room* shows the whole room without the panel: a press on a bike of the
+//! wall puts it on the stand ([`SWAP_S`]), the bench and the "+" hook open
+//! *My bikes*, the mirror the clothes, the photo wall its photos, the door
+//! rides. Back leads to the panel again.
 
 use bevy::math::{Vec2, Vec3};
 use ocw_assets::parts::{Catalogue, Slot};
 use ocw_assets::workshop::Layout;
 use ocw_core::Rgb;
 
-use super::camera::{self, CameraMachine, Orbit, Pose, Poses, View};
+use super::camera::{self, CameraMachine, Orbit, Pose, Poses, Shot, View};
 use super::input::Act;
 use super::nav::{self, Dir, Rect};
-use super::order::{Access, GroupId, RowId, What};
-use super::pages::{self, Open};
-use super::picker::{MirrorSlot, Region, Section};
+use super::order::{Access, GroupId, RowId, Tab, What};
+use super::pages::Open;
 use super::wallet::{Bike, Garage};
 
 /// Length of the bike swap (s): the stand's bike back onto its hook, the
@@ -66,15 +58,6 @@ pub enum Out {
     ToList,
 }
 
-/// The zones of the room (spec §14 Phase 4, 4A).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Zone {
-    Wall,
-    Stand,
-    Bench,
-    Mirror,
-}
-
 /// What the model needs to know about the world this frame.
 pub struct Ctx<'a> {
     pub cat: &'a Catalogue,
@@ -106,139 +89,6 @@ pub struct Ctx<'a> {
     pub waiting: bool,
 }
 
-/// The dressing room's state (spec 4C, W4; the tabs since v7.96).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Dress {
-    /// The tab: an index into [`Section::ALL`].
-    pub section: usize,
-    /// The slot: an index into the tab's [`Section::slots`].
-    pub slot: usize,
-    /// The focused hotspot ([`Region::ALL`]).
-    pub hotspot: usize,
-    /// The rider turned about the vertical (orbit, rad).
-    pub yaw: f32,
-}
-
-impl Default for Dress {
-    /// The torso's tab on the jersey (what most riders change first).
-    fn default() -> Self {
-        let mut d = Self {
-            section: 0,
-            slot: 0,
-            hotspot: 0,
-            yaw: 0.0,
-        };
-        d.focus(
-            Region::ALL
-                .iter()
-                .position(|r| *r == Region::Torso)
-                .unwrap_or(0),
-        );
-        d
-    }
-}
-
-impl Dress {
-    pub fn section(&self) -> Section {
-        Section::ALL[self.section % Section::ALL.len()]
-    }
-
-    pub fn slot(&self) -> MirrorSlot {
-        let s = self.section().slots();
-        s[self.slot % s.len()]
-    }
-
-    /// The hotspot follows the slot's button (else the tab's first).
-    fn follow(&mut self) {
-        if let Some(r) = self.slot().region().or_else(|| self.section().region()) {
-            self.hotspot = Region::ALL.iter().position(|x| *x == r).unwrap_or(0);
-        }
-    }
-
-    /// LB / RB, Q / E: the next slot of the tab, then on into the next
-    /// tab (the hotspot follows).
-    pub fn step(&mut self, d: isize) {
-        let n = self.section().slots().len() as isize;
-        let at = self.slot as isize + d;
-        if (0..n).contains(&at) {
-            self.slot = at as usize;
-        } else {
-            let tabs = Section::ALL.len() as isize;
-            self.section = (self.section as isize + d.signum()).rem_euclid(tabs) as usize;
-            self.slot = if d < 0 {
-                self.section().slots().len() - 1
-            } else {
-                0
-            };
-        }
-        self.follow();
-    }
-
-    /// Tab `i` (a click on it, Tab / Shift+Tab, LT / RT): its first slot.
-    pub fn select_section(&mut self, i: usize) {
-        self.section = i.min(Section::ALL.len() - 1);
-        self.slot = 0;
-        self.follow();
-    }
-
-    /// The next / previous tab.
-    pub fn step_section(&mut self, d: isize) {
-        let n = Section::ALL.len() as isize;
-        self.select_section((self.section as isize + d).rem_euclid(n) as usize);
-    }
-
-    /// Slot `i` of the current tab.
-    pub fn select_slot(&mut self, i: usize) {
-        self.slot = i.min(self.section().slots().len() - 1);
-        self.follow();
-    }
-
-    /// Straight to `slot` (in tab `section`, else in its region's tab).
-    pub fn set(&mut self, section: Option<Section>, slot: MirrorSlot) -> bool {
-        let tab = section.or_else(|| slot.region().map(Section::of_region));
-        let Some(tab) = tab else {
-            if slot == MirrorSlot::TryOn {
-                self.select_section(Section::ALL.len() - 1);
-                return true;
-            }
-            return false;
-        };
-        let Some(i) = tab.slots().iter().position(|s| *s == slot) else {
-            return false;
-        };
-        self.section = Section::ALL.iter().position(|s| *s == tab).unwrap_or(0);
-        self.slot = i;
-        self.follow();
-        true
-    }
-
-    /// A hotspot focused (a click on that part of the body): its region's
-    /// tab, on the button's own category.
-    pub fn focus(&mut self, i: usize) {
-        self.hotspot = i.min(Region::ALL.len() - 1);
-        let r = Region::ALL[self.hotspot];
-        let tab = Section::of_region(r);
-        self.section = Section::ALL.iter().position(|s| *s == tab).unwrap_or(0);
-        self.slot = tab.slots().iter().position(|s| *s == r.slot()).unwrap_or(0);
-    }
-}
-
-/// Markers moved apart as the renderer draws them
-/// ([`ocw_render::workshop::spread_markers`] of the points on the window;
-/// the ones off it are not drawn and stay where they are).
-pub fn spread_on_window(points: Vec<Option<Vec2>>, size: Vec2) -> Vec<Option<Vec2>> {
-    let on: Vec<Option<Vec2>> = points
-        .iter()
-        .map(|p| p.filter(|a| a.x >= 0.0 && a.y >= 0.0 && a.x <= size.x && a.y <= size.y))
-        .collect();
-    let spread = ocw_render::workshop::spread_markers(&on);
-    points
-        .into_iter()
-        .zip(spread)
-        .map(|(p, s)| s.or(p))
-        .collect()
-}
-
 /// The workshop scene.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workshop {
@@ -248,24 +98,24 @@ pub struct Workshop {
     pub focus: usize,
     /// The "+" hook is focused (pointer only).
     pub plus: bool,
-    pub zone: Zone,
     pub swap: Option<Swap>,
-    pub hotspot: usize,
     /// The open panel (4T).
     pub page: Option<Open>,
+    /// The tab open last: *Room*'s way back.
+    pub tab: Tab,
     /// Lines and steps of this frame, in their order.
     pub(super) later: Vec<Out>,
-    /// A short text for the bench / mirror / "+" (or after an action).
+    /// What just happened, in the room ("Not bought").
     pub caption: Option<String>,
     pub cam: CameraMachine,
     pub orbit: Orbit,
     /// Something changed that leaving applies.
     pub changed: bool,
-    /// The character editor (spec 4C).
-    pub dress: Dress,
-    /// The mirror shows no reflection (low graphics quality,
-    /// `workshop.mirror off`): the editor looks straight at the rider.
-    pub front_view: bool,
+    /// The rider turned about the vertical by a drag (rad).
+    pub yaw: f32,
+    /// How the rider stands for what the camera shows ([`Shot::yaw`]), on
+    /// the way there (rad).
+    facing: f32,
     /// The rider's height against the default (the face close-up's head).
     pub rider_scale: f32,
     /// The page has the way back (the browser's `?open=` from the account
@@ -278,11 +128,9 @@ pub struct Workshop {
     /// The scene is the start room (spec 3.2.8): Back from the overview (and
     /// from the wall) leads to its list ([`Out::ToList`]).
     pub room: bool,
-    /// The zoom of the views without the stand's orbit – the room, the
-    /// bench, the mirror, the dressing room, a part's close-up: the eye's
-    /// distance to what it looks at × this ([`ROOM_ZOOM`]; a pinch, the
-    /// wheel, + / −; back to 1 with another view or Reset; the user,
-    /// 2026-12-01: "touch gestures: implement pinch and zoom").
+    /// The zoom of the room and beside the panel: what is looked at from
+    /// × this as far ([`ROOM_ZOOM`]; a pinch, the wheel, + / −; back to 1
+    /// with another view or Reset).
     pub room_zoom: f32,
     /// The free turn of the room views (yaw, pitch; rad) around what they
     /// look at – a drag, the right stick, Shift + arrows (the user,
@@ -293,11 +141,10 @@ pub struct Workshop {
     /// the one with the focus.
     pub photos: Vec<Vec3>,
     pub photo_sel: usize,
-    /// The station just reached: its name shows for [`LABEL_S`] once the
-    /// camera stops (seconds shown so far).
-    pub arrived: Option<(&'static str, f32)>,
     /// The window's shape (width / height; the close-ups frame for it).
     pub aspect: f32,
+    /// A phone on its side: the panel's share of its width.
+    side: Option<f32>,
     /// The room's item with the focus (the arrows, the left stick and the
     /// D-pad move it to the nearest item that way, hover takes it, Enter /
     /// A selects it; the user, 2026-12-01: "allow selecting items
@@ -305,14 +152,6 @@ pub struct Workshop {
     /// keys or left gamepad stick)"). `None`: the one nearest the middle
     /// once the camera stops.
     pub room_sel: Option<RoomItem>,
-    /// The dressing room's "‹ Workshop" has the focus of the keys and the
-    /// pad (the arrows reach it from the body's markers; Enter / Ⓐ flies
-    /// to the room; spec 4C *Back to the workshop*).
-    pub to_workshop_focus: bool,
-    /// The stand's and the room's "Dressing room ›" has the focus of the
-    /// keys and the pad (the rightmost item of the arrows' ring; Enter /
-    /// Ⓐ flies to the dressing room; spec 4C *To the dressing room*).
-    pub to_dressing_focus: bool,
     /// The garage door's "Go Ride! 🚴🏻" has the focus of the keys and the
     /// pad (the topmost item of the arrows' ring; Enter / Ⓐ leaves the
     /// workshop and rides; spec 4C *Go Ride*).
@@ -354,55 +193,6 @@ pub fn go_ride_hit(pose: &camera::Pose, layout: &Layout, size: Vec2, at: Vec2) -
     (at.x - p.x).abs() <= 110.0 && (at.y - p.y).abs() <= 28.0
 }
 
-/// Where the dressing room's "‹ Workshop" is on the window (logical px):
-/// at the left edge, vertically centred (for the arrows' nearest-item
-/// steps; drawn by `ocw_render::workshop`).
-pub fn to_workshop_point(size: Vec2) -> Vec2 {
-    Vec2::new(60.0_f32.min(size.x * 0.15), size.y * 0.5)
-}
-
-/// Where the stand's and the room's "Dressing room ›" is on the window
-/// (logical px): at the right edge, vertically centred (the mirror image
-/// of [`to_workshop_point`]).
-pub fn to_dressing_point(size: Vec2) -> Vec2 {
-    Vec2::new(size.x - 60.0_f32.min(size.x * 0.15), size.y * 0.5)
-}
-
-/// Whether `at` (logical px) is on "Dressing room ›": the right edge's
-/// last 150 px, within 32 px of the middle's height (the button is 64 UI
-/// px tall – 48 on a phone – and about 150 – 200 px wide).
-pub fn to_dressing_hit(size: Vec2, at: Vec2) -> bool {
-    at.x >= size.x - 150.0_f32.min(size.x * 0.4) && (at.y - size.y * 0.5).abs() <= 32.0
-}
-
-/// The arrows' next item with a button at the window's `edge`: the
-/// nearest one that way, else – nothing further that way – the button
-/// (the edge's item of the ring, reached from any item).
-fn edge_next(
-    points: &[Option<Vec2>],
-    from: usize,
-    dir: Dir,
-    button: Option<usize>,
-    edge: Dir,
-) -> Option<usize> {
-    nav::next_in_direction(points, from, dir)
-        .or_else(|| button.filter(|b| dir == edge && *b != from))
-}
-
-/// [`edge_next`] with the two buttons of the stand and the room:
-/// "Dressing room ›" at the right edge and the garage door's "Go Ride!" at
-/// the top.
-fn edges_next(
-    points: &[Option<Vec2>],
-    from: usize,
-    dir: Dir,
-    dressing: Option<usize>,
-    ride: Option<usize>,
-) -> Option<usize> {
-    edge_next(points, from, dir, dressing, Dir::Right)
-        .or_else(|| ride.filter(|b| dir == Dir::Up && *b != from))
-}
-
 /// A selectable thing of the room's views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoomItem {
@@ -430,66 +220,20 @@ impl RoomItem {
     }
 }
 
-/// How long a station's name shows on arrival (s).
-pub const LABEL_S: f32 = 1.0;
 /// The room views' pitch range when turned (rad).
 pub const ROOM_PITCH: (f32, f32) = (-0.45, 0.6);
 /// The eye keeps this far inside the room's walls, floor and ceiling (m;
 /// 4P W-P1: 0.3 m for every view, the orbit included).
 pub const ROOM_MARGIN: f32 = ocw_assets::workshop::CAMERA_MARGIN;
 
-/// The stations of the room in their order (keys 1 – 5, PgUp / PgDn,
-/// LT + LB / RB).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Station {
-    Overview,
-    Wall,
-    Stand,
-    Bench,
-    Mirror,
-}
-
-impl Station {
-    pub const ALL: [Station; 5] = [
-        Station::Overview,
-        Station::Wall,
-        Station::Stand,
-        Station::Bench,
-        Station::Mirror,
-    ];
-
-    /// The name shown on arrival.
-    pub fn name(self) -> &'static str {
-        match self {
-            Station::Overview => "Workshop",
-            Station::Wall => "Bike wall",
-            Station::Stand => "Stand",
-            Station::Bench => "Bench",
-            Station::Mirror => "Mirror",
-        }
-    }
-
-    /// The station a view belongs to.
-    pub fn of(view: View) -> Station {
-        match view {
-            View::Overview => Station::Overview,
-            View::Wall(_) => Station::Wall,
-            View::Page(shot) if shot.of_the_rider() => Station::Mirror,
-            View::Stand | View::Part(_) | View::Page(_) => Station::Stand,
-            View::Bench => Station::Bench,
-            View::Mirror | View::Dress { .. } | View::TryOn => Station::Mirror,
-            View::PhotoWall | View::Photo(_) => Station::Overview,
-            View::Home | View::Rooms | View::Planned => Station::Overview,
-        }
-    }
-}
-
+/// How fast the rider turns round (rad/s).
+pub const TURN_RAD_S: f32 = 7.0;
 /// The room views' zoom range ([`Workshop::room_zoom`]: < 1 closer).
 pub const ROOM_ZOOM: (f32, f32) = (0.55, 1.3);
 
 impl Workshop {
-    /// Opens the workshop with the garage's bikes, the active one on the
-    /// stand, in the overview.
+    /// The room with the garage's bikes, the active one on the stand; the
+    /// workshop opens at its panel ([`Self::at_panel`]).
     pub fn open(garage: &Garage, layout: &Layout) -> Self {
         let bikes: Vec<String> = garage.bikes.iter().map(|b| b.id.clone()).collect();
         let stand = bikes.iter().position(|b| *b == garage.active).unwrap_or(0);
@@ -497,8 +241,8 @@ impl Workshop {
         let at = Poses {
             layout,
             scale: 1.0,
-            yaw: 0.0,
             aspect: 16.0 / 9.0,
+            side: None,
             zoom: 1.0,
         }
         .pose(View::Overview, &orbit);
@@ -507,17 +251,16 @@ impl Workshop {
             stand,
             focus: stand,
             plus: false,
-            zone: Zone::Stand,
             swap: None,
-            hotspot: 0,
             page: None,
+            tab: Tab::Bike,
             later: Vec::new(),
             caption: None,
             cam: CameraMachine::new(View::Overview, at),
             orbit,
             changed: false,
-            dress: Dress::default(),
-            front_view: false,
+            yaw: 0.0,
+            facing: 0.0,
             rider_scale: 1.0,
             page_back: false,
             room: false,
@@ -525,45 +268,38 @@ impl Workshop {
             room_turn: Vec2::ZERO,
             photos: Vec::new(),
             photo_sel: 0,
-            arrived: None,
             aspect: 16.0 / 9.0,
+            side: None,
             room_sel: None,
-            to_workshop_focus: false,
-            to_dressing_focus: false,
             go_ride_focus: false,
         }
     }
 
-    /// The rider is on the stand bike (*Try on the bike*).
+    /// Opens at `tab`'s list, the camera where it shows it.
+    pub fn at_panel(&mut self, tab: Tab, layout: &Layout) {
+        self.open_tab(tab);
+        let view = View::List(match tab {
+            Tab::Bike => Shot::Bike,
+            _ => Shot::Body,
+        });
+        self.go(view, layout);
+        self.cam.finish();
+    }
+
+    /// The rider is on the stand bike (*On the bike*).
     pub fn trying_on(&self) -> bool {
         self.view() == View::TryOn
     }
 
-    /// The character corner is open: editor, a page of the rider, or trying on.
+    /// The rider shows: a list or a page of theirs, or on the bike.
     pub fn dressing(&self) -> bool {
-        match self.view() {
-            View::Dress { .. } | View::TryOn => true,
-            View::Page(shot) => shot.of_the_rider(),
-            _ => false,
-        }
+        self.trying_on() || self.view().shot().is_some_and(Shot::of_the_rider)
     }
 
-    /// How the standing rider is turned (rad about the vertical): at the
-    /// mirror to the glass, beside the panel to the camera.
+    /// How the standing rider is turned (rad about the vertical): to the
+    /// camera, or their back to it.
     pub fn rider_yaw(&self) -> f32 {
-        self.dress.yaw
-            + match self.view() {
-                View::Page(shot) if shot.of_the_rider() => shot.yaw(),
-                _ => 0.0,
-            }
-    }
-
-    pub(super) fn dress_view(&self) -> View {
-        View::Dress {
-            front: self.front_view,
-            face: false,
-            part: None,
-        }
+        self.yaw + if self.trying_on() { 0.0 } else { self.facing }
     }
 
     /// The helmet hangs on its hook (spec 14 Phase 4, 4N Q28): on the pages
@@ -572,14 +308,9 @@ impl Workshop {
         self.dressing() && self.panel_shows() && self.bare_head().0
     }
 
-    /// The rider hotspots' screen positions as drawn: moved apart where
-    /// they overlap (4B *Markers apart*).
+    /// Where the rider's parts are on the window
+    /// ([`super::picker::Region::ALL`]).
     pub fn rider_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
-        spread_on_window(self.rider_anchor_points(ctx), ctx.size)
-    }
-
-    /// The rider hotspots' anchors on the screen (the body's own points).
-    pub fn rider_anchor_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
         let pose = self.pose(ctx.layout);
         ctx.rider_spots
             .iter()
@@ -588,7 +319,7 @@ impl Workshop {
     }
 
     /// The part of the rider under `at` (4C *Dressing room*, v7.96: a
-    /// click anywhere on the torso, the legs … – the nearest hotspot within
+    /// click anywhere on the torso, the legs … – the nearest one's middle within
     /// a seventh of the rider's height on the screen; not under the panel).
     pub fn rider_hit(&self, ctx: &Ctx, at: Vec2) -> Option<usize> {
         if self.on_panel(ctx, at) {
@@ -613,10 +344,23 @@ impl Workshop {
         )
     }
 
+    /// The part of the stand's bike under `at`: the nearest one's middle
+    /// within a quarter of the bike's width.
+    pub fn bike_hit(&self, ctx: &Ctx, at: Vec2) -> Option<usize> {
+        if self.on_panel(ctx, at) {
+            return None;
+        }
+        let rect = self.bike_rects(ctx).get(self.stand).copied().flatten();
+        let wide = rect.map_or(0.0, |(a, b)| b.x - a.x);
+        let most = (ctx.size.y / 6.0).max(48.0);
+        nav::hit(&self.part_points(ctx), at, (wide / 4.0).clamp(48.0, most))
+    }
+
     /// Whether `at` is on the open panel: left of its edge, or on an
     /// upright phone below it.
     pub fn on_panel(&self, ctx: &Ctx, at: Vec2) -> bool {
-        self.panel_shows() && ocw_render::workshop_page::on_panel(ctx.size, at)
+        let page = self.page.as_ref().is_some_and(|o| o.row.is_some());
+        self.panel_shows() && ocw_render::workshop_page::on_panel(ctx.size, at, page)
     }
 
     /// The look the rider shows now (spec 4C, 4T): the rider's, with what is
@@ -634,8 +378,8 @@ impl Workshop {
         let poses = Poses {
             layout,
             scale: self.rider_scale,
-            yaw: self.dress.yaw,
             aspect: self.aspect,
+            side: self.side,
             zoom: self.room_zoom,
         };
         if self.cam.on_start_flight() {
@@ -650,7 +394,7 @@ impl Workshop {
             goal.eye = turned(goal.eye, goal.target, self.room_turn);
         }
         let mut p = self.cam.pose(goal);
-        if self.room_zoom != 1.0 && !matches!(self.cam.view, View::Stand | View::Page(_)) {
+        if self.room_zoom != 1.0 && self.cam.view.shot().is_none() {
             p.eye = p.target + (p.eye - p.target) * self.room_zoom;
         }
         // Every view, the orbit and the moves between them keep the eye
@@ -665,18 +409,21 @@ impl Workshop {
     }
 
     /// Flies to `view` in `dur` seconds from where the camera is now; the
-    /// new view starts unturned and unzoomed, and a new station's name
-    /// shows on arrival.
-    fn go_for(&mut self, view: View, layout: &Layout, dur: f32) {
+    /// new view starts unturned and unzoomed.
+    pub(super) fn go_for(&mut self, view: View, layout: &Layout, dur: f32) {
         let now = self.pose(layout);
-        self.to_workshop_focus = false;
-        self.to_dressing_focus = false;
         self.go_ride_focus = false;
         self.room_zoom = 1.0;
         self.room_turn = Vec2::ZERO;
         self.room_sel = None;
-        if view != self.cam.view && Station::of(view) != Station::of(self.cam.view) {
-            self.arrived = Some((Station::of(view).name(), -1.0));
+        if let Some(shot) = view.shot().filter(|s| s.of_the_rider()) {
+            if !self.dressing() {
+                self.facing = shot.yaw();
+            }
+            // Their back to the camera, however they were turned before.
+            if shot == Shot::Back {
+                self.facing += std::mem::take(&mut self.yaw);
+            }
         }
         self.cam.go_for(view, now, dur);
     }
@@ -685,7 +432,7 @@ impl Workshop {
     /// where its list is; `fly`: with the flight at the app's start.
     pub fn at_home(&mut self, layout: &Layout, fly: bool) {
         self.cam = CameraMachine::new(View::Home, self.pose(layout));
-        self.arrived = None;
+        self.page = None;
         if fly {
             self.cam.start_flight();
         }
@@ -702,13 +449,11 @@ impl Workshop {
         if self.view() == view {
             return;
         }
-        self.caption = None;
         self.close_page();
+        self.caption = None;
         self.plus = false;
-        self.zone = Zone::Stand;
         self.focus = self.stand;
         self.go_for(view, layout, camera::TURN_S);
-        self.arrived = None;
     }
 
     /// The fly-in (the user, 2026-12-01): the camera starts high at the
@@ -725,7 +470,6 @@ impl Workshop {
             fov: goal.fov,
         };
         self.cam.fly_in(start);
-        self.arrived = Some((Station::of(self.cam.view).name(), -1.0));
     }
 
     /// The room's selectable items and where they are on the window.
@@ -794,14 +538,6 @@ impl Workshop {
         None
     }
 
-    /// In the dressing room: the room's other station under `at` – a
-    /// bike, the "+" hook, the bench seen behind the rider (not the mirror:
-    /// the rider stands at it).
-    fn station_at(&self, ctx: &Ctx, at: Vec2) -> Option<RoomItem> {
-        self.room_item_at(ctx, at)
-            .filter(|it| *it != RoomItem::Mirror)
-    }
-
     /// The room's item nearest the window's middle.
     fn nearest_middle(&self, ctx: &Ctx) -> Option<RoomItem> {
         let mid = ctx.size / 2.0;
@@ -812,34 +548,23 @@ impl Workshop {
             .map(|(it, _)| it)
     }
 
-    /// Whether "Dressing room ›" shows (spec 4C *To the dressing room*):
-    /// at the stand and in the room's views, not during the fly-in, not
-    /// over the open panel or dialog (the stand's list lies at the right).
-    pub fn shows_to_dressing(&self) -> bool {
-        matches!(
-            self.view(),
-            View::Stand | View::Part(_) | View::Overview | View::Wall(_) | View::Bench
-        ) && !self.cam.flying_in()
-            && self.page.is_none()
-    }
-
-    /// Straight into the dressing room (the stand's and the room's
-    /// "Dressing room ›"; the flight of a station).
-    pub fn to_dressing(&mut self, layout: &Layout) {
+    /// The whole room without the panel (*Room*).
+    pub fn go_room(&mut self, layout: &Layout) {
         self.caption = None;
         self.close_page();
+        self.focus = self.stand;
         self.plus = false;
-        self.zone = Zone::Mirror;
-        let v = self.dress_view();
-        self.go_for(v, layout, camera::FLY_S);
+        self.go_for(View::Overview, layout, camera::FLY_S);
     }
 
     /// Whether the garage door's "Go Ride! 🚴🏻" shows (spec 4C *Go
-    /// Ride*): where "Dressing room ›" shows – the stand and the room's
-    /// views, not during the fly-in, not over the open panel – and only
-    /// with a ride behind the scene (not opened from the account page).
+    /// Ride*): in the room without the panel, and only with a ride behind
+    /// the scene (not opened from the account page).
     pub fn shows_go_ride(&self) -> bool {
-        self.shows_to_dressing() && !self.page_back
+        self.view() == View::Overview
+            && !self.cam.flying_in()
+            && self.page.is_none()
+            && !self.page_back
     }
 
     /// Where the door's "Go Ride! 🚴🏻" sign is on the window now: `None`
@@ -849,133 +574,51 @@ impl Workshop {
             .then(|| go_ride_point(&self.pose(ctx.layout), ctx.layout, ctx.size))
     }
 
-    /// The edge buttons' points appended to `points` (their indices):
-    /// "Dressing room ›" and "Go Ride! 🚴🏻", where they show.
-    fn edge_buttons(
-        &self,
-        ctx: &Ctx,
-        points: &mut Vec<Option<Vec2>>,
-    ) -> (Option<usize>, Option<usize>) {
-        let dressing = self.shows_to_dressing().then(|| {
-            points.push(Some(to_dressing_point(ctx.size)));
-            points.len() - 1
-        });
-        let ride = self.go_ride_spot(ctx).map(|at| {
-            points.push(Some(at));
-            points.len() - 1
-        });
-        (dressing, ride)
-    }
-
-    /// The focus moved to `next` of a ring with the edge buttons: whether
-    /// it is on one of them now (their focus flags set).
-    fn focus_edge(
-        &mut self,
-        next: Option<usize>,
-        dressing: Option<usize>,
-        ride: Option<usize>,
-    ) -> bool {
-        let (d, r) = (
-            next.is_some() && next == dressing,
-            next.is_some() && next == ride,
-        );
-        self.to_dressing_focus = d;
-        self.go_ride_focus = r;
-        d || r
-    }
-
     /// Moves the room's focus to the nearest item in `dir` (on the window,
-    /// as the camera is turned now); "Dressing room ›" at the right edge
-    /// and "Go Ride! 🚴🏻" at the top are among them.
+    /// as the camera is turned now); the door's "Go Ride! 🚴🏻" is the
+    /// topmost of them.
     fn room_step(&mut self, ctx: &Ctx, dir: Dir) {
         let items = self.room_items(ctx);
         let mut points: Vec<Option<Vec2>> = items.iter().map(|(_, p)| *p).collect();
-        let (button, ride) = self.edge_buttons(ctx, &mut points);
-        let cur = self.room_sel.or_else(|| self.nearest_middle(ctx));
-        let from = match (self.to_dressing_focus, button, self.go_ride_focus, ride) {
-            (true, Some(b), ..) => b,
-            (_, _, true, Some(r)) => r,
-            _ => {
-                let Some(cur) = cur else {
-                    return;
-                };
-                let Some(from) = items.iter().position(|(it, _)| *it == cur) else {
-                    self.room_sel = self.nearest_middle(ctx);
-                    return;
-                };
-                from
-            }
-        };
-        let next = edges_next(&points, from, dir, button, ride);
-        if (self.to_dressing_focus || self.go_ride_focus) && next.is_none() {
-            return;
-        }
-        if self.focus_edge(next, button, ride) {
-            return;
-        }
-        let Some(cur) = cur else {
-            return;
-        };
-        self.room_sel = Some(match next {
-            Some(i) => items[i].0,
-            None => cur,
+        let door = self.go_ride_spot(ctx).map(|at| {
+            points.push(Some(at));
+            points.len() - 1
         });
+        let cur = self.room_sel.or_else(|| self.nearest_middle(ctx));
+        let from = door
+            .filter(|_| self.go_ride_focus)
+            .or_else(|| items.iter().position(|(it, _)| Some(*it) == cur));
+        let Some(from) = from else {
+            self.room_sel = self.nearest_middle(ctx);
+            return;
+        };
+        let next = nav::next_in_direction(&points, from, dir)
+            .or(door.filter(|d| dir == Dir::Up && *d != from));
+        let Some(next) = next else { return };
+        self.go_ride_focus = Some(next) == door;
+        if self.go_ride_focus {
+            return;
+        }
+        self.room_sel = Some(items[next].0);
         if let Some(RoomItem::Bike(i)) = self.room_sel {
             self.focus = i;
         }
         self.plus = self.room_sel == Some(RoomItem::Plus);
     }
 
-    /// Selects a room item (a click, a tap, Enter / A on the focus): the
-    /// camera flies to it – the stand, a hung bike on the wall, the bench,
-    /// the mirror; at the wall the bike in front goes onto the stand, at
-    /// the bench the catalogue opens, at the mirror the dressing room.
+    /// Selects a room item (a click, a tap, Enter / A on the focus): a bike
+    /// of the wall goes onto the stand, and what the item is about opens in
+    /// the panel.
     fn select_room(&mut self, item: RoomItem, ctx: &Ctx) {
-        let l = ctx.layout;
+        self.plus = false;
         match item {
-            RoomItem::Bike(i) if i == self.stand => {
-                self.plus = false;
-                self.go_station(Station::Stand, l);
-            }
             RoomItem::Bike(i) => {
-                self.plus = false;
-                self.focus = i;
-                if self.view() == View::Wall(i) {
-                    self.start_swap(i, l);
-                } else {
-                    self.zone = Zone::Wall;
-                    self.close_page();
-                    self.go_for(View::Wall(i), l, camera::FLY_S);
-                    self.room_sel = Some(RoomItem::Bike(i));
-                }
+                self.open_tab(Tab::Bike);
+                self.start_swap(i, ctx.layout);
             }
-            RoomItem::Plus => {
-                self.plus = true;
-                self.open_my_bikes(ctx);
-            }
-            RoomItem::Bench => {
-                if self.view() == View::Bench {
-                    self.open_my_bikes(ctx);
-                } else {
-                    self.go_station(Station::Bench, l);
-                    self.enter_zone_caption(Zone::Bench);
-                }
-            }
-            RoomItem::Mirror => {
-                if self.view() == View::Mirror {
-                    self.caption = None;
-                    self.zone = Zone::Mirror;
-                    let v = self.dress_view();
-                    self.go(v, l);
-                } else {
-                    self.go_station(Station::Mirror, l);
-                    self.enter_zone_caption(Zone::Mirror);
-                }
-            }
-            RoomItem::PhotoWall => {
-                self.close_page();
-                self.go_for(View::PhotoWall, l, camera::FLY_S);
-            }
+            RoomItem::Plus | RoomItem::Bench => self.open_my_bikes(ctx),
+            RoomItem::Mirror => self.open_tab(Tab::Clothes),
+            RoomItem::PhotoWall => self.go_for(View::PhotoWall, ctx.layout, camera::FLY_S),
         }
     }
 
@@ -1041,46 +684,6 @@ impl Workshop {
         }
     }
 
-    /// Flies to station `st` (a tap on it, Enter on its focus, scripts):
-    /// its view, the panel closed.
-    pub fn go_station(&mut self, st: Station, layout: &Layout) {
-        self.caption = None;
-        self.close_page();
-        match st {
-            Station::Overview => {
-                self.focus = self.stand;
-                self.plus = false;
-                self.zone = Zone::Stand;
-                self.go_for(View::Overview, layout, camera::FLY_S);
-            }
-            Station::Wall => {
-                self.zone = Zone::Wall;
-                if self.focus == self.stand {
-                    self.focus = self.cycle_order().get(1).copied().unwrap_or(self.stand);
-                }
-                let v = if self.focus == self.stand {
-                    View::Overview
-                } else {
-                    View::Wall(self.focus)
-                };
-                self.go_for(v, layout, camera::FLY_S);
-            }
-            Station::Stand => {
-                self.zone = Zone::Stand;
-                self.focus = self.stand;
-                self.go_for(View::Stand, layout, camera::FLY_S);
-            }
-            Station::Bench => {
-                self.zone = Zone::Bench;
-                self.go_for(View::Bench, layout, camera::FLY_S);
-            }
-            Station::Mirror => {
-                self.zone = Zone::Mirror;
-                self.go_for(View::Mirror, layout, camera::FLY_S);
-            }
-        }
-    }
-
     pub(super) fn stand_bike<'g>(&self, g: &'g Garage) -> Option<&'g Bike> {
         g.bike(self.bikes.get(self.stand)?)
     }
@@ -1088,17 +691,10 @@ impl Workshop {
     /// Advances time: the camera move, the orbit's inertia, the swap.
     pub fn tick(&mut self, dt: f32) -> Vec<Out> {
         self.cam.update(dt);
-        // The station's name: from the arrival on, for LABEL_S.
-        if let Some((name, t)) = self.arrived {
-            self.arrived = if self.cam.moving() {
-                Some((name, -1.0))
-            } else if t < 0.0 {
-                Some((name, 0.0))
-            } else if t + dt < LABEL_S {
-                Some((name, t + dt))
-            } else {
-                None
-            };
+        // The rider turns to how the open page shows them.
+        if let Some(shot) = self.view().shot().filter(|s| s.of_the_rider()) {
+            let step = TURN_RAD_S * dt;
+            self.facing += (shot.yaw() - self.facing).clamp(-step, step);
         }
         self.orbit.update(dt);
         self.tick_page(dt);
@@ -1112,80 +708,11 @@ impl Workshop {
                 self.room_sel = None;
                 self.stand = to;
                 self.focus = to;
-                self.hotspot = 0;
                 self.changed = true;
                 out.push(Out::Line(format!("bikes.select {}", self.bikes[to])));
             }
         }
         out
-    }
-
-    /// The order ← / → cycle through: the stand's bike, then the hooks.
-    fn cycle_order(&self) -> Vec<usize> {
-        std::iter::once(self.stand)
-            .chain((0..self.bikes.len()).filter(|i| *i != self.stand))
-            .collect()
-    }
-
-    fn cycle(&mut self, d: isize, layout: &Layout) {
-        let order = self.cycle_order();
-        let at = order.iter().position(|i| *i == self.focus).unwrap_or(0) as isize;
-        self.focus = order[(at + d).rem_euclid(order.len() as isize) as usize];
-        self.plus = false;
-        self.focus_bike(self.focus, layout);
-    }
-
-    fn focus_bike(&mut self, i: usize, layout: &Layout) {
-        self.focus = i;
-        if i == self.stand {
-            self.zone = Zone::Stand;
-            self.go(View::Overview, layout);
-        } else {
-            self.zone = Zone::Wall;
-            self.go(View::Wall(i), layout);
-        }
-    }
-
-    /// The caption a zone shows when it is entered (the bench, the mirror).
-    fn enter_zone_caption(&mut self, z: Zone) {
-        self.caption = match z {
-            Zone::Bench => {
-                Some("The bench: Confirm for your bikes – a new one, selling, repairs.".into())
-            }
-            Zone::Mirror => Some("The changing corner: Confirm to dress your rider.".into()),
-            _ => None,
-        };
-    }
-
-    fn enter_zone(&mut self, z: Zone, layout: &Layout) {
-        self.caption = None;
-        self.zone = z;
-        match z {
-            Zone::Wall => {
-                if self.focus == self.stand {
-                    self.focus = self.cycle_order().get(1).copied().unwrap_or(self.stand);
-                }
-                let v = if self.focus == self.stand {
-                    View::Overview
-                } else {
-                    View::Wall(self.focus)
-                };
-                self.go(v, layout);
-            }
-            Zone::Stand => {
-                self.focus = self.stand;
-                self.go(View::Overview, layout);
-            }
-            Zone::Bench => {
-                self.caption =
-                    Some("The bench: Confirm for your bikes – a new one, selling, repairs.".into());
-                self.go(View::Bench, layout);
-            }
-            Zone::Mirror => {
-                self.caption = Some("The changing corner: Confirm to dress your rider.".into());
-                self.go(View::Mirror, layout);
-            }
-        }
     }
 
     pub(super) fn start_swap(&mut self, to: usize, layout: &Layout) {
@@ -1197,25 +724,9 @@ impl Workshop {
             to,
             t: 0.0,
         });
-        self.zone = Zone::Stand;
         self.go(View::Overview, layout);
         if let Some(o) = &mut self.page {
             o.preview = None;
-        }
-    }
-
-    fn open_stand(&mut self, layout: &Layout) {
-        self.zone = Zone::Stand;
-        self.focus = self.stand;
-        self.caption = None;
-        self.go(View::Stand, layout);
-    }
-
-    /// The page of the marked part of the stand's bike.
-    fn open_part(&mut self, ctx: &Ctx) {
-        if let Some((slot, _)) = ctx.anchors.get(self.hotspot) {
-            let (row, group) = pages::row_of_part(*slot);
-            self.open_row(row, Some(group), ctx);
         }
     }
 
@@ -1225,14 +736,9 @@ impl Workshop {
         self.open_row(RowId::MyBikes, Some(GroupId::NewBike), ctx);
     }
 
-    /// The hotspots' screen positions as drawn: moved apart where they
-    /// overlap (4B *Markers apart*; `None`: behind the camera).
-    pub fn hotspot_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
-        spread_on_window(self.hotspot_anchor_points(ctx), ctx.size)
-    }
-
-    /// The hotspots' anchors on the screen (the parts' own points).
-    pub fn hotspot_anchor_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
+    /// Where the parts of the stand's bike are on the window (`None`:
+    /// behind the camera).
+    pub fn part_points(&self, ctx: &Ctx) -> Vec<Option<Vec2>> {
         let pose = self.pose(ctx.layout);
         ctx.anchors
             .iter()
@@ -1267,6 +773,7 @@ impl Workshop {
         self.rider_scale = ctx.character.scale();
         if ctx.size.x > 0.0 && ctx.size.y > 0.0 {
             self.aspect = ctx.size.x / ctx.size.y;
+            self.side = ocw_render::workshop_page::side_share(ctx.size);
         }
         let mut out = Vec::new();
         for a in acts {
@@ -1284,29 +791,19 @@ impl Workshop {
         }
         // The hooks follow the garage (a bike bought or sold at the bench).
         self.sync_bikes(ctx.garage);
-        // The room's focus: the item nearest the middle once the camera
-        // stopped (where the keys and the pad start).
-        if turns_freely(self.view()) && !self.cam.moving() && self.page.is_none() {
-            if self.room_sel.is_none() {
-                // The station's own item (the stand bike in the overview,
-                // the bike in front at the wall, the bench, the mirror),
-                // else the one nearest the middle.
-                let own = match self.view() {
-                    View::Overview => Some(RoomItem::Bike(self.stand)),
-                    View::Wall(i) => Some(RoomItem::Bike(i)),
-                    View::Bench => Some(RoomItem::Bench),
-                    View::Mirror => Some(RoomItem::Mirror),
-                    _ => None,
-                };
+        // The room's focus: the stand's bike once the camera stopped, else
+        // the item nearest the middle (where the keys and the pad start).
+        if turns_freely(self.view()) && self.page.is_none() {
+            if !self.cam.moving() && self.room_sel.is_none() {
+                let own = RoomItem::Bike(self.stand);
                 let items = self.room_items(ctx);
-                self.room_sel = own
+                self.room_sel = Some(own)
                     .filter(|it| items.iter().any(|(i, p)| i == it && p.is_some()))
                     .or_else(|| self.nearest_middle(ctx));
             }
-        } else if !turns_freely(self.view()) {
+        } else {
             self.room_sel = None;
         }
-        self.hotspot = self.hotspot.min(ctx.anchors.len().saturating_sub(1));
         // The panel follows the garage (after a purchase …).
         self.follow_page(ctx);
         out
@@ -1330,7 +827,7 @@ impl Workshop {
             .cloned()
             .collect();
         let new: Vec<String> = ids.iter().filter(|b| !list.contains(b)).cloned().collect();
-        list.extend(new.iter().cloned());
+        list.extend(new);
         self.bikes = list;
         let at = |id: &Option<String>| {
             id.as_ref()
@@ -1340,15 +837,6 @@ impl Workshop {
             .or_else(|| self.bikes.iter().position(|b| *b == g.active))
             .unwrap_or(0);
         self.focus = at(&focused).unwrap_or(self.stand);
-        if let Some(id) = new.last()
-            && let Some(b) = g.bike(id)
-        {
-            self.caption = Some(format!(
-                "The {} hangs on a new hook – Confirm on it to put it on the stand and build it up.",
-                g.label(ocw_assets::shipped::catalogue(), b)
-            ));
-        }
-        self.hotspot = 0;
     }
 
     /// The garage's active bike changed outside the scene (the start room,
@@ -1363,7 +851,6 @@ impl Workshop {
             self.room_sel = None;
             self.stand = i;
             self.focus = i;
-            self.hotspot = 0;
         }
     }
 
@@ -1372,42 +859,29 @@ impl Workshop {
     /// into the ride, not the menu.
     pub fn go_ride(&mut self) -> Option<Out> {
         self.close_page();
-        self.page = None;
         self.go_ride_focus = false;
         self.leave(Some(GO_RIDE_THEN.into()))
     }
 
-    fn leave(&mut self, then: Option<String>) -> Option<Out> {
+    pub(super) fn leave(&mut self, then: Option<String>) -> Option<Out> {
         Some(Out::Leave {
             apply: self.changed,
             then,
         })
     }
 
-    /// `at` hits nothing of the scene's: no marker, no part of the body,
-    /// no bike, not the open panel (a tap there goes back a step when the
-    /// page has the way back, [`Self::page_back`]).
+    /// `at` hits nothing beside an open page: no part of the body or the
+    /// bike, not the panel (a tap there goes back to the list when the page
+    /// has the way back, [`Self::page_back`]).
     fn beside(&self, ctx: &Ctx, at: Vec2) -> bool {
-        if self.on_panel(ctx, at) || self.page.as_ref().is_some_and(|o| o.ask.is_some()) {
-            return false;
-        }
-        match self.view() {
-            View::Stand => {
-                nav::hit(&self.hotspot_points(ctx), at, 0.0).is_none()
-                    && nav::hit_rect(&self.bike_rects(ctx), at) != Some(self.stand)
+        let page = |o: &Open| o.row.is_some() && o.ask.is_none();
+        !self.on_panel(ctx, at)
+            && self.page.as_ref().is_some_and(page)
+            && match self.view().shot() {
+                Some(s) if s.of_the_rider() => self.rider_hit(ctx, at).is_none(),
+                Some(_) => self.bike_hit(ctx, at).is_none(),
+                None => false,
             }
-            View::Part(_) | View::Bench => true,
-            View::Page(shot) if shot.of_the_rider() => self.rider_hit(ctx, at).is_none(),
-            View::Page(_) => nav::hit(&self.hotspot_points(ctx), at, 0.0).is_none(),
-            // The dressing room (spec 4C *Back to the workshop*): beside the
-            // body and the room's other stations seen behind it (a tap
-            // there flies there) goes back a step.
-            View::Dress { .. } => {
-                self.rider_hit(ctx, at).is_none() && self.station_at(ctx, at).is_none()
-            }
-            // The room: a tap there picks a bike or a zone; never leaves.
-            _ => false,
-        }
     }
 
     fn act(&mut self, a: Act, ctx: &Ctx) -> Option<Out> {
@@ -1418,30 +892,10 @@ impl Workshop {
             Act::Erase if !self.panel_shows() => Act::Back,
             a => a,
         };
-        // A tap or a click on "Dressing room ›" (at the right edge): the
-        // dressing room – also when the button's own click does not come
-        // (on a phone's touch the scene's tap came first and missed it).
-        // A part's marker drawn there wins (an upright phone at the
-        // stand: the paint's marker under the button; 4B *Markers apart*).
-        let on_marker = |s: &Self, at: Vec2| {
-            s.view() == View::Stand && nav::hit(&s.hotspot_points(ctx), at, 0.0).is_some()
-        };
-        if let Act::Activate(at) = a
-            && self.shows_to_dressing()
-            && to_dressing_hit(ctx.size, at)
-            && !on_marker(self, at)
-        {
-            self.to_dressing(l);
-            return None;
-        }
-        // The garage door's "Go Ride! 🚴🏻" sign (on the door), its click or a tap
-        // there: out of the workshop and riding – not where a part's marker
-        // is drawn over it (an upright phone at the stand: the frame's
-        // marker on the sign; the marker wins, 4B *Markers apart*).
+        // A tap on the door's "Go Ride! 🚴🏻" sign that its own click missed.
         if let Act::Activate(at) = a
             && self.shows_go_ride()
             && go_ride_hit(&self.pose(l), l, ctx.size, at)
-            && !on_marker(self, at)
         {
             return self.go_ride();
         }
@@ -1449,42 +903,29 @@ impl Workshop {
             return if self.page_back { None } else { self.go_ride() };
         }
         // At the start room's wall the list has the input: only a way into
-        // the workshop (a script's station, the dressing room) moves.
+        // the workshop (a script's) moves.
         if self.view().at_wall()
             && !matches!(
                 a,
-                Act::Station(_)
-                    | Act::ToDressing
-                    | Act::PhotoWall
-                    | Act::OpenRow(..)
-                    | Act::OpenTab(_)
-                    | Act::Catalogue { .. }
+                Act::Room | Act::PhotoWall | Act::OpenRow(..) | Act::OpenTab(_) | Act::Catalogue
             )
         {
             return None;
         }
-        // The page has the way back: Back never leaves the scene (no ride
-        // behind it), a tap beside everything goes back a step.
-        if self.page_back {
-            if let Act::Activate(at) = a
-                && !self.cam.moving()
-                && self.beside(ctx, at)
-            {
-                return self.act(Act::Back, ctx);
-            }
-            if matches!(a, Act::Back | Act::BackButton)
-                && self.page.is_none()
-                && matches!(self.view(), View::Overview | View::Wall(_))
-            {
-                return self.room.then_some(Out::ToList);
-            }
+        // The page has the way back: a tap beside everything goes back a
+        // step.
+        if self.page_back
+            && let Act::Activate(at) = a
+            && !self.cam.moving()
+            && self.beside(ctx, at)
+        {
+            return self.act(Act::Back, ctx);
         }
         if a == Act::ResetView {
             self.orbit = Orbit::default();
             self.room_zoom = 1.0;
-            if self.page.is_some() {
-                self.dress.yaw = 0.0;
-            }
+            self.room_turn = Vec2::ZERO;
+            self.yaw = 0.0;
             return None;
         }
         // The open panel (4T).
@@ -1498,187 +939,31 @@ impl Workshop {
             Act::PhotoWall => {
                 self.close_page();
                 self.go_for(View::PhotoWall, l, camera::FLY_S);
-                return None;
             }
-            Act::Station(i) if i < Station::ALL.len() => {
-                self.go_station(Station::ALL[i], l);
-                return None;
-            }
-            Act::ToDressing => {
-                if !self.dressing() {
-                    self.to_dressing(l);
-                }
-                return None;
-            }
-            // A drag turns the room views freely (the stand orbits, the
-            // dressing room turns the rider, as before).
+            Act::Room => self.go_room(l),
+            Act::Catalogue => self.open_my_bikes(ctx),
+            Act::OpenRow(row, group) => self.open_row(row, group, ctx),
+            Act::OpenTab(tab) => self.open_tab(tab),
+            // A drag turns the room freely, and the rider on the bike.
             Act::Orbit(d, _) if turns_freely(self.view()) => {
                 self.room_turn.x += d.x;
                 self.room_turn.y = (self.room_turn.y + d.y).clamp(ROOM_PITCH.0, ROOM_PITCH.1);
-                return None;
             }
-            _ => {}
-        }
-        // A pinch (the wheel, + / −) outside the stand's orbit: the room's
-        // zoom, or the page's.
-        if let Act::Zoom(z) = a
-            && !matches!(self.view(), View::Stand)
-        {
-            self.room_zoom = (self.room_zoom * 0.88f32.powf(z)).clamp(ROOM_ZOOM.0, ROOM_ZOOM.1);
-            return None;
-        }
-        match a {
-            Act::Catalogue { plus } => {
-                self.plus = plus;
-                self.open_my_bikes(ctx);
-                return None;
+            Act::Orbit(d, _) if self.trying_on() => self.yaw += d.x,
+            // A pinch, the wheel, + / −.
+            Act::Zoom(z) => {
+                self.room_zoom = (self.room_zoom * 0.88f32.powf(z)).clamp(ROOM_ZOOM.0, ROOM_ZOOM.1);
             }
-            Act::OpenRow(row, group) => {
-                self.open_row(row, group, ctx);
-                return None;
-            }
-            Act::OpenTab(tab) => {
-                self.open_tab(tab);
-                return None;
-            }
-            _ => {}
-        }
-        match (self.view(), a) {
-            // The character editor (spec 4C): Back goes to the room (the
-            // general arm below; the user's iPhone, 2026-12-02: "i cannot
-            // switch to the workshop from there, how should that work?").
-            (View::TryOn, Act::Back | Act::BackButton) => {
-                let v = self.dress_view();
-                self.go(v, l);
-            }
-            (View::TryOn, Act::Orbit(d, _)) => self.dress.yaw += d.x,
-            (View::TryOn, _) => {}
-            (View::Dress { .. }, Act::Left | Act::Right | Act::Up | Act::Down) => {
-                let dir = match a {
-                    Act::Left => Dir::Left,
-                    Act::Right => Dir::Right,
-                    Act::Up => Dir::Up,
-                    _ => Dir::Down,
-                };
-                // The body's markers and "‹ Workshop" at the left edge.
-                let mut points = self.rider_points(ctx);
-                points.push(Some(to_workshop_point(ctx.size)));
-                let button = points.len() - 1;
-                let from = if self.to_workshop_focus {
-                    button
-                } else {
-                    self.dress.hotspot
-                };
-                match nav::next_in_direction(&points, from, dir) {
-                    Some(i) if i == button => self.to_workshop_focus = true,
-                    Some(i) => {
-                        self.to_workshop_focus = false;
-                        self.dress.focus(i);
-                    }
-                    None => {}
-                }
-            }
-            (View::Dress { .. }, Act::SlotPrev) => self.dress.step(-1),
-            (View::Dress { .. }, Act::SlotNext) => self.dress.step(1),
-            (View::Dress { .. }, Act::Confirm) if self.to_workshop_focus => {
-                self.go_station(Station::Overview, l);
-            }
-            (View::Dress { .. }, Act::Confirm) => self.dress_confirm(ctx),
-            (View::Dress { .. }, Act::Point(at)) => {
-                if let Some(i) = self.rider_hit(ctx, at) {
-                    self.to_workshop_focus = false;
-                    self.dress.focus(i);
-                }
-            }
-            (View::Dress { .. }, Act::Activate(at)) => {
-                if let Some(i) = self.rider_hit(ctx, at) {
-                    self.dress.focus(i);
-                    self.dress_confirm(ctx);
-                } else if let Some(item) = self.station_at(ctx, at) {
-                    // Another station seen behind the rider: fly there.
-                    self.select_room(item, ctx);
-                }
-            }
-            (View::Dress { .. }, Act::Orbit(d, _)) => self.dress.yaw += d.x,
-            // Back: the room's overview, every station one tap away (spec
-            // 4C *Back to the workshop*; before v8.09 the mirror's view).
-            (View::Dress { .. }, Act::Back | Act::BackButton) => {
-                self.go_station(Station::Overview, l);
-            }
-            (View::Dress { .. }, _) => {}
-            (_, Act::BackButton) | (_, Act::Back) => match self.view() {
-                View::Overview => return self.leave(None),
-                View::Stand
-                | View::Part(_)
-                | View::Wall(_)
-                | View::Bench
-                | View::Mirror
-                | View::Dress { .. }
-                | View::TryOn
-                | View::Page(_)
-                | View::PhotoWall
-                | View::Photo(_)
-                | View::Home
-                | View::Rooms
-                | View::Planned => {
-                    self.caption = None;
-                    self.focus = self.stand;
-                    self.zone = Zone::Stand;
-                    self.go(View::Overview, l);
-                }
+            Act::Back | Act::BackButton => match self.view() {
+                // Off the bike again.
+                View::TryOn => self.go(View::List(Shot::Body), l),
+                View::PhotoWall | View::Photo(_) => self.go(View::Overview, l),
+                _ => self.open_tab(self.tab),
             },
-            // The stand view: hotspots and the orbit.
-            (View::Stand, Act::Left | Act::Right | Act::Up | Act::Down) => {
-                let dir = match a {
-                    Act::Left => Dir::Left,
-                    Act::Right => Dir::Right,
-                    Act::Up => Dir::Up,
-                    _ => Dir::Down,
-                };
-                // The parts' markers, "Dressing room ›" at the right edge
-                // (the rightmost item) and the garage door's "Go Ride!"
-                // at the top (the topmost).
-                let mut points = self.hotspot_points(ctx);
-                let (button, ride) = self.edge_buttons(ctx, &mut points);
-                let from = match (button, ride) {
-                    (Some(b), _) if self.to_dressing_focus => b,
-                    (_, Some(r)) if self.go_ride_focus => r,
-                    _ => self.hotspot,
-                };
-                let next = edges_next(&points, from, dir, button, ride);
-                if let Some(i) = next
-                    && !self.focus_edge(next, button, ride)
-                {
-                    self.hotspot = i;
-                }
-            }
-            (View::Stand, Act::Confirm) if self.to_dressing_focus => self.to_dressing(l),
-            (View::Stand, Act::Confirm) if self.go_ride_focus => return self.go_ride(),
-            (View::Stand, Act::SlotPrev | Act::SlotNext) => {
-                let n = ctx.anchors.len().max(1);
-                let d = if a == Act::SlotNext { 1 } else { n - 1 };
-                self.hotspot = (self.hotspot + d) % n;
-            }
-            (View::Stand, Act::Confirm) => self.open_part(ctx),
-            (View::Stand, Act::Point(at)) => {
-                if let Some(i) = nav::hit(&self.hotspot_points(ctx), at, 0.0) {
-                    self.to_dressing_focus = false;
-                    self.go_ride_focus = false;
-                    self.hotspot = i;
-                }
-            }
-            (View::Stand, Act::Activate(at)) => {
-                if let Some(i) = nav::hit(&self.hotspot_points(ctx), at, 0.0) {
-                    self.hotspot = i;
-                    self.open_part(ctx);
-                }
-            }
-            (View::Stand, Act::Orbit(d, dt)) => self.orbit.turn(d, dt),
-            (View::Stand, Act::Zoom(z)) => self.orbit.zoom(z),
             // The room: the arrows, the left stick and the D-pad move the
             // focus to the nearest item that way (as the camera is turned
             // now), Enter / A selects it.
-            (v, Act::Left | Act::Right | Act::Up | Act::Down) if turns_freely(v) => {
+            Act::Left | Act::Right | Act::Up | Act::Down if turns_freely(self.view()) => {
                 let dir = match a {
                     Act::Left => Dir::Left,
                     Act::Right => Dir::Right,
@@ -1687,78 +972,32 @@ impl Workshop {
                 };
                 self.room_step(ctx, dir);
             }
-            (v, Act::Confirm) if turns_freely(v) && self.to_dressing_focus => {
-                self.to_dressing(l);
-            }
-            (v, Act::Confirm) if turns_freely(v) && self.go_ride_focus => return self.go_ride(),
-            (v, Act::Confirm) if turns_freely(v) && self.room_sel.is_some() => {
-                let item = self.room_sel.expect("checked");
-                self.select_room(item, ctx);
-            }
-            (_, Act::Swipe(d)) if !matches!(self.view(), View::Stand | View::Part(_)) => {
-                self.cycle(if d > 0 { -1 } else { 1 }, l)
-            }
-            (_, Act::Up) => {
-                let z = match self.zone {
-                    Zone::Wall | Zone::Stand => Zone::Wall,
-                    Zone::Bench => Zone::Stand,
-                    Zone::Mirror => Zone::Bench,
-                };
-                self.enter_zone(z, l);
-            }
-            (_, Act::Down) => {
-                let z = match self.zone {
-                    Zone::Wall => Zone::Stand,
-                    Zone::Stand => Zone::Bench,
-                    Zone::Bench | Zone::Mirror => Zone::Mirror,
-                };
-                self.enter_zone(z, l);
-            }
-            (View::Bench, Act::Confirm) => self.open_my_bikes(ctx),
-            (View::Overview | View::Wall(_), Act::Confirm) => {
-                if self.plus {
-                    self.open_my_bikes(ctx);
-                } else if self.focus == self.stand {
-                    self.open_stand(l);
-                } else {
-                    self.start_swap(self.focus, l);
+            Act::Confirm if turns_freely(self.view()) => {
+                if self.go_ride_focus {
+                    return self.go_ride();
+                }
+                if let Some(item) = self.room_sel {
+                    self.select_room(item, ctx);
                 }
             }
-            (View::Mirror, Act::Confirm) => {
-                self.caption = None;
-                self.zone = Zone::Mirror;
-                let v = self.dress_view();
-                self.go(v, l);
-            }
-            (View::Overview | View::Wall(_) | View::Bench | View::Mirror, Act::Point(at)) => {
+            Act::Point(at) if turns_freely(self.view()) => {
                 if let Some(it) = self.room_item_at(ctx, at) {
                     self.room_sel = Some(it);
                     self.go_ride_focus = false;
-                    match it {
-                        RoomItem::Bike(i) => {
-                            self.focus = i;
-                            self.plus = false;
-                        }
-                        RoomItem::Plus => self.plus = true,
-                        _ => {}
+                    self.plus = it == RoomItem::Plus;
+                    if let RoomItem::Bike(i) = it {
+                        self.focus = i;
                     }
                 }
             }
-            (View::Overview | View::Wall(_) | View::Bench | View::Mirror, Act::Activate(at)) => {
+            Act::Activate(at) if turns_freely(self.view()) => {
                 if let Some(it) = self.room_item_at(ctx, at) {
-                    self.room_sel = Some(it);
                     self.select_room(it, ctx);
                 }
             }
             _ => {}
         }
         None
-    }
-
-    /// Confirm in the editor: the page the slot is on.
-    fn dress_confirm(&mut self, ctx: &Ctx) {
-        let (row, group) = pages::row_of_slot(self.dress.slot());
-        self.open_row(row, Some(group), ctx);
     }
 
     fn plus_rect(&self, ctx: &Ctx) -> Option<Rect> {
@@ -1802,13 +1041,9 @@ fn inside(r: Rect, at: Vec2) -> bool {
     at.x >= r.0.x && at.x <= r.1.x && at.y >= r.0.y && at.y <= r.1.y
 }
 
-/// The views a drag turns freely (the room's stations; the stand orbits,
-/// a part's close-up and the dressing room keep theirs).
+/// The view a drag turns freely: the room.
 pub fn turns_freely(v: View) -> bool {
-    matches!(
-        v,
-        View::Overview | View::Wall(_) | View::Bench | View::Mirror
-    )
+    v == View::Overview
 }
 
 /// `eye` turned about `target` by `turn` (yaw about the vertical, pitch
@@ -1836,7 +1071,8 @@ pub fn inside_room(eye: Vec3, target: Vec3, layout: &Layout) -> Vec3 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::workshop::camera::Shot;
+    use crate::workshop::pages;
+    use crate::workshop::picker::Region;
     use crate::workshop::wallet::Wallet;
     use ocw_core::ProfileId;
     use ocw_render::workshop_page::Target;
@@ -1959,97 +1195,64 @@ pub(crate) mod tests {
         pub fn ctx_points(&self, w: &Workshop) -> (Vec<Option<Vec2>>, Vec<Option<Rect>>) {
             let boxes = self.boxes(w);
             let ctx = self.ctx(&boxes);
-            (w.hotspot_points(&ctx), w.bike_rects(&ctx))
+            (w.part_points(&ctx), w.bike_rects(&ctx))
         }
     }
 
-    #[test]
-    fn the_arrows_choose_the_rooms_items_and_swipes_cycle_the_bikes() {
-        let world = World::new();
-        let mut w = world.open();
-        assert_eq!(w.bikes.len(), 7);
-        world.step(&mut w, &[]);
-        assert_eq!((w.stand, w.view()), (0, View::Overview));
-        assert_eq!(
-            w.room_sel,
-            Some(RoomItem::Bike(0)),
-            "the focus on the stand bike"
-        );
-        // Touch: a swipe to the left shows the next bike, to the right
-        // the one before.
-        world.step(&mut w, &[Act::Swipe(-1)]);
-        assert_eq!((w.focus, w.view()), (1, View::Wall(1)));
-        world.step(&mut w, &[Act::Swipe(1)]);
-        assert_eq!(w.focus, 0);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Overview);
-        // The arrows only move the focus (the user, 2026-12-01).
-        world.step(&mut w, &[Act::Right]);
-        assert_eq!(w.view(), View::Overview);
-        world.step(&mut w, &[Act::Up]);
-        assert_eq!(w.view(), View::Overview);
-        assert_ne!(w.room_sel, Some(RoomItem::Bike(0)), "moved");
+    fn row(w: &Workshop) -> Option<RowId> {
+        w.page.as_ref().and_then(|o| o.row)
     }
 
-    #[test]
-    fn confirm_swaps_a_wall_bike_onto_the_stand() {
-        let world = World::new();
-        let mut w = world.open();
-        w.room_sel = Some(RoomItem::Bike(2));
-        world.step(&mut w, &[Act::Confirm]);
-        assert_eq!((w.focus, w.view()), (2, View::Wall(2)), "flown to it");
-        world.settle(&mut w);
-        let out = world.step(&mut w, &[Act::Confirm]);
-        assert!(out.is_empty());
-        let s = w.swap.expect("swapping");
-        assert_eq!((s.from, s.to), (0, 2));
-        // Input waits during the swap.
-        world.step(&mut w, &[Act::Right, Act::Back]);
-        assert!(w.swap.is_some());
-        let out = world.settle(&mut w);
-        assert_eq!(out, vec![Out::Line(format!("bikes.select {}", w.bikes[2]))]);
-        assert_eq!((w.stand, w.focus, w.view()), (2, 2, View::Overview));
-        // Now the old stand bike is on the wall.
-        let order = w.cycle_order();
-        assert_eq!(order[0], 2);
-        assert!(order.contains(&0));
-        // Confirm on the stand bike (the focus there): the stand view.
-        world.step(&mut w, &[]);
-        assert_eq!(w.room_sel, Some(RoomItem::Bike(2)));
-        world.step(&mut w, &[Act::Confirm]);
-        assert_eq!(w.view(), View::Stand);
+    fn tab(w: &Workshop) -> Option<Tab> {
+        w.page.as_ref().map(|o| o.tab)
     }
 
+    /// The workshop as it opens: at a tab's list.
+    fn at_list(world: &World, t: Tab) -> Workshop {
+        let mut w = world.open();
+        w.at_panel(t, &world.layout);
+        w
+    }
+
+    /// It opens at a tab's list with what that is about beside it; the
+    /// camera is there at once.
     #[test]
-    fn zones_up_and_down_and_back_out() {
+    fn the_workshop_opens_at_its_panel() {
+        let world = World::new();
+        for (t, shot) in [
+            (Tab::Bike, Shot::Bike),
+            (Tab::Clothes, Shot::Body),
+            (Tab::Rider, Shot::Body),
+        ] {
+            let mut w = at_list(&world, t);
+            assert_eq!((tab(&w), row(&w)), (Some(t), None));
+            assert_eq!(w.view(), View::List(shot));
+            world.step(&mut w, &[]);
+            assert!(!w.cam.moving(), "{t:?}: nothing to fly to");
+            assert_eq!(w.dressing(), t != Tab::Bike);
+        }
+    }
+
+    /// The room's corners open what they are about; Back from the list
+    /// leaves.
+    #[test]
+    fn the_rooms_corners_open_the_panel_and_back_leaves() {
         let world = World::new();
         let mut w = world.open();
-        world.settle(&mut w);
-        // The bench chosen: flown there, its caption.
-        w.room_sel = Some(RoomItem::Bench);
-        world.step(&mut w, &[Act::Confirm]);
-        assert_eq!((w.zone, w.view()), (Zone::Bench, View::Bench));
-        assert!(w.caption.as_deref().unwrap().contains("bench"));
-        world.settle(&mut w);
-        w.room_sel = Some(RoomItem::Mirror);
-        world.step(&mut w, &[Act::Confirm]);
-        assert_eq!((w.zone, w.view()), (Zone::Mirror, View::Mirror));
-        world.settle(&mut w);
-        // Confirm at the mirror (the focus there): the character editor.
-        let out = world.step(&mut w, &[Act::Confirm]);
-        assert!(out.is_empty());
-        assert_eq!(
-            w.view(),
-            View::Dress {
-                front: false,
-                face: false,
-                part: None,
+        for (item, t, r) in [
+            (RoomItem::Bench, Tab::Bike, Some(RowId::MyBikes)),
+            (RoomItem::Plus, Tab::Bike, Some(RowId::MyBikes)),
+            (RoomItem::Mirror, Tab::Clothes, None),
+        ] {
+            world.step(&mut w, &[Act::Room]);
+            world.settle(&mut w);
+            w.room_sel = Some(item);
+            world.step(&mut w, &[Act::Confirm]);
+            assert_eq!((tab(&w), row(&w)), (Some(t), r), "{item:?}");
+            if r.is_some() {
+                assert!(w.page.as_ref().unwrap().more, "{item:?}: the new bikes");
             }
-        );
-        // Back from the dressing room: the room (spec 4C *Back to the
-        // workshop*: the stations one tap away); Back there: leave.
-        world.step(&mut w, &[Act::Back]);
-        assert_eq!(w.view(), View::Overview);
+        }
         let out = world.step(&mut w, &[Act::Back]);
         assert_eq!(
             out,
@@ -2059,33 +1262,27 @@ pub(crate) mod tests {
             }]
         );
     }
-
-    /// Every slot of the dressing room opens the page it is on, the camera at
-    /// what the page is about: the head for the hair, the face, the glasses
+    /// Every slot of the old dressing room opens the page it is on, the camera
+    /// at what the page is about: the head for the hair, the face, the glasses
     /// (the helmet hangs on its hook then, Q28; the glasses are off too
     /// where the face itself is chosen) and the helmet, the legs, the feet,
     /// the hands and the torso for theirs.
     #[test]
     fn every_dressing_room_slot_opens_its_page_with_the_camera_there() {
-        use crate::workshop::picker::CharSlot as C;
+        use crate::workshop::picker::{CharSlot as C, MirrorSlot};
         let world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Station(4)]);
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
+        let mut w = at_list(&world, Tab::Clothes);
         for slot in MirrorSlot::ALL {
             if slot == MirrorSlot::TryOn {
                 continue;
             }
-            assert!(w.dress.set(None, slot), "{slot:?}");
             assert!(!w.helmet_off(), "{slot:?}: no page open");
-            world.step(&mut w, &[Act::Confirm]);
-            let (row, _) = pages::row_of_slot(slot);
+            let (row, group) = pages::row_of_slot(slot);
+            world.step(&mut w, &[Act::OpenRow(row, Some(group))]);
             let o = w.page.as_ref().unwrap();
             // (Without a cap or bought glasses there is nothing to choose.)
             if o.row.is_none() {
                 assert!(o.said.is_some(), "{slot:?}: it says so");
-                world.step(&mut w, &[Act::Back]);
                 continue;
             }
             assert_eq!(o.row, Some(row), "{slot:?}");
@@ -2111,39 +1308,34 @@ pub(crate) mod tests {
             };
             assert_eq!(shot, want, "{slot:?}");
             world.settle(&mut w);
-            // Back: the list, Back again: the dots, the whole rider.
+            // Back: the list, the whole rider.
             world.step(&mut w, &[Act::Back]);
             assert_eq!(w.page.as_ref().unwrap().row, None, "{slot:?}");
-            world.step(&mut w, &[Act::Back]);
-            assert!(w.page.is_none(), "{slot:?}");
-            assert!(matches!(w.view(), View::Dress { .. }), "{slot:?}");
+            assert_eq!(w.view(), View::List(Shot::Body), "{slot:?}");
             world.settle(&mut w);
         }
     }
 
     /// A click or a tap anywhere on a part of the rider opens its page – the
     /// torso the jerseys, the legs the shorts, the feet the socks, the face
-    /// the glasses – also while another page is open; hovering marks the
-    /// part and leaves the page; a click on the panel is not the body's.
+    /// the glasses – also while another page is open; the mouse over it marks
+    /// its row in the list; a click on the panel is not the body's.
     #[test]
     fn a_click_on_the_body_opens_its_page() {
         let world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Station(4)]);
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert!(matches!(w.view(), View::Dress { .. }));
+        let mut w = at_list(&world, Tab::Clothes);
         let at = |w: &Workshop, r: Region| {
             let i = Region::ALL.iter().position(|x| *x == r).unwrap();
             world.with_ctx(w, |w, ctx| w.rider_points(ctx))[i].expect("on the screen")
         };
-        let row = |w: &Workshop| w.page.as_ref().and_then(|o| o.row);
         // Hover on the legs marks them.
         let legs = at(&w, Region::Legs);
         world.step(&mut w, &[Act::Point(legs)]);
-        assert_eq!(Region::ALL[w.dress.hotspot], Region::Legs);
-        assert_eq!(row(&w), None);
-        // The torso, a little off its marker (the chest, not the dot).
+        let rows = world.with_ctx(&w, |w, ctx| w.panel_view(ctx).unwrap().list);
+        let shorts = rows.iter().position(|r| r.name == RowId::Shorts.name());
+        let mark = w.page.as_ref().unwrap().mark;
+        assert_eq!((mark, row(&w)), (Target::Row(shorts.unwrap()), None));
+        // The torso, a little off its middle.
         let torso = at(&w, Region::Torso) + Vec2::new(18.0, 30.0);
         world.step(&mut w, &[Act::Activate(torso)]);
         assert_eq!(row(&w), Some(RowId::Jersey));
@@ -2154,7 +1346,7 @@ pub(crate) mod tests {
             (Region::Glasses, RowId::Glasses),
             (Region::Helmet, RowId::Helmet),
         ] {
-            world.step(&mut w, &[Act::Back, Act::Back]);
+            world.step(&mut w, &[Act::Back]);
             world.settle(&mut w);
             let p = at(&w, region);
             world.step(&mut w, &[Act::Activate(p)]);
@@ -2174,7 +1366,7 @@ pub(crate) mod tests {
     #[test]
     fn changes_apply_only_when_leaving() {
         let world = World::new();
-        let mut w = world.open();
+        let mut w = at_list(&world, Tab::Bike);
         // Nothing changed: leaving applies nothing.
         assert_eq!(
             world.step(&mut w, &[Act::Back]),
@@ -2183,11 +1375,10 @@ pub(crate) mod tests {
                 then: None
             }]
         );
-        let mut w = world.open();
-        // Bike 1 chosen: flown to it on the wall, Confirm again swaps it.
-        w.room_sel = Some(RoomItem::Bike(1));
-        world.step(&mut w, &[Act::Confirm]);
+        let mut w = at_list(&world, Tab::Bike);
+        world.step(&mut w, &[Act::Room]);
         world.settle(&mut w);
+        w.room_sel = Some(RoomItem::Bike(1));
         world.step(&mut w, &[Act::Confirm]);
         let out = world.settle(&mut w);
         // The swap only selects the bike in the garage: no BikeChange yet.
@@ -2204,202 +1395,50 @@ pub(crate) mod tests {
         );
     }
 
-    /// The markers stay on their parts while the camera turns and zooms
-    /// (the user's iPhone, 2026-12-01: the dots scattered in the air):
-    /// the renderer places each dot from this frame's view, and the UI
-    /// position at the phone's `UiScale` (0.75) and a safe area lands on
-    /// the anchor's window position – the very point the tap is tested
-    /// against.
-    #[test]
-    fn markers_stay_on_their_anchors_when_the_camera_turns() {
-        use ocw_render::workshop::{WorkshopView, ui_to_window, view_to_window, window_to_ui};
-        let world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Stand);
-        let size = Vec2::new(1920.0, 1080.0);
-        for turn in 0..8 {
-            world.step(
-                &mut w,
-                &[
-                    Act::Orbit(Vec2::new(0.35, 0.04), 0.0),
-                    Act::Zoom(0.3 * (turn % 3) as f32 - 0.3),
-                ],
-            );
-            let pose = w.pose(&world.layout);
-            let view = WorkshopView {
-                open: true,
-                eye: pose.eye,
-                target: pose.target,
-                fov_y: pose.fov,
-                ..Default::default()
-            };
-            // The anchors' own points (the drawn dots are these, moved
-            // apart where they overlap: 4B *Markers apart*).
-            let hit = world.with_ctx(&w, |w, ctx| w.hotspot_anchor_points(ctx));
-            let (drawn_dots, _) = world.ctx_points(&w);
-            assert_eq!(drawn_dots, spread_on_window(hit.clone(), size));
-            let mut shown = 0;
-            for (i, (_, anchor)) in world.anchors.iter().enumerate() {
-                let drawn = view_to_window(&view, size, *anchor);
-                if let Some(d) = drawn {
-                    shown += 1;
-                    let h = hit[i].expect("in front");
-                    assert!(d.distance(h) < 0.5, "turn {turn}, marker {i}: {d} vs {h}");
-                    // On a phone: UI px over UiScale 0.75 with a notch.
-                    let off = Vec2::new(0.0, 47.0);
-                    let ui = window_to_ui(d, off, 0.75);
-                    assert!(ui_to_window(ui, off, 0.75).distance(h) < 0.5);
-                    // The old placement (UI px = window px) was off by a
-                    // quarter of the distance from the corner.
-                    assert!((ui * 0.75 + off).distance(h) < 0.5);
-                }
-            }
-            assert!(
-                shown > world.anchors.len() / 2,
-                "turn {turn}: most are seen"
-            );
-        }
-        // Behind the camera or off the window: not drawn.
-        let pose = w.pose(&world.layout);
-        let view = WorkshopView {
-            open: true,
-            eye: pose.eye,
-            target: pose.target,
-            fov_y: pose.fov,
-            ..Default::default()
-        };
-        let behind = pose.eye + (pose.eye - pose.target);
-        assert_eq!(view_to_window(&view, size, behind), None);
-    }
-
-    /// The dressing room is a station of the room (the user's iPhone,
-    /// 2026-12-02: "i cannot switch to the workshop from there, how should
-    /// that work?"): with the page's Back (`?open=mirror`) a tap beside the
-    /// rider goes back to the room – the bike wall, the stand and the bench
-    /// one tap away – and never further; a tap on another station seen
-    /// behind the rider flies there; the markers still open their items.
-    #[test]
-    fn the_dressing_room_goes_back_to_the_room() {
-        let world = World::new();
-        let mut w = world.open();
-        w.page_back = true;
-        let to_dress = |w: &mut Workshop| {
-            w.room_sel = Some(RoomItem::Mirror);
-            world.step(w, &[Act::Confirm]);
-            world.settle(w);
-            world.step(w, &[Act::Confirm]);
-            world.settle(w);
-            assert!(matches!(w.view(), View::Dress { .. }));
-        };
-        to_dress(&mut w);
-        // A marker opens its page; taps beside close the page and the list,
-        // still dressing.
-        let pts = world.with_ctx(&w, |w, ctx| w.rider_points(ctx));
-        world.step(&mut w, &[Act::Activate(pts[2].unwrap())]);
-        world.settle(&mut w);
-        assert!(w.page.is_some());
-        let beside = world.with_ctx(&w, |w, ctx| {
-            let size = ctx.size;
-            [
-                Vec2::new(8.0, 8.0),
-                Vec2::new(size.x - 8.0, 8.0),
-                Vec2::new(size.x - 8.0, size.y * 0.45),
-            ]
-            .into_iter()
-            .find(|p| w.beside(ctx, *p))
-        });
-        let beside = beside.expect("a point beside the body");
-        world.step(&mut w, &[Act::Activate(beside)]);
-        world.settle(&mut w);
-        assert_eq!(w.page.as_ref().unwrap().row, None);
-        world.step(&mut w, &[Act::Activate(beside)]);
-        world.settle(&mut w);
-        assert!(w.page.is_none());
-        assert!(matches!(w.view(), View::Dress { .. }));
-        // Beside again (no page): the room, never out of it.
-        let beside = world.with_ctx(&w, |w, ctx| {
-            (0..40)
-                .flat_map(|i| (0..20).map(move |j| (i, j)))
-                .map(|(i, j)| Vec2::new(ctx.size.x * i as f32 / 40.0, ctx.size.y * j as f32 / 20.0))
-                .find(|p| w.beside(ctx, *p))
-        });
-        world.step(&mut w, &[Act::Activate(beside.expect("beside"))]);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Overview);
-        assert!(world.step(&mut w, &[Act::Back]).is_empty());
-        assert_eq!(w.view(), View::Overview);
-        // Esc (Back) from the dressing room: the room as well.
-        to_dress(&mut w);
-        assert!(world.step(&mut w, &[Act::Back]).is_empty());
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Overview);
-        // Another station seen behind the rider: a tap flies there.
-        to_dress(&mut w);
-        let seen = world.with_ctx(&w, |w, ctx| {
-            w.room_items(ctx)
-                .into_iter()
-                .filter(|(it, _)| *it != RoomItem::Mirror)
-                .filter_map(|(it, at)| at.map(|at| (it, at)))
-                .find(|(_, at)| w.rider_hit(ctx, *at).is_none() && w.station_at(ctx, *at).is_some())
-        });
-        if let Some((_, at)) = seen {
-            world.step(&mut w, &[Act::Activate(at)]);
-            world.settle(&mut w);
-            assert!(!matches!(w.view(), View::Dress { .. }), "{:?}", w.view());
-        }
-    }
-
     /// The page has the way back (`?open=`, the user 2026-12-01): Back
-    /// never leaves the workshop, a tap beside everything goes back a step,
-    /// a tap on a marker still opens it.
+    /// never leaves the workshop, a tap beside everything goes from the page
+    /// to the list and no further, a tap on a part still opens it; *Room*'s
+    /// Back is the panel.
     #[test]
     fn with_the_page_back_a_tap_beside_goes_back_and_nothing_leaves() {
         let world = World::new();
-        let mut w = world.open();
-        w.page_back = true;
-        // The room: Back does not leave (no ride behind it).
-        assert!(world.step(&mut w, &[Act::Back, Act::BackButton]).is_empty());
-        assert_eq!(w.view(), View::Overview);
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Stand);
-        // A tap on a marker opens its page.
-        let (pts, _) = world.ctx_points(&w);
-        world.step(&mut w, &[Act::Activate(pts[2].unwrap())]);
-        assert!(w.page.is_some());
-        world.settle(&mut w);
-        // A tap on the panel is the panel's; taps beside it and the bike:
-        // the page closes, then the list …
-        world.step(&mut w, &[Act::Activate(Vec2::new(30.0, 1000.0))]);
-        assert!(w.page.as_ref().unwrap().row.is_some());
-        for _ in 0..2 {
-            world.step(&mut w, &[Act::Activate(Vec2::new(1910.0, 1070.0))]);
+        for (t, shot) in [(Tab::Bike, Shot::Bike), (Tab::Clothes, Shot::Body)] {
+            let mut w = at_list(&world, t);
+            w.page_back = true;
+            let back = [Act::Back, Act::BackButton];
+            assert!(world.step(&mut w, &back).is_empty());
+            assert_eq!(tab(&w), Some(t), "the list stays");
             world.settle(&mut w);
+            let at = world.with_ctx(&w, |w, ctx| {
+                // (The tyres; the jersey.)
+                let at = match t {
+                    Tab::Bike => w.part_points(ctx)[2],
+                    _ => w.rider_points(ctx)[7],
+                };
+                at.unwrap()
+            });
+            world.step(&mut w, &[Act::Activate(at)]);
+            assert!(row(&w).is_some());
+            world.settle(&mut w);
+            // A tap on the panel is the panel's; beside it the list again.
+            world.step(&mut w, &[Act::Activate(Vec2::new(30.0, 1000.0))]);
+            assert!(row(&w).is_some());
+            let beside = Vec2::new(1910.0, 1070.0);
+            world.step(&mut w, &[Act::Activate(beside)]);
+            assert_eq!((tab(&w), row(&w)), (Some(t), None));
+            world.settle(&mut w);
+            assert!(world.step(&mut w, &[Act::Activate(beside)]).is_empty());
+            assert_eq!((tab(&w), w.view()), (Some(t), View::List(shot)));
+            world.step(&mut w, &[Act::Room]);
+            world.settle(&mut w);
+            assert!(world.step(&mut w, &[Act::Back]).is_empty());
+            assert_eq!(tab(&w), Some(t));
+            // Without the page's Back the list's Back leaves.
+            w.page_back = false;
+            assert!(!world.step(&mut w, &[Act::Back]).is_empty());
         }
-        assert!(w.page.is_none());
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Stand);
-        // … a tap on the stand bike (not a marker) stays …
-        let (pts, rects) = world.ctx_points(&w);
-        let (a, b) = rects[w.stand].unwrap();
-        let on_bike = (a + b) / 2.0;
-        if nav::hit(&pts, on_bike, 0.0).is_none() {
-            world.step(&mut w, &[Act::Activate(on_bike)]);
-            assert_eq!(w.view(), View::Stand);
-        }
-        // … and one beside it goes back to the room, never further.
-        world.step(&mut w, &[Act::Activate(Vec2::new(30.0, 1000.0))]);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Overview);
-        assert!(world.step(&mut w, &[Act::Back]).is_empty());
-        // Without the page's Back the room's Back leaves.
-        w.page_back = false;
-        assert!(!world.step(&mut w, &[Act::Back]).is_empty());
     }
-
-    /// Pinch in the room and the dressing room (the user, 2026-12-01:
+    /// Pinch in the room and beside the panel (the user, 2026-12-01:
     /// "touch gestures: implement pinch and zoom"): the eye comes closer
     /// within [`ROOM_ZOOM`]; another view starts unzoomed.
     #[test]
@@ -2420,19 +1459,23 @@ pub(crate) mod tests {
         assert_eq!(w.room_zoom, ROOM_ZOOM.1);
         world.step(&mut w, &[Act::ResetView]);
         assert_eq!(w.room_zoom, 1.0);
-        // The dressing room zooms too; going on starts at 1.
+        // Beside the panel too; another view starts at 1.
+        world.step(&mut w, &[Act::OpenTab(Tab::Clothes)]);
+        world.settle(&mut w);
+        let wide = w.pose(&world.layout).fov;
         world.step(&mut w, &[Act::Zoom(1.0)]);
-        world.step(&mut w, &[Act::Confirm]);
+        assert!(w.pose(&world.layout).fov < 0.95 * wide, "closer");
+        world.step(&mut w, &[Act::Room]);
         assert_eq!(w.room_zoom, 1.0, "another view starts unzoomed");
     }
 
     /// Navigation (the user, 2026-12-01: "with touch gestures we can
     /// swirl around the camera. clicking then on something makes the
     /// camera fly there"): a drag turns the room view, the eye stays in
-    /// the room; a tap on the bench, the mirror, the stand bike or a hung
-    /// bike flies there, with the station's name on arrival.
+    /// the room; a tap on the bench opens *My bikes*, the camera flies to
+    /// the bike.
     #[test]
-    fn a_drag_turns_the_room_and_a_tap_flies_to_the_station() {
+    fn a_drag_turns_the_room_and_a_tap_opens_what_is_there() {
         let world = World::new();
         let mut w = world.open();
         world.settle(&mut w);
@@ -2452,44 +1495,31 @@ pub(crate) mod tests {
                 "{e}"
             );
         }
-        // A tap on the bench flies there.
+        // A tap on the bench.
         let bench = world.with_ctx(&w, |w, ctx| {
             Workshop::room_item_pos(ctx, RoomItem::Bench)
                 .and_then(|p| w.pose(ctx.layout).to_screen(ctx.size, p))
         });
         if let Some(at) = bench {
             world.step(&mut w, &[Act::Activate(at)]);
-            assert_eq!(w.view(), View::Bench, "flying to the bench");
+            assert_eq!(row(&w), Some(RowId::MyBikes));
             assert!(w.cam.moving());
             let mut frames = 0;
             while w.cam.moving() {
                 world.step(&mut w, &[]);
                 frames += 1;
             }
-            assert!((40..=50).contains(&frames), "about 0.75 s: {frames}");
-            assert_eq!(w.room_turn, Vec2::ZERO, "the station's own view");
-            world.step(&mut w, &[]);
-            assert_eq!(w.arrived.map(|a| a.0), Some("Bench"), "its name shows");
-            for _ in 0..70 {
-                world.step(&mut w, &[]);
-            }
-            assert_eq!(w.arrived, None, "for about a second");
+            assert!((30..=40).contains(&frames), "about 0.6 s: {frames}");
+            assert_eq!(w.room_turn, Vec2::ZERO, "the bike's own view");
         }
-        // The station scripts: the mirror, the stand.
-        world.step(&mut w, &[Act::Station(4)]);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Mirror);
-        world.step(&mut w, &[Act::Station(2)]);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Stand);
     }
 
     /// The keys and the pad (the user, 2026-12-01: "selecting the focused
     /// items by navigating with cursor keys or left gamepad stick"): the
-    /// focus starts nearest the middle, the arrows move it to the nearest
-    /// item that way – also after the camera turned –, Enter flies there.
+    /// arrows move the focus to the nearest item that way, also after the
+    /// camera turned.
     #[test]
-    fn the_arrows_move_the_focus_and_enter_flies_there() {
+    fn the_arrows_move_the_focus_as_the_room_is_seen() {
         let world = World::new();
         let mut w = world.open();
         world.settle(&mut w);
@@ -2518,108 +1548,59 @@ pub(crate) mod tests {
         if to != from {
             assert!(at(&w, to).x < at(&w, from).x, "to the left as seen now");
         }
-        // Enter on the bench flies there; Enter again opens My bikes.
-        w.room_sel = Some(RoomItem::Bench);
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Bench);
-        assert_eq!(w.room_sel, Some(RoomItem::Bench), "the bench in the middle");
-        world.step(&mut w, &[Act::Confirm]);
-        let o = w.page.as_ref().unwrap();
-        assert_eq!((o.row, o.more), (Some(RowId::MyBikes), true), "new bikes");
-        // Back: the list, the stand.
-        world.step(&mut w, &[Act::Back, Act::Back]);
-        assert!(w.page.is_none());
-        // Enter on a hung bike flies to it on the wall; Enter again swaps.
-        world.step(&mut w, &[Act::Station(0)]);
-        world.settle(&mut w);
-        let hung = (0..w.bikes.len()).find(|i| *i != w.stand);
-        if let Some(i) = hung {
-            w.room_sel = Some(RoomItem::Bike(i));
-            world.step(&mut w, &[Act::Confirm]);
-            assert_eq!(w.view(), View::Wall(i));
-            world.settle(&mut w);
-            world.step(&mut w, &[Act::Confirm]);
-            assert!(w.swap.is_some(), "onto the stand");
-        }
     }
 
-    /// 4P W-P1 (the black wall): for every view – the stations, every
-    /// hook, every part's close-up, the dressing room's views and
-    /// close-ups, *Try on* – and the orbit sampled over yaw (every 15°),
-    /// pitch and distance, the eye is at least 0.3 m inside the walls, the
-    /// floor, the ceiling and the front wall; the orbit at its widest and
-    /// highest is shortened under the ceiling and a drag keeps turning
-    /// without a jump.
+    /// Every view of the workshop but the photo wall's (its own test).
+    fn every_view(world: &World) -> Vec<View> {
+        let mut shots = vec![
+            Shot::Bike,
+            Shot::Body,
+            Shot::Torso,
+            Shot::Back,
+            Shot::Hands,
+            Shot::Legs,
+            Shot::Feet,
+            Shot::Head,
+            Shot::Hair,
+        ];
+        shots.extend(world.anchors.iter().map(|(_, a)| Shot::Part(*a)));
+        let mut views = vec![View::Overview, View::TryOn];
+        views.extend(shots.iter().copied().map(View::Page));
+        views.extend([Shot::Bike, Shot::Body].map(View::List));
+        views
+    }
+
+    /// 4P W-P1 (the black wall): in every view, the bike turned all round
+    /// (every 15°), high and low, near and far, the eye is at least 0.3 m
+    /// inside the walls, the floor, the ceiling and the front wall, and a
+    /// drag keeps turning without a jump.
     #[test]
     fn every_view_and_the_orbit_keep_the_eye_inside_the_room() {
-        use crate::workshop::camera::{CameraMachine, MAX_DIST, MAX_PITCH, MIN_DIST, MIN_PITCH};
+        use crate::workshop::camera::{MAX_PITCH, MIN_PITCH};
         let world = World::new();
         let mut w = world.open();
         let (lo, hi) = world.layout.camera_box();
         let tol = Vec3::splat(1e-3);
         let inside = |e: Vec3| e.cmpge(lo - tol).all() && e.cmple(hi + tol).all();
-        let mut views = vec![
-            View::Overview,
-            View::Stand,
-            View::Bench,
-            View::Mirror,
-            View::TryOn,
-        ];
-        views.extend(
-            [
-                Shot::Bike,
-                Shot::Body,
-                Shot::Torso,
-                Shot::Hands,
-                Shot::Legs,
-                Shot::Feet,
-                Shot::Head,
-                Shot::Hair,
-            ]
-            .map(View::Page),
-        );
-        views.extend((0..world.layout.hooks.len()).map(View::Wall));
-        views.extend(world.anchors.iter().map(|(_, a)| View::Part(*a)));
-        for front in [false, true] {
-            for face in [false, true] {
-                views.push(View::Dress {
-                    front,
-                    face,
-                    part: None,
-                });
-            }
-            for i in 0..4 {
-                views.push(View::Dress {
-                    front,
-                    face: false,
-                    part: Some(i),
-                });
-            }
-        }
+        let views = every_view(&world);
         for v in views {
             for yaw in 0..24 {
                 for pitch in [MIN_PITCH, 0.0, 0.6, MAX_PITCH] {
-                    for dist in [MIN_DIST, 1.9, MAX_DIST] {
+                    for zoom in [ROOM_ZOOM.0, 1.0, ROOM_ZOOM.1] {
                         w.orbit.yaw = yaw as f32 * std::f32::consts::PI / 12.0;
                         w.orbit.pitch = pitch;
-                        w.orbit.dist = dist;
+                        w.room_zoom = zoom;
                         w.cam = CameraMachine::new(v, w.pose(&world.layout));
                         let e = w.pose(&world.layout).eye;
-                        assert!(inside(e), "{v:?} yaw {yaw} pitch {pitch} dist {dist}: {e}");
+                        assert!(inside(e), "{v:?} yaw {yaw} pitch {pitch} zoom {zoom}: {e}");
                     }
                 }
             }
         }
-        // The orbit at 4 m and 70°: under the ceiling, shortened (closer
-        // than 4 m) – and turning it by small steps moves the eye by
-        // small steps all the way round (no jump at the clamp).
-        w.cam = CameraMachine::new(View::Stand, w.pose(&world.layout));
-        w.orbit.dist = MAX_DIST;
-        w.orbit.pitch = MAX_PITCH;
-        let p = w.pose(&world.layout);
-        assert!(p.eye.y <= hi.y + 1e-3, "{}", p.eye);
-        assert!(p.eye.distance(p.target) < MAX_DIST - 1.0);
+        // Turning the bike all the way round by small steps moves the eye by
+        // small steps (no jump where the room holds it).
+        w.at_panel(Tab::Bike, &world.layout);
+        w.room_zoom = ROOM_ZOOM.1;
         for pitch in [MAX_PITCH, 0.3, 0.0] {
             w.orbit.pitch = pitch;
             w.orbit.yaw = 0.0;
@@ -2632,16 +1613,9 @@ pub(crate) mod tests {
                 last = e;
             }
         }
-        // Turned round (yaw 180°): the eye looks at the front wall from
-        // inside the room.
-        w.orbit.yaw = std::f32::consts::PI;
-        w.orbit.pitch = 0.18;
-        w.orbit.dist = MAX_DIST;
-        let p = w.pose(&world.layout);
-        assert!(p.eye.z < p.target.z && inside(p.eye), "{}", p.eye);
     }
 
-    /// 4P W-P1, the user's view: the *Stand* view turned round (yaw 180°
+    /// 4P W-P1, the user's view: the bike turned round (yaw 180°
     /// and about it, near and far, low and high) – every pixel of a 64 × 36
     /// grid over the window sees a surface of the room's shell (the floor,
     /// the walls, the ceiling, the front wall with its doors), so no pixel
@@ -2650,8 +1624,7 @@ pub(crate) mod tests {
     /// would rasterise it; the real renderer's picture is checked by the
     /// screenshot run (`scripts/workshop-front-check.py`).
     #[test]
-    fn the_stand_view_turned_round_shows_no_clear_colour() {
-        use crate::workshop::camera::{CameraMachine, MAX_DIST};
+    fn the_bike_turned_round_shows_no_clear_colour() {
         let world = World::new();
         let mut w = world.open();
         let room = ocw_assets::workshop::room_merged(&world.layout);
@@ -2675,17 +1648,17 @@ pub(crate) mod tests {
             }
         }
         let aspect = 16.0 / 9.0;
-        for (yaw, pitch, dist) in [
-            (180.0f32, 0.18, 1.9),
-            (180.0, 0.18, MAX_DIST),
-            (150.0, 0.5, MAX_DIST),
-            (210.0, -0.1, 2.5),
-            (180.0, 1.2, MAX_DIST),
+        for (yaw, pitch, zoom) in [
+            (180.0f32, 0.18, 1.0),
+            (180.0, 0.18, ROOM_ZOOM.1),
+            (150.0, 0.5, ROOM_ZOOM.1),
+            (210.0, -0.1, 1.2),
+            (180.0, 1.2, ROOM_ZOOM.1),
         ] {
-            w.cam = CameraMachine::new(View::Stand, w.pose(&world.layout));
+            w.at_panel(Tab::Bike, &world.layout);
             w.orbit.yaw = yaw.to_radians();
             w.orbit.pitch = pitch;
-            w.orbit.dist = dist;
+            w.room_zoom = zoom;
             let p = w.pose(&world.layout);
             let inv = p.view_proj(aspect).inverse();
             for py in 0..36 {
@@ -2702,24 +1675,22 @@ pub(crate) mod tests {
                         .fold(f32::INFINITY, f32::min);
                     assert!(
                         hit < 40.0,
-                        "yaw {yaw}° pitch {pitch} dist {dist}: pixel ({px}, {py}) sees the clear colour"
+                        "yaw {yaw}° pitch {pitch} zoom {zoom}: pixel ({px}, {py}) sees the clear colour"
                     );
                 }
             }
         }
     }
 
-    /// 4P W-P2 / W-P7, the line of sight: for every camera view –
-    /// *Overview*, *Wall* of each hook, *Stand* every 15° of yaw and 10° of
-    /// pitch at three distances, *Part* for every hotspot, *Bench*,
-    /// *Mirror*, *Dress* both ways with the face and the body regions'
-    /// close-ups, *Try on* – the lines from the eye to the stand bike's box
+    /// 4P W-P2 / W-P7, the line of sight: for every view, and the bike
+    /// turned every 15° at every 10° of pitch, near and far,
+    /// the lines from the eye to the stand bike's box
     /// corners, every part hotspot, every body hotspot and the rider's head
     /// pass no decoration item of a fully decorated room (worlds, medals,
     /// trophies, 15 photos, 8 jerseys).
     #[test]
     fn no_decoration_stands_in_any_line_of_sight() {
-        use crate::workshop::camera::{CameraMachine, MAX_DIST, MAX_PITCH, MIN_DIST, MIN_PITCH};
+        use crate::workshop::camera::{MAX_PITCH, MIN_PITCH};
         use ocw_assets::workshop::decor::{
             self, DecorInput, Earned, JerseyLook, WallPhoto, WorldRidden,
         };
@@ -2766,41 +1737,7 @@ pub(crate) mod tests {
         let mut targets: Vec<Vec3> = boxes[w.stand].to_vec();
         targets.extend(world.anchors.iter().map(|(_, a)| *a));
         targets.extend(world.layout.rider_hotspots(w.rider_scale));
-        let mut views = vec![View::Overview, View::Bench, View::Mirror, View::TryOn];
-        views.extend(
-            [
-                Shot::Bike,
-                Shot::Body,
-                Shot::Torso,
-                Shot::Hands,
-                Shot::Legs,
-                Shot::Feet,
-                Shot::Head,
-                Shot::Hair,
-            ]
-            .map(View::Page),
-        );
-        views.extend((0..world.layout.hooks.len()).map(View::Wall));
-        views.extend(world.anchors.iter().map(|(_, a)| View::Part(*a)));
-        for front in [false, true] {
-            views.push(View::Dress {
-                front,
-                face: true,
-                part: None,
-            });
-            views.push(View::Dress {
-                front,
-                face: false,
-                part: None,
-            });
-            for i in 0..4 {
-                views.push(View::Dress {
-                    front,
-                    face: false,
-                    part: Some(i),
-                });
-            }
-        }
+        let views = every_view(&world);
         let mut eyes: Vec<(String, Vec3)> = Vec::new();
         for v in views {
             w.cam = CameraMachine::new(v, w.pose(&world.layout));
@@ -2809,13 +1746,13 @@ pub(crate) mod tests {
         let mut pitch = MIN_PITCH;
         while pitch <= MAX_PITCH + 1e-4 {
             for k in 0..24 {
-                for dist in [MIN_DIST, 1.9, MAX_DIST] {
-                    w.cam = CameraMachine::new(View::Stand, w.pose(&world.layout));
+                for zoom in [ROOM_ZOOM.0, 1.0, ROOM_ZOOM.1] {
+                    w.at_panel(Tab::Bike, &world.layout);
                     w.orbit.yaw = k as f32 * std::f32::consts::PI / 12.0;
                     w.orbit.pitch = pitch;
-                    w.orbit.dist = dist;
+                    w.room_zoom = zoom;
                     eyes.push((
-                        format!("Stand {k} {pitch:.2} {dist}"),
+                        format!("Bike {k} {pitch:.2} {zoom}"),
                         w.pose(&world.layout).eye,
                     ));
                 }
@@ -2887,7 +1824,7 @@ pub(crate) mod tests {
         // Every view keeps the eye inside: the wall and a photo large.
         let (lo, hi) = world.layout.camera_box();
         for v in [View::PhotoWall, View::Photo(w.photos[0])] {
-            w.cam = crate::workshop::camera::CameraMachine::new(v, w.pose(&world.layout));
+            w.cam = CameraMachine::new(v, w.pose(&world.layout));
             let e = w.pose(&world.layout).eye;
             assert!(
                 e.cmpge(lo - 1e-3).all() && e.cmple(hi + 1e-3).all(),
@@ -2930,30 +1867,30 @@ pub(crate) mod tests {
         assert!(w.pose(&world.layout).eye.distance(goal.eye) < 1e-3);
     }
 
-    /// `?open=mirror` in the browser: the fly-in, the mirror and the
-    /// dressing room by script, a page opened and closed – the camera
-    /// comes to rest every time (the body markers need it at rest).
+    /// `?open=mirror` in the browser: the fly-in, the clothes by script, a
+    /// page opened and closed – the camera comes to rest every time.
     #[test]
-    fn the_dressing_room_comes_to_rest_after_the_fly_in() {
+    fn the_clothes_come_to_rest_after_the_fly_in() {
         let world = World::new();
-        let mut w = world.open();
+        let mut w = at_list(&world, Tab::Bike);
         w.page_back = true;
         w.fly_in(&world.layout);
         world.step(&mut w, &[]);
-        world.step(&mut w, &[Act::Station(4), Act::Confirm]);
-        world.settle(&mut w);
-        assert!(matches!(w.view(), View::Dress { .. }), "{:?}", w.view());
-        assert!(!w.cam.moving(), "at rest in the dressing room");
-        assert!(w.dress.set(None, MirrorSlot::Kit(Slot::Shorts)));
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert!(!w.cam.moving(), "at rest at the legs");
-        world.step(&mut w, &[Act::Back, Act::Back]);
-        world.settle(&mut w);
-        assert!(w.page.is_none());
-        assert!(!w.cam.moving(), "at rest again: {:?}", w.view());
+        world.step(&mut w, &[Act::OpenTab(Tab::Clothes)]);
+        for (act, view) in [
+            (None, View::List(Shot::Body)),
+            (
+                Some(Act::OpenRow(RowId::Shorts, None)),
+                View::Page(Shot::Legs),
+            ),
+            (Some(Act::Back), View::List(Shot::Body)),
+        ] {
+            world.step(&mut w, act.as_slice());
+            world.settle(&mut w);
+            assert_eq!(w.view(), view);
+            assert!(!w.cam.moving(), "at rest: {view:?}");
+        }
     }
-
     /// Selected, the camera flies to the item (the user, 2026-12-01:
     /// "and when selected, have the camera fly there"): a part of the bike
     /// and a part of the rider in the middle of what the panel leaves free –
@@ -2961,9 +1898,7 @@ pub(crate) mod tests {
     #[test]
     fn a_page_shows_its_item_beside_the_panel() {
         let mut world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
+        let mut w = at_list(&world, Tab::Bike);
         let wheels = (world.anchors.iter())
             .position(|(s, _)| *s == Slot::Wheels)
             .unwrap();
@@ -2971,7 +1906,7 @@ pub(crate) mod tests {
         world.step(&mut w, &[Act::Activate(pts[wheels].unwrap())]);
         world.settle(&mut w);
         let rear = world.anchors.iter().find(|a| a.0 == Slot::Cassette);
-        let anchor = super::super::pages::front_hub(world.anchors[wheels].1, rear.unwrap().1);
+        let anchor = pages::front_hub(world.anchors[wheels].1, rear.unwrap().1);
         let legs = Vec3::new(0.0, 0.0, 0.0) + world.layout.mirror_rider().0;
         for (size, mid) in [
             (Vec2::new(1920.0, 1080.0), Vec2::new(0.502, 0.0)),
@@ -2983,13 +1918,20 @@ pub(crate) mod tests {
             assert_eq!(w.view(), View::Page(Shot::Part(anchor)));
             let n = (w.pose(&world.layout).project(size.x / size.y, anchor)).unwrap();
             assert!((n - mid).length() < 0.02, "{size}: {n} not at {mid}");
-            // The whole rider, helmet and shoes, is in the free area.
-            world.step(&mut w, &[Act::OpenTab(super::super::order::Tab::Clothes)]);
+            // The whole rider, helmet and shoes, is in the free area: right
+            // of the list, which is all there is of the panel then.
+            world.step(&mut w, &[Act::OpenTab(Tab::Clothes)]);
             world.settle(&mut w);
             for y in [0.0, 1.85] {
                 let n = (w.pose(&world.layout))
                     .project(size.x / size.y, legs + Vec3::Y * y)
                     .unwrap();
+                let free = if size.y > size.x {
+                    0.0
+                } else {
+                    270.0 / 720.0 * 9.0 / 16.0
+                };
+                assert!((n.x - free).abs() < 0.03, "{size}: {n} beside the list");
                 let low = if size.y > size.x { 0.24 } else { -1.0 };
                 assert!(n.y < 1.0 && n.y > low, "{size}: {y} m at {n}");
             }
@@ -3005,88 +1947,47 @@ pub(crate) mod tests {
             world.step(&mut w, &[Act::ResetView]);
             assert!((w.rider_yaw() - yaw).abs() < 1e-5);
         }
+        world.size = SIZES[0];
         world.step(&mut w, &[Act::OpenRow(RowId::Wheels, None)]);
-        world.step(&mut w, &[Act::Back, Act::Back]);
         world.settle(&mut w);
-        assert_eq!(w.view(), View::Stand, "Back flies back");
+        world.step(&mut w, &[Act::Back]);
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::List(Shot::Bike), "Back flies back");
     }
 
+    /// The mouse over a part of the bike marks its row, a click opens it;
+    /// a drag and the wheel only move the camera.
     #[test]
-    fn stand_hotspots_by_direction_slot_keys_and_pointer() {
+    fn a_click_on_the_bike_opens_its_parts_page() {
         let world = World::new();
-        let mut w = world.open();
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Stand);
-        let n = world.anchors.len();
-        // LB / RB step through the slot list, wrapping.
-        world.step(&mut w, &[Act::SlotPrev]);
-        assert_eq!(w.hotspot, n - 1);
-        world.step(&mut w, &[Act::SlotNext, Act::SlotNext]);
-        assert_eq!(w.hotspot, 1);
-        // Directions move in screen space: to the nearest one that way.
+        let mut w = at_list(&world, Tab::Bike);
         let (pts, _) = world.ctx_points(&w);
-        let from = w.hotspot;
-        world.step(&mut w, &[Act::Left]);
-        let to = w.hotspot;
-        assert_ne!(to, from);
-        assert!(pts[to].unwrap().x < pts[from].unwrap().x);
-        // Mouse hover focuses, a click opens that part's page.
-        let (pts, _) = world.ctx_points(&w);
-        let target = (world.anchors.iter())
+        let tyres = (world.anchors.iter())
             .position(|(s, _)| *s == Slot::Tyres)
             .unwrap();
-        world.step(
-            &mut w,
-            &[Act::Point(pts[target].unwrap() + Vec2::new(5.0, 0.0))],
-        );
-        assert_eq!(w.hotspot, target);
-        world.step(&mut w, &[Act::Activate(pts[target].unwrap())]);
-        let row = w.page.as_ref().expect("a page").row;
-        assert_eq!(row, Some(pages::row_of_part(world.anchors[target].0).0));
+        let at = pts[tyres].unwrap() + Vec2::new(5.0, 0.0);
+        let (want, _) = pages::row_of_part(Slot::Tyres);
+        world.step(&mut w, &[Act::Point(at)]);
+        let rows = world.with_ctx(&w, |w, ctx| w.panel_view(ctx).unwrap().list);
+        let i = rows.iter().position(|r| r.name == want.name()).unwrap();
+        assert_eq!(w.page.as_ref().unwrap().mark, Target::Row(i));
+        assert_eq!(row(&w), None, "only marked");
+        world.step(&mut w, &[Act::Activate(at)]);
+        assert_eq!(row(&w), Some(want));
         assert!(matches!(w.view(), View::Page(_)));
-        // Back closes the page and the list: the stand view again.
-        world.step(&mut w, &[Act::Back, Act::Back]);
-        assert!(w.page.is_none());
-        assert_eq!(w.view(), View::Stand);
-        // Orbit and zoom only move the camera.
+        world.step(&mut w, &[Act::Back]);
+        assert_eq!(w.view(), View::List(Shot::Bike));
         let before = w.orbit;
         world.step(
             &mut w,
             &[Act::Orbit(Vec2::new(0.2, 0.1), 0.0), Act::Zoom(1.0)],
         );
-        assert!(w.orbit.yaw > before.yaw && w.orbit.dist < before.dist);
+        assert!(w.orbit.yaw > before.yaw && w.room_zoom < 1.0);
         world.step(&mut w, &[Act::ResetView]);
-        assert_eq!(w.orbit, Orbit::default());
+        assert_eq!((w.orbit, w.room_zoom), (Orbit::default(), 1.0));
     }
 
-    #[test]
-    fn a_click_on_a_wall_bike_flies_there_then_swaps_and_on_the_stand_bike_opens_the_stand() {
-        let world = World::new();
-        let mut w = world.open();
-        world.settle(&mut w);
-        let (_, rects) = world.ctx_points(&w);
-        let r = rects[3].expect("bike 3 in view");
-        let centre = (r.0 + r.1) / 2.0;
-        world.step(&mut w, &[Act::Point(centre)]);
-        assert_eq!(w.focus, 3, "hover focuses");
-        // A click flies to it on the wall (the user, 2026-12-01); a
-        // click on it there swaps it onto the stand.
-        world.step(&mut w, &[Act::Activate(centre)]);
-        assert_eq!(w.view(), View::Wall(3));
-        world.settle(&mut w);
-        let (_, rects) = world.ctx_points(&w);
-        let r = rects[3].expect("in front");
-        world.step(&mut w, &[Act::Activate((r.0 + r.1) / 2.0)]);
-        assert_eq!(w.swap.map(|s| s.to), Some(3));
-        world.settle(&mut w);
-        let (_, rects) = world.ctx_points(&w);
-        let r = rects[3].unwrap();
-        world.step(&mut w, &[Act::Activate((r.0 + r.1) / 2.0)]);
-        assert_eq!(w.view(), View::Stand);
-    }
-
-    /// The bench (spec 4D): Confirm there opens *My bikes* with the new
+    /// The bench (spec 4D) opens *My bikes* with the new
     /// ones; a frameset is pressed, then bought as a new bike, which hangs
     /// on a new hook where the "+" was; the "+" opens the same page.
     #[test]
@@ -3094,9 +1995,7 @@ pub(crate) mod tests {
         let mut world = World::new();
         world.wallet.grant("Ann", 5_000);
         let mut w = world.open();
-        world.step(&mut w, &[Act::Station(3)]);
-        assert_eq!(w.view(), View::Bench);
-        world.step(&mut w, &[Act::Confirm]);
+        world.step(&mut w, &[Act::Catalogue]);
         let named = |w: &Workshop, n: &str| {
             world_ctx(&world, w, |w, ctx| w.target_named(ctx, n)).unwrap_or_else(|| panic!("{n}"))
         };
@@ -3114,10 +2013,11 @@ pub(crate) mod tests {
         assert_eq!(w.bikes.len(), 8);
         assert_eq!(w.bikes[7], "road-2");
         assert_eq!(w.stand, 0, "the stand keeps its bike");
-        world.step(&mut w, &[Act::Back, Act::Back]);
-        assert!(w.page.is_none());
         // The "+" hook opens the same page.
-        world.step(&mut w, &[Act::Catalogue { plus: true }]);
+        world.step(&mut w, &[Act::Room]);
+        world.settle(&mut w);
+        w.room_sel = Some(RoomItem::Plus);
+        world.step(&mut w, &[Act::Confirm]);
         let o = w.page.as_ref().unwrap();
         assert_eq!((o.row, o.more), (Some(RowId::MyBikes), true));
         // Selling it frees the hook: it goes on the stand first.
@@ -3140,117 +2040,9 @@ pub(crate) mod tests {
         world.with_ctx(w, f)
     }
 
-    /// "Dressing room ›" at the right edge of the stand and the room (the
-    /// user's iPhone, 2026-12-02: "similar to the workshop switch arrow,
-    /// make one for the dressing room to go there from the bike stand"):
-    /// shown at the stand and in the room, not during the fly-in, not over
-    /// the panel, not in the dressing room; the rightmost item of the
-    /// arrows' ring at the stand and in the room; Enter on it, or its tap
-    /// (`Act::ToDressing`), flies into the dressing room.
-    #[test]
-    fn the_dressing_room_arrow_at_the_stand_and_in_the_room() {
-        let world = World::new();
-        let mut w = world.open();
-        w.fly_in(&world.layout);
-        assert!(!w.shows_to_dressing(), "not during the fly-in");
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Overview);
-        assert!(w.shows_to_dressing(), "in the room's overview");
-        // The stand: shown; the arrows reach it as the rightmost item.
-        world.step(&mut w, &[Act::Station(2)]);
-        world.settle(&mut w);
-        assert_eq!(w.view(), View::Stand);
-        assert!(w.shows_to_dressing(), "at the stand");
-        let reach = |w: &mut Workshop| {
-            for _ in 0..(Slot::ALL.len() + 2) {
-                if w.to_dressing_focus {
-                    break;
-                }
-                world.step(w, &[Act::Right]);
-            }
-        };
-        reach(&mut w);
-        assert!(w.to_dressing_focus, "the arrows reach Dressing room ›");
-        world.step(&mut w, &[Act::Right]);
-        assert!(
-            w.to_dressing_focus,
-            "nothing further right: it keeps the focus"
-        );
-        world.step(&mut w, &[Act::Left]);
-        assert!(!w.to_dressing_focus, "Left: back onto a part's marker");
-        reach(&mut w);
-        // Enter flies into the dressing room.
-        world.step(&mut w, &[Act::Confirm]);
-        assert!(w.dressing(), "Enter on it: the dressing room");
-        assert!(w.cam.moving(), "a flight, as to a station");
-        assert!(!w.shows_to_dressing(), "not in the dressing room");
-        world.settle(&mut w);
-        assert!(matches!(w.view(), View::Dress { .. }));
-        // Back to the stand: a part's page hides it; its tap (the
-        // pointer event) from the stand flies there.
-        world.step(&mut w, &[Act::Station(2)]);
-        world.settle(&mut w);
-        world.step(&mut w, &[Act::Confirm]);
-        if w.page.is_some() {
-            assert!(!w.shows_to_dressing(), "not over an open page");
-            world.step(&mut w, &[Act::Back, Act::Back]);
-            world.settle(&mut w);
-        }
-        assert!(w.shows_to_dressing());
-        world.step(&mut w, &[Act::ToDressing]);
-        world.settle(&mut w);
-        assert!(
-            matches!(w.view(), View::Dress { .. }),
-            "the tap: the dressing room"
-        );
-        // From the bench too.
-        world.step(&mut w, &[Act::Station(3)]);
-        world.settle(&mut w);
-        assert!(w.shows_to_dressing(), "at the bench");
-        world.step(&mut w, &[Act::ToDressing]);
-        world.settle(&mut w);
-        assert!(w.dressing());
-        // In the room the arrows reach it too (the rightmost item).
-        world.step(&mut w, &[Act::Station(0)]);
-        world.settle(&mut w);
-        for _ in 0..12 {
-            if w.to_dressing_focus {
-                break;
-            }
-            world.step(&mut w, &[Act::Right]);
-        }
-        assert!(w.to_dressing_focus, "the room's arrows reach it");
-        world.step(&mut w, &[Act::Confirm]);
-        world.settle(&mut w);
-        assert!(w.dressing(), "Enter in the room: the dressing room");
-        // The scene's own tap on it (a phone's touch: the button's click
-        // may not come) flies there too; a tap beside it does not.
-        world.step(&mut w, &[Act::Station(2)]);
-        world.settle(&mut w);
-        world.step(&mut w, &[Act::Activate(Vec2::new(1700.0, 700.0))]);
-        assert!(!w.dressing(), "below the button: not it");
-        world.settle(&mut w);
-        if w.page.is_some() {
-            world.step(&mut w, &[Act::Back]);
-            world.settle(&mut w);
-        }
-        world.step(&mut w, &[Act::Station(2)]);
-        world.settle(&mut w);
-        world.step(&mut w, &[Act::Activate(Vec2::new(1880.0, 545.0))]);
-        assert!(w.dressing(), "a tap on Dressing room ›: the dressing room");
-        assert!(to_dressing_hit(
-            Vec2::new(390.0, 844.0),
-            Vec2::new(313.0, 422.0)
-        ));
-        assert!(!to_dressing_hit(
-            Vec2::new(390.0, 844.0),
-            Vec2::new(200.0, 422.0)
-        ));
-    }
-
     /// The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05: 'Add a new
     /// button on the garage door "Go Ride! 🚴🏻"'; spec 4C *Go Ride*):
-    /// shown where "Dressing room ›" shows, not from the account page; the
+    /// shown in the room without the panel, not from the account page; the
     /// topmost item of the arrows' ring; Enter on it, its click and a tap
     /// on it leave the workshop into the ride (the menu closed).
     #[test]
@@ -3305,7 +2097,6 @@ pub(crate) mod tests {
             world.step(&mut w, &[Act::Up]);
         }
         assert!(w.go_ride_focus, "the room's arrows reach Go Ride");
-        assert!(!w.to_dressing_focus);
         world.step(&mut w, &[Act::Up]);
         assert!(w.go_ride_focus, "nothing further up: it keeps the focus");
         assert_eq!(world.step(&mut w, &[Act::Confirm]), ride, "Enter rides");
@@ -3326,21 +2117,12 @@ pub(crate) mod tests {
             ride,
             "a tap on it rides"
         );
-        // Not in the dressing room, not over a page, not from the
+        // Not beside the panel (its own *Go Ride!* is there), not from the
         // account page.
-        let mut w = world.open();
+        let mut w = at_list(&world, Tab::Bike);
         world.settle(&mut w);
-        world.step(&mut w, &[Act::ToDressing]);
-        world.settle(&mut w);
-        assert!(
-            w.dressing() && !w.shows_go_ride(),
-            "not in the dressing room"
-        );
-        world.step(&mut w, &[Act::Station(2)]);
-        world.settle(&mut w);
-        world.step(&mut w, &[Act::Confirm]);
-        assert!(w.page.is_some());
-        assert!(!w.shows_go_ride(), "not over an open page");
+        assert!(!w.shows_go_ride());
+        assert_eq!(world.step(&mut w, &[Act::Press(Target::GoRide)]), ride);
         let mut w = world.open();
         world.settle(&mut w);
         w.page_back = true;
@@ -3384,200 +2166,57 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// The markers as drawn: no two closer than the spacing (they do not
-    /// overlap), each within the set distance of its part's point.
-    fn assert_apart(drawn: &[Option<Vec2>], parts: &[Option<Vec2>], size: Vec2, what: &str) {
-        use ocw_render::workshop::{MARKER_MAX_OFFSET, MARKER_SPACING};
-        let on = |p: &Option<Vec2>| {
-            p.filter(|a| a.x >= 0.0 && a.y >= 0.0 && a.x <= size.x && a.y <= size.y)
-        };
-        for (i, (d, a)) in drawn.iter().zip(parts).enumerate() {
-            let (Some(d), Some(a)) = (on(d), on(a)) else {
-                continue;
-            };
-            assert!(
-                d.distance(a) <= MARKER_MAX_OFFSET + 1e-3,
-                "{what}: marker {i} {} px from its part",
-                d.distance(a)
-            );
-            for (j, e) in drawn.iter().enumerate().skip(i + 1) {
-                if on(&parts[j]).is_none() {
-                    continue;
-                }
-                if let Some(e) = on(e) {
-                    assert!(
-                        d.distance(e) >= MARKER_SPACING - 0.5,
-                        "{what}: markers {i} and {j} overlap ({} px)",
-                        d.distance(e)
-                    );
-                }
-            }
-        }
-    }
-
-    /// Every point reached from `from` by the directions (keys, D-pad).
-    fn reached_by_directions(points: &[Option<Vec2>], from: usize) -> Vec<usize> {
-        let mut seen = vec![from];
-        let mut k = 0;
-        while k < seen.len() {
-            for d in [Dir::Left, Dir::Right, Dir::Up, Dir::Down] {
-                if let Some(n) = nav::next_in_direction(points, seen[k], d)
-                    && !seen.contains(&n)
-                {
-                    seen.push(n);
-                }
-            }
-            k += 1;
-        }
-        seen
-    }
-
-    /// The user (2026-12-17): "make sure that every category where the
-    /// parts go (on the bike/torso) has a blue selectable button. when the
-    /// buttons are overlaying each other, move them a little further
-    /// apart, still so that they are marking what they change." At the
-    /// stand, every bike's slot with options has its marker on the window,
-    /// a click on each opens that slot, the directions and LB / RB reach
-    /// every one, and in the standard views (the orbit's start, turned
-    /// both ways, from behind) no two overlap and each stays near its
-    /// part.
+    /// Every category of the bike and of the rider is a press on it away
+    /// (the user, 2026-12-17: "make sure that every category where the parts
+    /// go … has a … selectable button"): the parts are in the picture beside
+    /// the list, and a press on each opens its page.
     #[test]
-    fn every_bike_slot_has_its_button_apart_from_the_others() {
+    fn a_press_on_every_part_opens_its_page() {
         let world = World::new();
         let cat = ocw_assets::shipped::catalogue();
-        for p in ProfileId::ALL {
-            let anchors = stand_anchors(&world, p);
-            let slots: Vec<Slot> = anchors.iter().map(|(s, _)| *s).collect();
-            for s in ocw_assets::coverage::bike_categories(cat, p.bike()) {
-                assert!(slots.contains(&s), "{p:?}: no button for {s:?}");
+        let settle = |w: &mut Workshop, ctx: &Ctx| {
+            for _ in 0..90 {
+                w.update(&[], ctx);
+                w.tick(1.0 / 60.0);
             }
-            for size in SIZES {
-                let mut w = world.open();
+        };
+        for size in SIZES {
+            let inside = |w: &Workshop, ctx: &Ctx, at: Option<Vec2>, what: &str| {
+                let at = at.unwrap_or_else(|| panic!("{size}: {what} is behind"));
+                let window = bevy::math::Rect::from_corners(Vec2::ZERO, size);
+                assert!(window.contains(at), "{size}: {what} at {at}");
+                assert!(!w.on_panel(ctx, at), "{size}: {what} under the panel: {at}");
+                at
+            };
+            for p in ProfileId::ALL {
+                let anchors = stand_anchors(&world, p);
+                for s in ocw_assets::coverage::bike_categories(cat, p.bike()) {
+                    assert!(anchors.iter().any(|a| a.0 == s), "{p:?}: no {s:?}");
+                }
+                let mut w = at_list(&world, Tab::Bike);
                 let boxes = world.boxes(&w);
                 let ctx = real_ctx(&world, &boxes, &anchors, size);
-                w.update(&[Act::Confirm], &ctx);
-                for _ in 0..120 {
-                    w.update(&[], &ctx);
-                    w.tick(1.0 / 60.0);
-                }
-                assert_eq!(w.view(), View::Stand);
-                let start = w.orbit.yaw;
-                for (k, yaw) in [0.0, 0.8, -0.8, std::f32::consts::PI]
-                    .into_iter()
-                    .enumerate()
-                {
-                    w.orbit.yaw = start + yaw;
-                    let drawn = w.hotspot_points(&ctx);
-                    let parts = w.hotspot_anchor_points(&ctx);
-                    assert_apart(&drawn, &parts, size, &format!("{p:?} {size} yaw {yaw}"));
-                    if k > 0 {
-                        continue;
-                    }
-                    // From the front: every marker on the window, each
-                    // hit where it is drawn, every one reached.
-                    for (i, d) in drawn.iter().enumerate() {
-                        let d = d.unwrap_or_else(|| panic!("{p:?} {size}: {:?} hidden", slots[i]));
-                        // (An upright phone sees the bike wider than the
-                        // window: there the markers off it are not drawn.)
-                        let inside = d.x >= 0.0 && d.y >= 0.0 && d.x <= size.x && d.y <= size.y;
-                        if size.x < size.y {
-                            if !inside {
-                                continue;
-                            }
-                        } else {
-                            assert!(inside, "{p:?} {size}: {:?} at {d} off the window", slots[i]);
-                        }
-                        assert_eq!(
-                            nav::hit(&drawn, d, 0.0),
-                            Some(i),
-                            "{p:?} {size}: {:?}",
-                            slots[i]
-                        );
-                    }
-                    let reached = reached_by_directions(&drawn, 0);
-                    assert_eq!(
-                        reached.len(),
-                        drawn.len(),
-                        "{p:?} {size}: the directions reach {reached:?}"
-                    );
-                }
-                w.orbit.yaw = start;
-                // A click on each marker opens its page.
-                for (i, anchor) in anchors.iter().enumerate() {
-                    let at = w.hotspot_points(&ctx)[i].unwrap();
-                    if at.x < 0.0 || at.y < 0.0 || at.x > size.x || at.y > size.y {
-                        continue;
-                    }
+                settle(&mut w, &ctx);
+                for (i, (slot, _)) in anchors.iter().enumerate() {
+                    let what = format!("{p:?} {slot:?}");
+                    let at = inside(&w, &ctx, w.part_points(&ctx)[i], &what);
                     w.update(&[Act::Activate(at)], &ctx);
-                    assert_eq!(
-                        w.page.as_ref().and_then(|o| o.row),
-                        Some(pages::row_of_part(anchor.0).0),
-                        "{p:?} {size}: the click at {at} (dressing room button there: {}, Go Ride: {}, view {:?}, hit {:?})",
-                        to_dressing_hit(size, at),
-                        go_ride_hit(&w.pose(&world.layout), &world.layout, size, at),
-                        w.view(),
-                        nav::hit(&w.hotspot_points(&ctx), at, 0.0)
-                    );
-                    w.update(&[Act::Back, Act::Back], &ctx);
-                    for _ in 0..90 {
-                        w.update(&[], &ctx);
-                        w.tick(1.0 / 60.0);
-                    }
-                    assert_eq!(w.view(), View::Stand);
+                    assert_eq!(row(&w), Some(pages::row_of_part(*slot).0), "{size}: {what}");
+                    w.update(&[Act::Back], &ctx);
+                    settle(&mut w, &ctx);
                 }
             }
-        }
-    }
-
-    /// The rider's side of the same rule: a button for every category
-    /// (`Region`), each on the window in the whole-rider view, a click on
-    /// each opens its page, the directions reach every one; the buttons do
-    /// not overlap and stay near their parts.
-    #[test]
-    fn every_rider_category_has_its_button_apart_from_the_others() {
-        let world = World::new();
-        for size in SIZES {
-            let mut w = world.open();
+            let mut w = at_list(&world, Tab::Clothes);
             let boxes = world.boxes(&w);
             let ctx = real_ctx(&world, &boxes, &world.anchors, size);
-            let settle = |w: &mut Workshop| {
-                for _ in 0..120 {
-                    w.update(&[], &ctx);
-                    w.tick(1.0 / 60.0);
-                }
-            };
-            w.update(&[Act::Station(4)], &ctx);
-            settle(&mut w);
-            w.update(&[Act::Confirm], &ctx);
-            settle(&mut w);
-            assert!(matches!(w.view(), View::Dress { .. }), "{size}");
-            let whole = w.view();
-            let drawn = w.rider_points(&ctx);
-            let parts = w.rider_anchor_points(&ctx);
-            assert_eq!(drawn.len(), Region::ALL.len());
-            assert_apart(&drawn, &parts, size, &format!("whole rider {size}"));
-            for (i, d) in drawn.iter().enumerate() {
-                let d = d.unwrap_or_else(|| panic!("{size}: {:?} hidden", Region::ALL[i]));
-                assert!(d.x >= 0.0 && d.y >= 0.0 && d.x <= size.x && d.y <= size.y);
-            }
-            let reached = reached_by_directions(&drawn, w.dress.hotspot);
-            assert_eq!(
-                reached.len(),
-                drawn.len(),
-                "{size}: the directions reach {reached:?}"
-            );
-            // Each button opens its category's page.
+            settle(&mut w, &ctx);
             for (i, r) in Region::ALL.into_iter().enumerate() {
-                let at = w.rider_points(&ctx)[i].unwrap();
+                let at = inside(&w, &ctx, w.rider_points(&ctx)[i], r.name());
                 w.update(&[Act::Activate(at)], &ctx);
-                assert_eq!(w.dress.slot(), r.slot(), "{size}: {r:?}");
-                assert_eq!(Region::ALL[w.dress.hotspot], r);
-                let (row, _) = pages::row_of_slot(r.slot());
-                assert_eq!(w.page.as_ref().unwrap().row, Some(row), "{size}: {r:?}");
-                settle(&mut w);
-                w.update(&[Act::Back, Act::Back], &ctx);
-                settle(&mut w);
-                assert_eq!(w.view(), whole, "{size}: back to the whole rider");
+                let (want, _) = pages::row_of_slot(r.slot());
+                assert_eq!(row(&w), Some(want), "{size}: {r:?}");
+                w.update(&[Act::OpenTab(Tab::Clothes)], &ctx);
+                settle(&mut w, &ctx);
             }
         }
     }

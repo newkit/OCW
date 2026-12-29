@@ -762,6 +762,7 @@ pub fn workshop_pinch_row(app: &mut App, window: Vec2) {
             .expect("the workshop is open")
     };
     run(app, "workshop open", 30);
+    run(app, "workshop room", 60);
     // The room: a pinch zooms it.
     let before = scene(app).room_zoom;
     pinch(app, window / 2.0, true, 10);
@@ -770,16 +771,13 @@ pub fn workshop_pinch_row(app: &mut App, window: Vec2) {
         after < before - 0.05,
         "the room zoomed in: {before} → {after}"
     );
-    // The stand: the orbit's distance.
-    run(app, "workshop select", 150);
-    assert_eq!(
-        scene(app).view(),
-        crate::workshop::camera::View::Stand,
-        "on the stand"
-    );
-    let before = scene(app).orbit.dist;
+    // The bike beside the panel likewise.
+    run(app, "workshop back", 60);
+    let view = scene(app).view();
+    assert!(view.shot().is_some(), "at the panel: {view:?}");
+    let before = scene(app).room_zoom;
     pinch(app, window / 2.0, false, 10);
-    let after = scene(app).orbit.dist;
+    let after = scene(app).room_zoom;
     assert!(
         after > before + 0.05,
         "pinched together: farther, {before} → {after}"

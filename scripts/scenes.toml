@@ -1034,7 +1034,7 @@ name = "readme-bike-stand"
 description = "README: the bike stand in the workshop – the paint as tiles, the whole bike rendered in each colour, the focused colour previewed on the frame"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 66.0\nheight_cm = 172.0\n"
-at = ["2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-prev", "4.2=workshop select", "5=workshop right", "5.4=workshop right"]
+at = ["2.2=workshop open", "2.8=workshop.page paint", "5=workshop right", "5.4=workshop right"]
 shot = 24
 
 # --- README pictures of Andorra (readme-2026-11-26-andorra-*.jpg) ------------
@@ -2860,16 +2860,16 @@ shot = 6
 
 [[scene]]
 name = "k4-workshop-repair"
-description = "Workshop repairs (spec §14 Phase 4 W6, Phase 12 Q6): the damaged stand bike's hotspots in their status colours, the condition card with each part's condition and repair price (ceil(price x (1 - condition) x 0.3) hearts) and Repair all; the wheels' dialog with Repair and Repair all"
+description = "Workshop repairs (spec 14 Phase 4 W6, 4T, Phase 12 Q6): the wheels' page of a damaged bike with its Repair buttons (ceil(price x (1 - condition) x 0.3) hearts), the red marks on the list's rows beside it"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["1.5=workshop.damage rear_wheel 40", "1.6=workshop.damage cockpit 55", "1.7=workshop.damage frame 72", "1.8=workshop.damage front_tyre 65", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.4=workshop select", "5.6=workshop action"]
+at = ["1.5=workshop.damage rear_wheel 40", "1.6=workshop.damage cockpit 55", "1.7=workshop.damage frame 72", "1.8=workshop.damage front_tyre 65", "2.2=workshop open", "2.8=workshop.page wheels", "5.6=workshop action"]
 shot = 22
 
 [[scene]]
-name = "k4-workshop-repair-card"
-description = "Workshop stand view with a damaged bike (spec §14 Phase 4 W6): the condition card (bike condition, parts worst first with repair prices, Repair all) and the coloured hotspots"
+name = "k4-workshop-repair-list"
+description = "The Bike list of a damaged bike (spec 14 Phase 4 W6, 4T): a red mark on the row of every damaged part"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["1.5=workshop.damage rear_wheel 40", "1.6=workshop.damage cockpit 55", "1.7=workshop.damage frame 72", "1.8=workshop.damage front_tyre 65", "2.2=workshop open", "2.8=workshop select", "3.6=workshop orbit 25"]
+at = ["1.5=workshop.damage rear_wheel 40", "1.6=workshop.damage cockpit 55", "1.7=workshop.damage frame 72", "1.8=workshop.damage front_tyre 65", "2.2=workshop open", "3.6=workshop orbit 25"]
 shot = 20
 
 [[scene]]
@@ -2951,21 +2951,21 @@ shot = 10
 name = "workshop-overview"
 description = "Workshop scene (spec §14 Phase 4, W1): the generated workshop, the road bike on the repair stand, the other five starter bikes on the wall hooks with name cards, hearts balance and the live ride window"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=workshop open"]
+at = ["2=workshop open", "2.4=workshop room"]
 shot = 6
 
 [[scene]]
 name = "workshop-wall"
 description = "Workshop scene: the camera panned along the bike wall to the third starter bike, its card grown (name, type and profile, weight, parts value)"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=workshop open", "2.6=workshop right", "3.4=workshop right"]
+at = ["2=workshop open", "2.4=workshop room"]
 shot = 20
 
 [[scene]]
-name = "workshop-stand-hotspots"
-description = "Workshop scene: the stand view orbiting the road bike, the part hotspots (frame, wheels, tyres, groupset … lights, computer, bag, paint) with the focused one's label"
+name = "workshop-bike-list"
+description = "Workshop scene (spec 14 Phase 4, 4T): the Bike tab's list, the road bike beside it turned by 25 degrees"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=workshop open", "2.6=workshop select", "3.6=workshop orbit 25", "4=workshop slot-next"]
+at = ["2=workshop open", "3.6=workshop orbit 25"]
 shot = 20
 
 [[scene]]
@@ -2979,7 +2979,7 @@ shot = 22
 name = "workshop-swap-video"
 description = "Video: the workshop scene, cycling through the starter bikes on the wall and swapping two onto the repair stand (1.2 s lift and clamp), then the stand view"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=workshop open", "3.5=workshop right", "4.5=workshop right", "5.5=workshop select", "8=workshop right", "9=workshop right", "10=workshop right", "11=workshop select", "13.5=workshop select"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop right", "4.8=workshop right", "5.6=workshop right", "6.4=workshop select"]
 warmup = 2
 video = 14
 
@@ -2991,7 +2991,7 @@ name = "workshop-oak-stand"
 description = "The workshop's oak floor (spec 14 Phase 4, 4O): the stand view, the road bike on the repair stand over the oak planks, the stand spot's light on them"
 args = ["--route", "hills", "--bots", "0", "--power", "250"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 64.0\nheight_cm = 170.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body b --hair ponytail --hair-colour #A0522D --skin 3", "0.7=kit.design --pattern chevrons --jersey #1E88E5 --second #FDD835 --shorts #1E1E22 --socks #FDD835 --helmet #1E88E5", "2=workshop open", "2.6=workshop select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body b --hair ponytail --hair-colour #A0522D --skin 3", "0.7=kit.design --pattern chevrons --jersey #1E88E5 --second #FDD835 --shorts #1E1E22 --socks #FDD835 --helmet #1E88E5", "2=workshop open"]
 shot = 12
 
 [[scene]]
@@ -2999,7 +2999,7 @@ name = "workshop-oak-overview"
 description = "The workshop's oak floor (spec 14 Phase 4, 4O): the room's overview, the planks from the stand to the bike wall, no repeat showing"
 args = ["--route", "hills", "--bots", "0", "--power", "250"]
 riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 72.0\nheight_cm = 181.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 11 --beard 1", "0.7=kit.design --pattern band --jersey #C62828 --second #FFFFFF --shorts #FFFFFF --socks #C62828 --helmet #C62828", "2=workshop open"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 11 --beard 1", "0.7=kit.design --pattern band --jersey #C62828 --second #FFFFFF --shorts #FFFFFF --socks #C62828 --helmet #C62828", "2=workshop open", "2.4=workshop room"]
 shot = 10
 
 [[scene]]
@@ -3030,7 +3030,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["2=workshop open", "2.6=workshop station 3", "4=workshop orbit 180"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit 180"]
 shot = 14
 
 [[scene]]
@@ -3051,7 +3051,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["2=workshop open", "4=workshop zoom -3"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop zoom -3"]
 shot = 12
 
 [[scene]]
@@ -3072,7 +3072,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit -90"]
 shot = 12
 
 [[scene]]
@@ -3093,7 +3093,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["2=workshop open", "2.6=workshop station 5", "4=workshop zoom -4"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit 90"]
 shot = 12
 
 [[scene]]
@@ -3114,7 +3114,7 @@ jersey_color = "#263238"
 helmet_color = "#B71C1C"
 kit = "stripes"
 """
-at = ["2=workshop open", "2.6=workshop station 3", "4=workshop orbit 180"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit 180"]
 shot = 14
 
 [[scene]]
@@ -3135,7 +3135,7 @@ jersey_color = "#263238"
 helmet_color = "#B71C1C"
 kit = "stripes"
 """
-at = ["2=workshop open", "4=workshop zoom -3"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop zoom -3"]
 shot = 12
 
 [[scene]]
@@ -3244,7 +3244,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["3=workshop open", "3=fps on", "8=workshop.decor", "9=workshop.decor"]
+at = ["3=workshop open", "3.4=workshop room", "3=fps on", "8=workshop.decor", "9=workshop.decor"]
 shot = 12
 pick = false
 
@@ -3265,7 +3265,7 @@ jersey_color = "#EC407A"
 helmet_color = "#212121"
 kit = "chevrons"
 """
-at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit -90"]
 shot = 12
 
 [[scene]]
@@ -3286,12 +3286,12 @@ jersey_color = "#EC407A"
 helmet_color = "#212121"
 kit = "chevrons"
 """
-at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit -90"]
 shot = 12
 
 [[scene]]
 name = "decor-walkthrough-video"
-description = "Video: a walk through the decorated workshop (made-up rider Lina Brook) – the hook wall, the bench side, the stand turned round to the front wall, the photo wall and a photo large, the dressing room"
+description = "Video: a walk through the decorated workshop (made-up rider Lina Brook) – the bike's list, the room turned round to the front wall, the photo wall and a photo large, the clothes"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 history = "scripts/fixtures/history-demo.json"
 photos = "scripts/fixtures/photo-wall"
@@ -3308,7 +3308,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["3=workshop open", "6=workshop station 4", "9=workshop station 3", "11=workshop orbit 90", "12.5=workshop orbit 90", "14.5=workshop photos", "17=workshop select", "19.5=workshop right", "22=workshop back", "23.5=workshop back", "25=workshop station 5", "28=workshop select"]
+at = ["3=workshop open", "5=workshop room", "11=workshop orbit 90", "12.5=workshop orbit 90", "14.5=workshop photos", "17=workshop select", "19.5=workshop right", "22=workshop back", "23.5=workshop back", "25=workshop.page clothes"]
 warmup = 2
 video = 30
 max_video_mb = 30
@@ -3317,7 +3317,7 @@ max_video_mb = 30
 
 [[scene]]
 name = "workshop-mirror"
-description = "Character corner (spec §14 Phase 4, W4): the rider stands in front of the changing corner's mirror, seen over the shoulder and in the mirror from the front (planar reflection, a second camera at half resolution) – a strong build with a ponytail, the aero jersey, aero bib shorts and the time-trial helmet bought with hearts; the rider's five hotspots (head, torso, hands, legs, feet)"
+description = "Character corner (spec §14 Phase 4, W4): the rider stands in front of the changing corner's mirror, seen over the shoulder and in the mirror from the front (planar reflection, a second camera at half resolution) – a strong build with a ponytail, the aero jersey, aero bib shorts and the time-trial helmet bought with hearts; the Clothes list beside the rider (4T)"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
 at = ["2=hearts.grant 2000", "2.1=workshop.buy helmet.tt.top", "2.2=workshop.buy jersey.aero.upper", "2.3=workshop.buy shorts.aero.upper", "2.4=character --build strong --hair 4 --hair-colour #B3482A --skin 6", "2.6=workshop open", "3.2=workshop mirror"]
 shot = 22
@@ -3380,7 +3380,7 @@ shot = 45
 name = "workshop-kit-video"
 description = "Video (spec §14 Phase 4, W4): the character corner – to the mirror, the helmet picker with the live preview (aero road, light, time-trial helmet), buying the time-trial helmet, a skinsuit and a new hairstyle, then Try on the bike: pedalling slowly on the repair stand, and back to standing"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 3000", "2.4=workshop open", "3.4=workshop mirror", "5.6=workshop select", "6.6=workshop down", "7.6=workshop down", "8.6=workshop down", "9.6=workshop.buy helmet.tt.top", "10.6=workshop back", "11.2=workshop.buy jersey.skinsuit.top", "12.2=character --hair 5", "13.2=character --hair 4 --hair-colour #D8B27A", "14.2=workshop slot-prev", "14.8=workshop select", "20.5=workshop back"]
+at = ["2=hearts.grant 3000", "2.4=workshop open", "3.4=workshop mirror", "5.6=workshop.page helmet", "6.6=workshop right", "7.6=workshop right", "8.6=workshop right", "9.6=workshop.buy helmet.tt.top", "10.6=workshop back", "11.2=workshop.buy jersey.skinsuit.top", "12.2=character --hair 5", "13.2=character --hair 4 --hair-colour #D8B27A", "14.8=workshop.dress try-on", "20.5=workshop back"]
 warmup = 2
 video = 22
 
@@ -3390,14 +3390,14 @@ video = 22
 name = "workshop-bench-catalogue"
 description = "The bench catalogue (spec §14 Phase 4, 4D, v3.23): at the workbench the road framesets by tier, cheapest first – alloy, carbon, the climbing and the aero frameset, each a new bike with the base parts on a new hook – and the complete builds; the carbon frameset focused with its card (its effect on the profile)"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 6000", "2.2=workshop open", "2.8=workshop bench", "4.4=workshop select", "5.2=workshop down"]
+at = ["2=hearts.grant 6000", "2.2=workshop open", "2.8=workshop bench", "5.2=workshop down"]
 shot = 22
 
 [[scene]]
 name = "workshop-bench-plus-bought"
 description = "Buying a bike onto the + hook (spec §14 Phase 4, 4D, v3.23): the aero frameset bought as a complete build (with the mid-tier electronic groupset and alloy wheels) from the + hook's catalogue – it hangs on the new hook where the + was ('Road - aero 2'), the + one hook further right"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 9000", "2.2=workshop open", "2.8=workshop plus", "3.2=bikes.buy frame.road-aero.top --with groupset.road-electronic.mid --with wheels.road-alloy.mid", "3.6=workshop back"]
+at = ["2=hearts.grant 9000", "2.2=workshop open", "2.8=workshop plus", "3.2=bikes.buy frame.road-aero.top --with groupset.road-electronic.mid --with wheels.road-alloy.mid", "3.6=workshop room"]
 shot = 40
 
 [[scene]]
@@ -3462,7 +3462,7 @@ shot = 24
 name = "workshop-bench-video"
 description = "Video (spec §14 Phase 4, 4D, v3.23): the bench – the catalogue's pages (road framesets, complete builds), buying the carbon frameset onto the + hook, swapping the new bike onto the stand, and selling it again at the bench"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 6000", "2.4=workshop open", "3.4=workshop bench", "5=workshop select", "6=workshop down", "7=workshop compare", "7.6=workshop down", "8.6=workshop back", "9.6=workshop back", "10.6=workshop plus", "12=bikes.buy frame.road.upper", "14=workshop back", "15=workshop left", "16.4=workshop select", "19=workshop bench", "20=workshop up", "21=workshop select", "22.5=workshop select", "23.5=workshop up", "24.5=workshop select"]
+at = ["2=hearts.grant 6000", "2.4=workshop open", "3.4=workshop bench", "5=workshop down", "6=workshop down", "7=workshop down", "12=bikes.buy frame.road.upper", "14=workshop room", "17=bikes.select road-2", "20=workshop bench", "23=bikes.sell road-2"]
 warmup = 2
 video = 26
 
@@ -3479,28 +3479,28 @@ shot = 22
 name = "bike-stand-tiles-wheels"
 description = "Bike stand tiles (spec §14 Phase 4, 4G Built v4.45): the road bike's wheels as tiles – a small rendering of each wheelset, its speed gain against the base wheels at 250 W / 75 kg on the flat and the 6 % climb, the weight difference and the price; the top carbon wheels focused and previewed on the stand bike; the bike's line against stock under the title"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop select", "5=workshop down", "5.4=workshop right"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page wheels", "5=workshop down", "5.4=workshop right"]
 shot = 24
 
 [[scene]]
 name = "bike-stand-tiles-capped"
 description = "Bike stand tiles on an upgraded aero road bike (spec §14 Phase 4, 4G Built v4.45): the top frame, carbon wheels, race tyres, top groupset and integrated cockpit fitted – the bike sits on the +1.5 % flat cap, so the tyre tiles show what the rider really gets within the cap and say 'capped'"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["1.5=hearts.grant 20000", "1.6=workshop.buy frame.road-aero.top --bike road-aero", "1.7=workshop.buy wheels.road-carbon.top --bike road-aero", "1.8=workshop.buy tyres.road.race --bike road-aero", "1.9=workshop.buy groupset.road-electronic.top --bike road-aero", "2=workshop.buy cockpit.road.integrated --bike road-aero", "2.1=bikes.select road-aero", "2.4=workshop open", "3=workshop select", "4=workshop slot-next", "4.4=workshop slot-next", "4.8=workshop select", "5.6=workshop right", "6=workshop right"]
+at = ["1.5=hearts.grant 20000", "1.6=workshop.buy frame.road-aero.top --bike road-aero", "1.7=workshop.buy wheels.road-carbon.top --bike road-aero", "1.8=workshop.buy tyres.road.race --bike road-aero", "1.9=workshop.buy groupset.road-electronic.top --bike road-aero", "2=workshop.buy cockpit.road.integrated --bike road-aero", "2.1=bikes.select road-aero", "2.4=workshop open", "3=workshop.page tyres", "5.6=workshop right", "6=workshop right"]
 shot = 24
 
 [[scene]]
 name = "bike-stand-tiles-paint"
 description = "Bike stand tiles (spec §14 Phase 4, 4G Built v4.45): the paint as tiles – the whole bike rendered in each colour, 'looks only'; the third colour focused and previewed on the frame"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-prev", "4.2=workshop select", "5=workshop right", "5.4=workshop right"]
+at = ["2.2=workshop open", "2.8=workshop.page paint", "5=workshop right", "5.4=workshop right"]
 shot = 24
 
 [[scene]]
 name = "bike-stand-tiles-profile-race"
 description = "Bike stand tiles during a Profile race (spec §14 Phase 4, 4G Built v4.45): parts are cosmetic there, so the tyre tiles say 'no effect in this Profile race' instead of a gain"
 args = ["--route", "loop", "--bots", "2", "--power", "250"]
-at = ["1.5=event race --km 3 --physics profile", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop select", "5.4=workshop right"]
+at = ["1.5=event race --km 3 --physics profile", "2.2=workshop open", "2.8=workshop.page tyres", "5.4=workshop right"]
 shot = 24
 
 [[scene]]
@@ -3531,7 +3531,7 @@ shot = 85
 name = "t6-carbon-stand"
 description = "Phase 8 T6: close-up of a carbon road bike on the workshop's repair stand – the frame painted bare carbon (twill weave under a clear coat), carbon wheels, cockpit, crank spider and bottle cages, the spun cassette and chainrings with anisotropic highlights, the race tyres' file tread, bar tape and the saddle leather"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "2.2=workshop.buy cockpit.road.carbon", "2.3=workshop.buy crankset.road.power", "2.4=workshop.buy tyres.road.race", "2.5=workshop.buy bottle_cages.carbon", "2.6=workshop.paint carbon", "3=workshop open", "3.6=workshop select", "5.2=workshop orbit -30", "5.6=workshop zoom 4"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "2.2=workshop.buy cockpit.road.carbon", "2.3=workshop.buy crankset.road.power", "2.4=workshop.buy tyres.road.race", "2.5=workshop.buy bottle_cages.carbon", "2.6=workshop.paint carbon", "3=workshop open", "5.2=workshop orbit -30", "5.6=workshop zoom 4"]
 shot = 30
 
 [[scene]]
@@ -3601,21 +3601,21 @@ shot = 12
 name = "fix-carbon-stand"
 description = "Bare carbon in the workshop (spec §14 Phase 8 T6): the road bike painted bare carbon with carbon wheels and cockpit on the stand – near-black under the clear coat, the twill weave in the highlights"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "2.2=workshop.buy cockpit.road.carbon", "2.6=workshop.paint carbon", "3=workshop open", "3.6=workshop select", "5.2=workshop orbit -30", "5.6=workshop zoom 4"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "2.2=workshop.buy cockpit.road.carbon", "2.6=workshop.paint carbon", "3=workshop open", "5.2=workshop orbit -30", "5.6=workshop zoom 4"]
 shot = 30
 
 [[scene]]
 name = "fix-mtb-fork"
 description = "Brushed metal (spec §14 Phase 8 T6): the MTB on the stand – the fork stanchions brushed along their length, the cassette, chainring, hubs and rotors spun about their axles"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=bikes.select mtb --now", "2.6=workshop open", "3.2=workshop select", "5=workshop orbit 60", "5.4=workshop zoom 3"]
+at = ["2=bikes.select mtb --now", "2.6=workshop open", "5=workshop orbit 60", "5.4=workshop zoom 3"]
 shot = 30
 
 [[scene]]
 name = "fix-mtb-fork-front"
 description = "Brushed metal (spec §14 Phase 8 T6): the MTB's fork from the other side, closer – linear brushing on the stanchions, spun front hub and rotor"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=bikes.select mtb --now", "2.6=workshop open", "3.2=workshop select", "5=workshop orbit 120", "5.4=workshop zoom 5"]
+at = ["2=bikes.select mtb --now", "2.6=workshop open", "5=workshop orbit 120", "5.4=workshop zoom 5"]
 shot = 30
 
 [[scene]]
@@ -5553,7 +5553,7 @@ name = "char2-mirror-helmet-tiles"
 description = "The workshop mirror (4N step 2): the helmet picker as picture tiles of the rider wearing each helmet, the face close-up"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.8=hearts.grant 3000", "2=workshop open", "2.6=workshop mirror", "4.4=workshop select", "5.0=workshop right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.8=hearts.grant 3000", "2=workshop open", "2.6=workshop.page helmet", "5.0=workshop right"]
 shot = 35
 pick = false
 
@@ -5789,7 +5789,7 @@ pick = false
 name = "fix-stand-tiles-frame"
 description = "Bike stand tiles (4G): the frames as tiles, weights over 1,000 g with a thousands separator, the detail card inside the panel"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "4.2=workshop select", "5=workshop right"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page frame", "5=workshop right"]
 shot = 24
 pick = false
 
@@ -5797,7 +5797,7 @@ pick = false
 name = "fix-stand-tiles-groupset"
 description = "Bike stand tiles (4G): the groupsets as tiles, a top groupset focused – its detail card (with the parts it is fitted with) fits the panel"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5=workshop select", "5.8=workshop down", "6.2=workshop right"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page groupset", "5.8=workshop down", "6.2=workshop right"]
 shot = 24
 pick = false
 
@@ -5805,7 +5805,7 @@ pick = false
 name = "fix-stand-tiles-tyres"
 description = "Bike stand tiles (4G): the tyres picker as tiles, each tile's picture the whole 2:1 thumbnail framed on the part"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "5.0=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page tyres"]
 shot = 24
 pick = false
 
@@ -5813,7 +5813,7 @@ pick = false
 name = "fix-stand-tiles-cockpit"
 description = "Bike stand tiles (4G): the cockpit picker as tiles, each tile's picture the whole 2:1 thumbnail framed on the part"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.4=workshop slot-next", "5.8=workshop slot-next", "6.2=workshop slot-next", "7.0=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page cockpit"]
 shot = 24
 pick = false
 
@@ -5821,7 +5821,7 @@ pick = false
 name = "fix-stand-tiles-saddle"
 description = "Bike stand tiles (4G): the saddle picker as tiles, each tile's picture the whole 2:1 thumbnail framed on the part"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.4=workshop slot-next", "5.8=workshop slot-next", "6.2=workshop slot-next", "6.6=workshop slot-next", "7.0=workshop slot-next", "7.8=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page saddle"]
 shot = 24
 pick = false
 
@@ -5829,7 +5829,7 @@ pick = false
 name = "fix-stand-tiles-crankset"
 description = "Bike stand tiles (4G): the crankset picker as tiles, the drivetrain thumbnails without the wheels, square on from the drive side"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.8=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page crankset"]
 shot = 24
 pick = false
 
@@ -5837,7 +5837,7 @@ pick = false
 name = "fix-stand-tiles-cassette"
 description = "Bike stand tiles (4G): the cassette picker as tiles, the drivetrain thumbnails without the wheels, square on from the drive side"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.4=workshop slot-next", "6.2=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page cassette"]
 shot = 24
 pick = false
 
@@ -5845,7 +5845,7 @@ pick = false
 name = "fix-stand-tiles-chain"
 description = "Bike stand tiles (4G): the chain picker as tiles, the drivetrain thumbnails without the wheels, square on from the drive side"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.4=workshop slot-next", "5.8=workshop slot-next", "6.6=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page chain"]
 shot = 24
 pick = false
 
@@ -5955,7 +5955,7 @@ pick = false
 name = "thumbs-dump"
 description = "Bike stand thumbnails (4G): every slot's part thumbnail of the road bike (stock and each fitting variant) saved as PNG into test-output/thumbs/dump/ (thumbs.dump, after the groupset tiles warmed the pipelines), the framing checked per slot"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5=workshop select", "10=thumbs.dump test-output/thumbs/dump", "10=thumbs.dump test-output/thumbs/dump --profile mtb", "10=thumbs.dump test-output/thumbs/dump --profile tt"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page groupset", "10=thumbs.dump test-output/thumbs/dump", "10=thumbs.dump test-output/thumbs/dump --profile mtb", "10=thumbs.dump test-output/thumbs/dump --profile tt"]
 shot = 60
 pick = false
 
@@ -6774,7 +6774,7 @@ name = "white-panels-stand-aero"
 description = "Regression (white panels, 2026-11-26): the red aero road bike on the workshop stand, side view – deep rims and down tube without white label panels"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 64.0\nheight_cm = 170.0\nbike = \"road-aero\"\nframe_color = \"#D9483B\"\njersey_color = \"#F2F2EE\"\n"
-at = ["2=workshop open", "2.6=workshop select"]
+at = ["2=workshop open"]
 shot = 12
 pick = false
 
@@ -6792,7 +6792,7 @@ name = "white-panels-stand-tt"
 description = "Regression (white panels, 2026-11-26): a blue time-trial bike on the stand – deep front rim and rear disc plain, no white stripes"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 82.0\nheight_cm = 188.0\nbike = \"tt\"\nframe_color = \"#1F5FBF\"\njersey_color = \"#FFB300\"\nhelmet_color = \"#1F5FBF\"\nskin = 7\n"
-at = ["2=workshop open", "2.6=workshop select"]
+at = ["2=workshop open"]
 shot = 12
 pick = false
 
@@ -6810,7 +6810,7 @@ name = "white-panels-stand-endurance-carbon"
 description = "Regression (white panels, 2026-11-26): a yellow endurance road bike with the top carbon wheels on the stand – plain deep rims, painted down tube"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Cleo Sprinter\"\n[[rider]]\nname = \"Cleo Sprinter\"\nweight_kg = 58.0\nheight_cm = 160.0\nbike = \"road\"\nframe_color = \"#E8C21A\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#111111\"\nhair_color = \"#C8A060\"\n"
-at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "3=workshop open", "3.6=workshop select"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "3=workshop open"]
 shot = 14
 pick = false
 
@@ -6819,7 +6819,7 @@ name = "white-panels-stand-gravel"
 description = "Regression (white panels, 2026-11-26): a green gravel bike on the stand – the down tube's paint unbroken"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Dov Gravel\"\n[[rider]]\nname = \"Dov Gravel\"\nweight_kg = 74.0\nheight_cm = 179.0\nbike = \"gravel\"\nframe_color = \"#3E7D4F\"\njersey_color = \"#8E24AA\"\nskin = 4\n"
-at = ["2=workshop open", "2.6=workshop select"]
+at = ["2=workshop open"]
 shot = 12
 pick = false
 
@@ -6828,7 +6828,7 @@ name = "white-panels-stand-mtb"
 description = "Regression (white panels, 2026-11-26): a purple hardtail on the stand – the down tube's paint unbroken"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Eli Trail\"\n[[rider]]\nname = \"Eli Trail\"\nweight_kg = 70.0\nheight_cm = 175.0\nbike = \"mtb\"\nframe_color = \"#7A3FA0\"\njersey_color = \"#00897B\"\nhelmet_color = \"#F2F2EE\"\n"
-at = ["2=workshop open", "2.6=workshop select"]
+at = ["2=workshop open"]
 shot = 12
 
 # The chin-strap beard on the jaw line and the stubble free of the lips
@@ -7614,7 +7614,7 @@ name = "newkit-workshop-stand"
 description = "The \"newk it\" bike on the workshop's repair stand (bought at the bench, in its livery): the black flake frame with its holographic glints fading to magenta, \"newk it\" in pink along the down tube, the unicorn on the head tube, pink inner fork and bar tape, the rims' letters"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -35", "5=workshop zoom 2"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -35", "5=workshop zoom 2"]
 shot = 9
 pick = false
 
@@ -7623,7 +7623,7 @@ name = "newkit-paint-stand-20"
 description = "The \"newk it\" bike's paint on the workshop stand, turned 20° the other way: the colour-shift pearl from another angle"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 20", "5=workshop zoom 2"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 20", "5=workshop zoom 2"]
 shot = 9
 pick = false
 
@@ -7632,7 +7632,7 @@ name = "newkit-paint-stand-90"
 description = "The \"newk it\" bike's paint on the workshop stand, turned 90° (head-on): the tubes seen at grazing angles, where the pearl turns green"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 90", "5=workshop zoom 2"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 90", "5=workshop zoom 2"]
 shot = 9
 pick = false
 
@@ -7641,7 +7641,7 @@ name = "newkit-paint-downtube"
 description = "Close-up of the \"newk it\" bike's down tube on the workshop stand where the black holographic sliver flake meets the colour-shift pearl"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -35", "5=workshop zoom 7"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -35", "5=workshop zoom 7"]
 shot = 9
 pick = false
 
@@ -7690,7 +7690,7 @@ name = "newkit-font-downtube"
 description = "Close-up of the \"newk it\" bike's down tube on the workshop stand: the pink lettering with its light outline (Gobold Uplow, baked as geometry)"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -35", "5=workshop zoom 7"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -35", "5=workshop zoom 7"]
 shot = 9
 pick = false
 
@@ -7699,7 +7699,7 @@ name = "newkit-font-rims"
 description = "The \"newk it\" bike on the workshop stand seen from the front quarter, close: the rims' lettering (pink at the front, yellow at the rear; Gobold Uplow, baked as geometry)"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -60", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -60", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -7708,7 +7708,7 @@ name = "newkit-font-rims-side"
 description = "The \"newk it\" bike on the workshop stand, turned the other way, close: the rims' lettering from the other side"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 20", "5=workshop zoom 3"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 20", "5=workshop zoom 3"]
 shot = 9
 pick = false
 
@@ -7793,7 +7793,7 @@ name = "newkit-hubs-right"
 description = "The \"newk it\" bike on the workshop stand from the right side, close: both hubs, the spokes and the down tube word"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 0", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 0", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -7802,7 +7802,7 @@ name = "newkit-hubs-left"
 description = "The \"newk it\" bike on the workshop stand from the left (disc) side, close: both hubs, the spokes and the down tube word"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 180", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 180", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -7829,7 +7829,7 @@ name = "newkit-font-photo-a"
 description = "The \"newk it\" bike on the workshop stand from the front quarter like the owner's photo: the down tube's letters and the front rim"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 150", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 150", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -7838,7 +7838,7 @@ name = "newkit-font-photo-b"
 description = "The \"newk it\" bike on the workshop stand from the front quarter like the owner's photo: the down tube's letters and the front rim"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -150", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -150", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -11173,7 +11173,7 @@ jersey_color = "#8E24AA"
 helmet_color = "#FFFFFF"
 kit = "stripes"
 """
-at = ["2=workshop open", "3=workshop zoom 3"]
+at = ["2=workshop open", "2.4=workshop room", "3=workshop zoom 3"]
 shot = 12
 
 [[scene]]
@@ -11194,7 +11194,7 @@ jersey_color = "#8E24AA"
 helmet_color = "#FFFFFF"
 kit = "stripes"
 """
-at = ["2=workshop open", "3=workshop zoom -3"]
+at = ["2=workshop open", "2.4=workshop room", "3=workshop zoom -3"]
 shot = 12
 
 [[scene]]
@@ -11215,7 +11215,7 @@ jersey_color = "#FDD835"
 helmet_color = "#212121"
 kit = "chevrons"
 """
-at = ["2=workshop open", "2.6=workshop select", "3.6=workshop orbit 200"]
+at = ["2=workshop open", "3.6=workshop orbit 200"]
 shot = 12
 
 # --- Reverse and autodrive from wild mode (spec 3.2 *Negative watts reverse*,

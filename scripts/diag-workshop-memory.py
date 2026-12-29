@@ -333,7 +333,7 @@ def main():
         if a.frames > 1:
             # At the stand (the bike close up, the floor below and right of
             # the stand in the lower half), as in the user's recording.
-            console("workshop station 3", 3000)
+            console("workshop.page bike", 3000)
             shot("stand", f"The workshop's stand: {d['rider']}'s {d['bike']} bike in {d['paint']}: {what}"
                  f"{' – ' + a.label if a.label else ''}")
             # The still workshop (no drag): its lower half – the floor

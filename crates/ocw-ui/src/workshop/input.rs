@@ -6,17 +6,14 @@
 //! | Action | Keyboard | Mouse | Gamepad | Touch |
 //! |---|---|---|---|---|
 //! | Move | arrows | hover | D-pad, left stick | – |
-//! | Confirm | Enter, Space | left click | South | tap |
-//! | Back | Esc, Backspace | right click | East | two-finger tap, ‹ Back button |
+//! | Open, choose | Enter, Space | left click | South | tap |
+//! | Back | Esc, Backspace | right click, ‹ Back | East | two-finger tap, ‹ Back |
 //! | Race number | 0 – 9, Backspace, Delete (none), ← / → held | ‹ ›, the on-screen keys | D-pad, left stick held | ‹ ›, the on-screen keys |
-//! | Bike, Clothes, Rider (a dot: the next one) | Q / E, Tab, PgUp / PgDn | click | LB / RB | tap |
-//! | Choose (focus) | arrows | hover | left stick, D-pad | – |
-//! | Go there / open | Enter | click | A | tap |
+//! | Bike, Clothes, Rider | Q / E, Tab, PgUp / PgDn | click | LB / RB | tap |
 //! | Buy, move it here | X | the button | West | the button |
 //! | Turn the camera | W A S D, I J K L, Shift + arrows | drag | right stick | one-finger drag |
 //! | Zoom | + / − | wheel | RT / LT | pinch |
 //! | Reset view | Home | – | R3 | double tap |
-//! | Cycle bikes | ← / → | – | D-pad | swipe |
 
 use bevy::input::keyboard::KeyCode;
 use bevy::input::{ButtonInput, mouse::MouseButton};
@@ -38,7 +35,8 @@ pub enum Act {
     SlotNext,
     /// The box's button (buy and fit, move it here).
     Action,
-    /// Turn the stand view (rad: yaw, pitch); with a flick's frame time.
+    /// Turn the bike, the rider or the room (rad: yaw, pitch); with a
+    /// flick's frame time.
     Orbit(Vec2, f32),
     /// Zoom steps (positive = closer).
     Zoom(f32),
@@ -47,8 +45,6 @@ pub enum Act {
     Point(Vec2),
     /// Click / tap at this position.
     Activate(Vec2),
-    /// A horizontal swipe: −1 left, +1 right (cycles the bikes).
-    Swipe(i32),
     /// Something of the open panel clicked or tapped / under the pointer
     /// (none: it left what it was on; 4T).
     Press(Target),
@@ -68,28 +64,20 @@ pub enum Act {
     NumberOk,
     /// ← / → held on the race number ([`HoldRepeat`]).
     Hold(HoldStep),
-    /// The on-screen ‹ Back button (touch mode, spec §3.2.2).
+    /// The room's on-screen ‹ Back button.
     BackButton,
-    /// Fly to station `i` of the room (`model::Station::ALL`: overview,
-    /// bike wall, stand, bench, mirror; scripts – the devices select the
-    /// stations in view).
-    Station(usize),
+    /// The whole room without the panel.
+    Room,
     /// To the photo wall (spec 14 Phase 4, 4P W-P5: `workshop photos`).
     PhotoWall,
-    /// The stand's and the room's "Dressing room ›": straight into the
-    /// dressing room (spec 4C *To the dressing room*).
-    ToDressing,
     /// The garage door's "Go Ride! 🚴🏻": out of the workshop, riding
     /// (spec 4C *Go Ride*).
     GoRide,
-    /// *My bikes* with *New bike* unfolded (from the bench, or the "+"
-    /// hook).
-    Catalogue {
-        plus: bool,
-    },
+    /// *My bikes* with *New bike* unfolded (the bench, the "+" hook).
+    Catalogue,
 }
 
-/// The device of the last meaningful input: the hint bar's glyphs.
+/// The device of the last meaningful input: a finger has no marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveInput {
     #[default]
@@ -325,7 +313,7 @@ impl Pad {
         }
     }
 
-    /// Whether anything is pressed or deflected (the hint bar's device).
+    /// Whether anything is pressed or deflected (the device in use).
     pub fn active(&self) -> bool {
         self.south
             || self.east
@@ -470,7 +458,7 @@ pub enum Touch {
     Up { id: u64, at: Vec2, t: f64 },
 }
 
-/// Tap / double tap / long press / drag / swipe / pinch / two-finger tap
+/// Tap / double tap / long press / drag / pinch / two-finger tap
 /// (spec §3.2.2 *Gesture recogniser*), pure.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Gestures {
@@ -481,9 +469,6 @@ pub struct Gestures {
     two_finger: bool,
     pinch_dist: Option<f32>,
     last_tap: Option<(Vec2, f64)>,
-    /// The last move: position and time (the swipe speed).
-    last_move: Option<(Vec2, f64)>,
-    velocity: Vec2,
 }
 
 /// Movement under this is still a tap (px; a finger on a phone wobbles).
@@ -493,8 +478,6 @@ pub const TAP_SLOP_PX: f32 = 14.0;
 /// nothing on a phone).
 pub const TAP_MAX_S: f64 = 0.45;
 pub const LONG_PRESS_S: f64 = 0.6;
-/// A drag released faster than this is a swipe (px / ms).
-pub const SWIPE_PX_MS: f32 = 0.5;
 
 impl Gestures {
     #[cfg(test)]
@@ -514,10 +497,8 @@ impl Gestures {
                     self.dragging = false;
                     self.long_pressed = false;
                     self.two_finger = false;
-                    self.velocity = Vec2::ZERO;
                 }
                 self.fingers.push((id, at, at, t));
-                self.last_move = Some((at, t));
                 if self.fingers.len() == 2 {
                     self.two_finger = true;
                     self.pinch_dist = Some(self.fingers[0].2.distance(self.fingers[1].2));
@@ -528,7 +509,7 @@ impl Gestures {
                     self.pinch_dist = None;
                 }
             }
-            Touch::Move { id, at, t } => {
+            Touch::Move { id, at, .. } => {
                 let Some(i) = self.fingers.iter().position(|f| f.0 == id) else {
                     return out;
                 };
@@ -541,13 +522,8 @@ impl Gestures {
                         }
                         if self.dragging && !self.long_pressed && !self.two_finger {
                             let d = at - prev;
-                            if let Some((p, pt)) = self.last_move {
-                                let ms = ((t - pt) * 1000.0).max(1.0) as f32;
-                                self.velocity = (at - p) / ms;
-                            }
                             out.push(Act::Orbit(Vec2::new(-d.x, d.y) * DRAG_RAD_PER_PX, 0.0));
                         }
-                        self.last_move = Some((at, t));
                     }
                     2 => {
                         let d = self.fingers[0].2.distance(self.fingers[1].2);
@@ -591,11 +567,6 @@ impl Gestures {
                         self.last_tap = Some((at, t));
                         out.push(Act::Activate(at));
                     }
-                } else if self.dragging {
-                    let v = self.velocity;
-                    if v.x.abs() > SWIPE_PX_MS && v.x.abs() > v.y.abs() * 1.5 {
-                        out.push(Act::Swipe(if v.x > 0.0 { 1 } else { -1 }));
-                    }
                 }
             }
         }
@@ -624,88 +595,6 @@ impl Gestures {
             }
         }
     }
-}
-
-/// The hint bar's text for `device` in the scene state `ctx`: the active
-/// device's two or three controls only (the user, 2026-12-01: one model
-/// for every device – turn the camera, choose an item, select it; "Drag:
-/// turn · Tap: go there", "WASD: turn · Arrows: choose · Enter: go",
-/// "R-stick: turn · L-stick: choose · Ⓐ go"). `own_back`: the scene has
-/// its own ‹ Back (off with the page's way back, the browser's `?open=`:
-/// no "‹ Back" – a tap beside goes back a step; in the room there is
-/// nothing to go back to).
-pub fn hint(device: ActiveInput, ctx: HintCtx, own_back: bool) -> String {
-    use ActiveInput::*;
-    use HintCtx::*;
-    let touch_back = if own_back {
-        "‹ Back"
-    } else {
-        "Tap beside: back"
-    };
-    // The dressing room's way back to the room (spec 4C *Back to the
-    // workshop*; the user's iPhone, 2026-12-02: "i cannot switch to the
-    // workshop from there, how should that work?").
-    let dress_back = if own_back {
-        "‹ Back: workshop"
-    } else {
-        "Tap beside: back to the workshop"
-    };
-    let parts: Vec<&str> = match (device, ctx) {
-        // (The panel says itself what it does.)
-        (_, Page) => Vec::new(),
-        (Touch, Room | Corner) => vec!["Drag: turn", "Tap: go there"],
-        (Touch, Stand) => vec!["Drag: turn", "Tap a marker", touch_back],
-        (Touch, Dress) => vec!["Drag: turn", "Tap a marker", dress_back],
-        (Touch, TryOn) => vec!["Drag: turn", touch_back],
-        (Keyboard, Room | Corner) => vec!["WASD: turn", "Arrows: choose", "Enter: go"],
-        (Keyboard, Stand) => vec!["WASD: turn", "Arrows: choose", "Enter: open"],
-        (Keyboard, Dress) => vec!["WASD: turn", "Arrows, Enter: open", "Esc: workshop"],
-        (Keyboard, TryOn) => vec!["WASD: turn", "Esc: back"],
-        (Mouse, Room | Corner) => vec!["Drag: turn", "Click: go there"],
-        (Mouse, Stand) => vec!["Drag: turn", "Click a marker"],
-        (Mouse, Dress) => vec!["Click a marker", "Right click: workshop"],
-        (Mouse, TryOn) => vec!["Drag: turn", "Right click: back"],
-        (Gamepad, Room | Corner) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ go"],
-        (Gamepad, Stand) => vec!["R-stick: turn", "L-stick: choose", "Ⓐ open"],
-        (Gamepad, Dress) => vec!["R-stick: turn", "L-stick, Ⓐ: open", "Ⓑ workshop"],
-        (Gamepad, TryOn) => vec!["R-stick: turn", "Ⓑ back"],
-    };
-    parts.join(" · ")
-}
-
-/// The hint bar's text in the start room (spec 3.2.8): [`hint`], and every
-/// view says how it is left – in the room itself the way back to the list.
-/// Touch has the ‹ Back button for it.
-pub fn start_room_hint(device: ActiveInput, ctx: HintCtx) -> String {
-    use ActiveInput::*;
-    use HintCtx::*;
-    let parts = match (device, ctx) {
-        (Keyboard, Room) => ["WASD: turn", "Arrows, Enter: go", "Esc: list"],
-        (Keyboard, Corner) => ["WASD: turn", "Arrows, Enter: go", "Esc: back"],
-        (Keyboard, Stand) => ["WASD: turn", "Arrows, Enter: open", "Esc: back"],
-        (Mouse, Room) => ["Drag: turn", "Click: go there", "Right click: list"],
-        (Mouse, Corner) => ["Drag: turn", "Click: go there", "Right click: back"],
-        (Mouse, Stand) => ["Drag: turn", "Click a marker", "Right click: back"],
-        (Gamepad, Room) => ["R-stick: turn", "L-stick, Ⓐ: go", "Ⓑ list"],
-        (Gamepad, Corner) => ["R-stick: turn", "L-stick, Ⓐ: go", "Ⓑ back"],
-        (Gamepad, Stand) => ["R-stick: turn", "L-stick, Ⓐ: open", "Ⓑ back"],
-        _ => return hint(device, ctx, true),
-    };
-    parts.join(" · ")
-}
-
-/// Which hints apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HintCtx {
-    Room,
-    Stand,
-    /// The panel is open (4T).
-    Page,
-    Corner,
-    /// The character editor (rider hotspots, slots, turning the rider).
-    Dress,
-    /// *Try on the bike*.
-    TryOn,
 }
 
 #[cfg(test)]
@@ -770,24 +659,6 @@ mod tests {
         // Bike, Clothes, Rider: Tab the next, Shift+Tab the previous.
         assert_eq!(k(&[KeyCode::Tab]), vec![Act::SlotNext]);
         assert_eq!(k(&[KeyCode::ShiftLeft, KeyCode::Tab]), vec![Act::SlotPrev]);
-    }
-
-    /// The dressing room's hints name every device's way back to the room.
-    #[test]
-    fn the_dressing_rooms_hints_name_the_way_back() {
-        for (device, words) in [
-            (ActiveInput::Keyboard, "Esc: workshop"),
-            (ActiveInput::Gamepad, "Ⓑ workshop"),
-            (ActiveInput::Mouse, "Right click: workshop"),
-            (ActiveInput::Touch, "‹ Back: workshop"),
-        ] {
-            assert!(
-                hint(device, HintCtx::Dress, true).contains(words),
-                "{device:?}"
-            );
-            // No tab strip any more: the hints never send the rider to one.
-            assert!(!hint(device, HintCtx::Dress, true).contains("a tab"));
-        }
     }
 
     #[test]
@@ -1037,14 +908,13 @@ mod tests {
     }
 
     #[test]
-    fn touch_drag_orbits_and_a_fast_one_swipes() {
+    fn a_drag_turns_and_its_end_does_nothing_more() {
         let mut g = Gestures::default();
         g.event(down(1, 100.0, 0.0));
         let a = g.event(mv(1, 130.0, 0.05));
         assert!(matches!(a[0], Act::Orbit(d, _) if d.x < 0.0), "{a:?}");
         g.event(mv(1, 250.0, 0.1));
-        assert_eq!(g.event(up(1, 260.0, 0.12)), vec![Act::Swipe(1)]);
-        // A slow drag is no swipe.
+        assert_eq!(g.event(up(1, 260.0, 0.12)), vec![], "also a fast one");
         g.event(down(1, 500.0, 1.0));
         g.event(mv(1, 520.0, 1.2));
         g.event(mv(1, 540.0, 1.4));
@@ -1103,89 +973,5 @@ mod tests {
         for id in [1, 2, 3] {
             assert_eq!(g.event(up(id, 100.0, 2.1)), vec![]);
         }
-    }
-
-    /// In the start room no view leaves the rider without a word for the
-    /// way back; touch has its button.
-    #[test]
-    fn the_start_room_says_the_way_back() {
-        use HintCtx::*;
-        for (device, back) in [
-            (ActiveInput::Keyboard, "Esc: "),
-            (ActiveInput::Mouse, "Right click: "),
-            (ActiveInput::Gamepad, "Ⓑ "),
-        ] {
-            for ctx in [Room, Stand, Corner, Dress, TryOn] {
-                let h = start_room_hint(device, ctx);
-                assert!(h.contains(back), "{device:?} {ctx:?}: {h}");
-                assert!(h.split(" · ").count() <= 3, "{h}");
-            }
-            assert!(start_room_hint(device, Room).ends_with("list"));
-        }
-        assert_eq!(
-            start_room_hint(ActiveInput::Touch, Room),
-            hint(ActiveInput::Touch, Room, true)
-        );
-    }
-
-    #[test]
-    fn hints_follow_the_device() {
-        // Two or three controls of the device in use (the user,
-        // 2026-12-01): turn, choose, go.
-        assert_eq!(
-            hint(ActiveInput::Keyboard, HintCtx::Room, true),
-            "WASD: turn · Arrows: choose · Enter: go"
-        );
-        assert_eq!(
-            hint(ActiveInput::Gamepad, HintCtx::Room, true),
-            "R-stick: turn · L-stick: choose · Ⓐ go"
-        );
-        assert_eq!(
-            hint(ActiveInput::Touch, HintCtx::Room, true),
-            "Drag: turn · Tap: go there"
-        );
-        assert_eq!(
-            hint(ActiveInput::Mouse, HintCtx::Room, true),
-            "Drag: turn · Click: go there"
-        );
-        for device in [
-            ActiveInput::Keyboard,
-            ActiveInput::Mouse,
-            ActiveInput::Gamepad,
-            ActiveInput::Touch,
-        ] {
-            for ctx in [
-                HintCtx::Room,
-                HintCtx::Stand,
-                HintCtx::Corner,
-                HintCtx::Dress,
-                HintCtx::TryOn,
-            ] {
-                let n = hint(device, ctx, true).split(" · ").count();
-                assert!((1..=3).contains(&n), "{device:?} {ctx:?}");
-            }
-        }
-        // The open panel says itself what it does.
-        assert!(hint(ActiveInput::Touch, HintCtx::Page, true).is_empty());
-        // The page has the way back (`?open=`): no "‹ Back" anywhere.
-        for ctx in [
-            HintCtx::Room,
-            HintCtx::Stand,
-            HintCtx::Corner,
-            HintCtx::Dress,
-            HintCtx::TryOn,
-        ] {
-            let h = hint(ActiveInput::Touch, ctx, false);
-            assert!(!h.contains("Back"), "{ctx:?}: {h}");
-        }
-        assert!(hint(ActiveInput::Touch, HintCtx::Stand, true).contains("‹ Back"));
-        assert!(hint(ActiveInput::Touch, HintCtx::Stand, false).contains("Tap beside: back"));
-        assert!(!hint(ActiveInput::Touch, HintCtx::Room, false).contains("beside"));
-        // The dressing room says how to get back to the workshop (the
-        // user's iPhone, 2026-12-02).
-        assert!(
-            hint(ActiveInput::Touch, HintCtx::Dress, false)
-                .contains("Tap beside: back to the workshop")
-        );
     }
 }
