@@ -1304,7 +1304,7 @@ mod tests {
         frames(&mut app, 3);
         let label = |app: &App| {
             let s = app.world().resource::<ocw_ui::workshop::WorkshopState>();
-            ocw_ui::workshop::balance_label(s, s.wallet.balance("Rider"))
+            ocw_ui::workshop::whose_hearts(s)
         };
         assert!(label(&app).contains("connecting"), "{}", label(&app));
         // The backend's answer (a fetch() in the page).
@@ -1332,7 +1332,7 @@ mod tests {
                 .wallet
                 .is_account()
         );
-        assert_eq!(label(&app), "5,000 ♥ · account");
+        assert_eq!(label(&app), "account");
         run(&mut app, "workshop open");
         assert!(
             app.world()
@@ -1347,9 +1347,23 @@ mod tests {
         let log = run(&mut app, "workshop.buy wheels.road-alloy.mid");
         assert!(log.contains("sent to your account"), "{log}");
         frames(&mut app, 3);
+        assert_eq!(label(&app), "account (saving …)");
+        // Every answer gets lost: sent again with the same key, then said.
+        for _ in 0..2000 {
+            frames(&mut app, 1);
+            let mut i = ws.lock();
+            if i.acting {
+                i.acted("acc-dora", Err((true, "down".into())), 2);
+            }
+        }
+        let keys = ws.lock().keys.clone();
+        assert!(
+            keys.len() == 3 && keys.iter().all(|k| *k == keys[0]),
+            "{keys:?}"
+        );
         let log = app.world().resource::<ConsoleState>().log().join("\n");
-        assert!(log.contains("needs the browser"), "{log}");
-        assert_eq!(label(&app), "5,000 ♥ · account, offline (read-only)");
+        assert!(log.contains("No answer from your account"), "{log}");
+        assert_eq!(label(&app), "account, offline (read-only)");
     }
 
     #[test]

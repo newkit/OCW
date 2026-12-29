@@ -161,6 +161,8 @@ pub enum BlockView {
     },
     /// Buttons across the page (repairs).
     Buttons(Vec<ButtonView>),
+    /// Small lines that only say something.
+    Lines(Vec<String>),
     /// The line that unfolds what follows it.
     Fold { label: String, open: bool },
 }
@@ -278,6 +280,7 @@ impl PageView {
                 BlockView::Value { group, value, .. } => add(Target::Value(*group), value),
                 BlockView::Buttons(l) => l.iter().for_each(|b| add(b.target, &b.label)),
                 BlockView::Fold { label, .. } => add(Target::More, label),
+                BlockView::Lines(_) => {}
             }
         }
         for b in self.buy.iter().flat_map(|b| &b.buttons).chain(&self.extra) {
@@ -334,6 +337,19 @@ const WORD_FONT: f32 = 12.0;
 const PAGE_SIDE: [f32; 2] = [13.0, 9.0];
 const GAP: f32 = 4.0;
 const MORE_FONT: f32 = 11.5;
+const LINES_FONT: f32 = 12.0;
+/// The hearts on the panel and in the room.
+const HEARTS_FONT: f32 = 16.0;
+
+/// Their size in a window of `size` (logical px): the panel's parts grow
+/// with a wide window's height, on a phone they stay.
+pub fn hearts_px(size: Vec2) -> f32 {
+    if on_phone(size) {
+        HEARTS_FONT
+    } else {
+        HEARTS_FONT * size.y / 720.0
+    }
+}
 
 fn letters(width: f32, font: f32) -> usize {
     (width / (font * LETTER)) as usize
@@ -1072,7 +1088,7 @@ fn draw_page(
                     } else {
                         h.spawn(Node::default());
                     }
-                    h.spawn((Text::new(&p.hearts), u.font(16.0), TextColor(HEARTS)));
+                    h.spawn((Text::new(&p.hearts), u.font(HEARTS_FONT), TextColor(HEARTS)));
                 });
                 tabs(c, u, p, 36.0);
                 rows(c, u, p, 64.0);
@@ -1131,7 +1147,7 @@ fn hearts_chip(c: &mut ChildSpawnerCommands, u: Px, hearts: &str) {
             ..default()
         },
         BackgroundColor(PANEL.with_alpha(0.9)),
-        children![(Text::new(hearts), u.font(16.0), TextColor(HEARTS))],
+        children![(Text::new(hearts), u.font(HEARTS_FONT), TextColor(HEARTS))],
     ));
 }
 
@@ -1700,6 +1716,11 @@ fn block(
             for b in l {
                 c.spawn(Node::default())
                     .with_children(|c| wide_button(c, u, b, fit.value, face(fit.value)));
+            }
+        }
+        BlockView::Lines(l) => {
+            for t in l {
+                c.spawn((Text::new(t), u.font(LINES_FONT), TextColor(DIM)));
             }
         }
         BlockView::Fold { label, open } => {

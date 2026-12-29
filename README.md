@@ -1662,17 +1662,27 @@ after. Paint is free. **Leaving the workshop applies the bike** at once in
 free ride and outside events (in an event: when it is over, from the next
 start); the server answers with the effect it applied.
 
-**The bench: new bikes and spare parts (spec §14 Phase 4, 4D).** The
-page *My bikes*, the first row of the *Bike* list (in the room also the
-workbench and the **"+"** hook at the end of the wall):
+**My bikes (spec §14 Phase 4, 4D, 4T).** The first row of the *Bike* list
+(in the room also the workbench and the **"+"** hook at the end of the wall)
+is the one place for everything around your garage: your bikes – a press puts
+one on the stand –, the bike on the stand in numbers (weight, CdA, Crr), whose
+hearts are counted, and
+- **Parts that are spare or on another bike**: *Fit it* or *Move it here*;
+  one that does not fit this bike can still be sold.
+- **Repairs**: *Repair all*, or one broken part alone.
 - **New bikes** by type and tier, cheapest first, with the base parts (entry
   tier) or as a complete build (mid-tier gear set and wheels, or the nearest
   tier the shop has) at the sum of the prices, on a new hook. The wall takes
   up to 24 bikes.
 - **Spare framesets** can hang on a new hook as a bike.
-- **Selling a whole bike** refunds the frameset and its parts by their
-  rules (full price before the first kilometre, half after). Starter bikes
-  and your last bike cannot be sold.
+- **Selling** a part or a whole bike asks first and says what goes with it,
+  what is on the bike afterwards and how many hearts you lose (full price back
+  before the first kilometre, half after). Starter bikes and your last bike
+  cannot be sold.
+
+With an account every purchase, sale and repair happens once: when an answer
+gets lost, the app asks again with the same request, and pressing again never
+pays twice.
 
 From the console: `bikes.buy FRAME` (e.g. `bikes.buy frame.road.upper`;
 `--with PART`, repeatable, for a complete build), `bikes.sell ID`,
@@ -1702,7 +1712,7 @@ bike for everyone): `event race --physics open|profile|equal`. Free ride,
 single player and time trials count the parts. The other riders see the
 parts on your bike (sent once per change, not in every snapshot). The wallet
 is local until the backend (`<data dir>/ocw/workshop.toml` and
-`hearts-ledger.jsonl`). The rider list and kit colours: `menu workshop-page`.
+`hearts-ledger.jsonl`). The rider list: `menu workshop-page`.
 
 **Clothes and rider (W4, spec §14 Phase 4, 4C, 4T).** The tabs *Clothes*
 (helmet and cap, glasses, jersey, gloves, shorts, socks, shoes) and *Rider*
@@ -3560,10 +3570,11 @@ bike rocking under them, and stop pedalling with the cranks level when they
 freewheel. Riders more than 40 m from the camera are drawn with a simpler
 model.
 
-Manage them in the in-game menu (Esc / Start): the workshop's mirror corner
-(or `menu workshop-page`) chooses the rider and opens their *Bike* page (the bike, its physics numbers, frame / jersey /
-helmet colour and kit, all with ← / →),
-*Settings → Account → Rider profiles* (or *Workshop → Edit riders*) edits them (weight, height, FTP with ← / →; add, delete),
+Manage them in the in-game menu (Esc / Start): *Settings → Account → Rider
+profiles* (or `menu workshop-page`) lists them, chooses who rides (*Ride as
+this rider*) and edits them (weight, height, FTP with ← / →; add, delete); the
+bike, its numbers, the colours and the kit are in the workshop (*My bikes*,
+*Frame & paint* with *Your colour* under *More*, *Jersey*, *Helmet & cap*);
 and the other *Settings* pages (Controls, Trainer, Audio, Display, Voice; the
 Strava account page is under *Navi → Strava*, also reachable as a tab) change the
 settings above with ← / → (D-pad) and Enter (A); Q / E (LB / RB) switch between
@@ -3849,7 +3860,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `riders.edit NAME [--weight KG] [--height CM] [--ftp W] [--rename NEW] [--no-height] [--no-ftp] [BIKE OPTIONS]` | Change a rider profile; bike options: `--bike road\|road-aero\|road-climbing\|tt\|gravel\|mtb`, `--frame-color`, `--jersey-color`, `--helmet-color` `#RRGGBB`, `--kit plain\|band\|sash` |
 | `riders.remove NAME` | Delete a rider profile |
 | `riders.select NAME` | Choose who rides (Workshop); applies from the next start |
-| `workshop [open\|close\|left\|right\|up\|down\|select\|back\|slot-next\|slot-prev\|compare\|action\|reset\|orbit DEG\|zoom STEPS\|mirror\|bench\|plus]` | Open, close or drive the workshop scene (menu: Workshop; `bench` / `plus`: the bench catalogue) |
+| `workshop [open\|close\|left\|right\|up\|down\|select\|back\|slot-next\|slot-prev\|compare\|action\|reset\|orbit DEG\|zoom STEPS\|mirror\|bench\|plus]` | Open, close or drive the workshop scene (menu: Workshop; `bench` / `plus`: *My bikes*) |
 | `workshop.ride_window on\|off` | The live ride window in the workshop |
 | `workshop.mirror on\|off` | The mirror's reflection in the changing corner (off: a direct front view) |
 | `character [--build B] [--skin N] [--face N] [--hair N] [--hair-colour #RRGGBB] [--glasses N] [--lens L] [--glasses-frame #RRGGBB\|standard]` | Your rider's character: free choices, never physics (no options: show it) |
@@ -3862,7 +3873,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `workshop.sell ITEM` | Sell a part (full price before its first ride, half after) |
 | `workshop.repair PART\|all [--bike ID]` | Repair a damaged part (`front_wheel`, `rear_wheel`, `front_tyre`, `rear_tyre`, `drivetrain`, `cockpit`, `frame`) or all of them for hearts: `ceil(price × (1 − condition) × 0.3)` |
 | `workshop.damage PART\|rider PCT [--bike ID]` | *Dev:* set a part's condition (or the injury) in the garage (tests, screenshots) |
-| `workshop.paint #RRGGBB\|carbon\|default [--bike ID]` | Paint a frame (free; `carbon`: bare carbon under a clear coat) |
+| `workshop.paint #RRGGBB\|carbon\|default [--bike ID\|--own]` | Paint a frame (free; `carbon`: bare carbon under a clear coat); `--own`: your own colour, on every bike without a paint |
 | `bikes.list` / `bikes.select ID [--now]` | Your garage / the bike on the stand (applies when the workshop closes) |
 | `bikes.buy FRAME [--with PART]...` | Buy a frameset as a new bike on a new hook (base parts); `--with`: a complete build at the sum of the prices |
 | `bikes.sell ID` | Sell a bike bought at the bench (the frameset's and its parts' refunds; not a starter bike, not the last one) |

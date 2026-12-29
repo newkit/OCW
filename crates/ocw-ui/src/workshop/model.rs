@@ -18,7 +18,7 @@
 use bevy::math::{Vec2, Vec3};
 use ocw_assets::parts::{Catalogue, Slot};
 use ocw_assets::workshop::Layout;
-use ocw_core::Rgb;
+use ocw_core::{ProfileId, Rgb};
 
 use super::camera::{self, CameraMachine, Orbit, Pose, Poses, Shot, View};
 use super::input::Act;
@@ -76,6 +76,7 @@ pub struct Ctx<'a> {
     pub character: ocw_core::Character,
     /// The rider's whole look now (the designer's start, Phase 8 T6).
     pub look: ocw_core::RiderLook,
+    pub weight_kg: f64,
     /// The standing rider's hotspots (world; [`Region::ALL`] order).
     pub rider_spots: &'a [Vec3],
     /// Whether the rider may change things here (4T).
@@ -88,6 +89,8 @@ pub struct Ctx<'a> {
     pub refused: Option<&'a str>,
     /// The account has not answered the last purchase, sale or repair yet.
     pub waiting: bool,
+    /// Whose hearts these are, where that has to be said (*My bikes*).
+    pub wallet: Option<&'a str>,
 }
 
 /// The workshop scene.
@@ -177,10 +180,10 @@ pub const GO_RIDE_THEN: &str = "menu close";
 /// exit door of the workshop room' – it shared the top left corner with
 /// the account page's "back" button before). The door is in the front
 /// wall, behind most of the room's views: there the sign hangs at the
-/// window's left edge ([`ocw_render::workshop::go_ride_dock`]), never in
+/// window's left edge ([`ocw_render::workshop::go_ride_place`]), never in
 /// the top left corner.
 pub fn go_ride_point(pose: &camera::Pose, layout: &Layout, size: Vec2) -> Vec2 {
-    door_point(pose, layout, size).unwrap_or_else(|| ocw_render::workshop::go_ride_dock(size))
+    ocw_render::workshop::go_ride_place(size, door_point(pose, layout, size))
 }
 
 /// The door's sign on the window, if the door is in the picture.
@@ -1074,6 +1077,9 @@ impl Workshop {
     /// The parts' models and paint to show on the stand bike: what is on
     /// it, with what is tried on in its slot.
     pub fn stand_look(&self, ctx: &Ctx) -> (Vec<String>, Option<Rgb>) {
+        if let Some((_, models, paint)) = self.new_on_stand(ctx) {
+            return (models, paint);
+        }
         let Some(bike) = self.stand_bike(ctx.garage) else {
             return (Vec::new(), None);
         };
@@ -1092,6 +1098,9 @@ impl Workshop {
                 None
             }
             Some(What::Part(id)) => part(id),
+            Some(What::Item(i)) => (ctx.garage.item(*i))
+                .and_then(|i| part(&i.part))
+                .filter(|p| p.slot != Slot::Frame && super::wallet::fits(p, bike)),
             Some(What::GearSetsCrank) => self.gear_sets_crank(ctx),
             _ => None,
         };
@@ -1105,6 +1114,40 @@ impl Workshop {
 
 fn inside(r: Rect, at: Vec2) -> bool {
     at.x >= r.0.x && at.x <= r.1.x && at.y >= r.0.y && at.y <= r.1.y
+}
+
+impl Workshop {
+    /// The bike a rider looks at before it is theirs – a new one with the
+    /// parts it comes with, or a spare frame with the basic ones – stands
+    /// on the stand in place of their own.
+    pub fn new_on_stand(&self, ctx: &Ctx) -> Option<(ProfileId, Vec<String>, Option<Rgb>)> {
+        let open = self.page.as_ref()?;
+        let (frame, extra) = match open.shown()? {
+            What::NewBike(id) => {
+                let f = ctx.cat.get(id)?;
+                let with = if open.full_build {
+                    super::bench::complete_build(ctx.cat, f)
+                } else {
+                    Vec::new()
+                };
+                (f, with)
+            }
+            What::SpareFrame(i) => (ctx.cat.get(&ctx.garage.item(*i)?.part)?, Vec::new()),
+            _ => return None,
+        };
+        let profile = frame.profile?;
+        let models = Slot::ALL
+            .into_iter()
+            .filter_map(|s| match s {
+                Slot::Frame => Some(frame),
+                s => (extra.iter().copied().find(|p| p.slot == s))
+                    .or_else(|| ctx.cat.base(s, profile.bike())),
+            })
+            .map(|p| p.model.clone())
+            .collect();
+        let paint = ocw_assets::livery::default_paint(&frame.model);
+        Some((profile, models, paint))
+    }
 }
 
 /// The view a drag turns freely: the room.
@@ -1199,12 +1242,14 @@ pub(crate) mod tests {
                 boxes,
                 character: self.look.character,
                 look: self.look,
+                weight_kg: 75.0,
                 rider_spots: &self.spots,
                 access: self.access,
                 undo: self.undo,
                 offer: self.offer.as_ref().map(|(s, u)| (s.as_str(), *u)),
                 refused: self.refused.as_deref(),
                 waiting: self.waiting,
+                wallet: None,
             }
         }
 
@@ -2177,6 +2222,12 @@ pub(crate) mod tests {
         let at = go_ride_point(&pose, &world.layout, size);
         assert!(go_ride_hit(&pose, &world.layout, size, at));
         assert!(!go_ride_hit(&pose, &world.layout, size, size / 2.0));
+        // On an upright phone it is at the bottom, whatever the camera
+        // sees: off every bike.
+        let phone = Vec2::new(390.0, 844.0);
+        let low = go_ride_point(&pose, &world.layout, phone);
+        assert_eq!(low.x, phone.x / 2.0);
+        assert!(low.y > phone.y - 60.0 && low.y + 28.0 < phone.y, "{low:?}");
         assert_eq!(
             world.step(&mut w, &[Act::Activate(at)]),
             ride,

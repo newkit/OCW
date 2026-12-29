@@ -1,8 +1,8 @@
 //! The `character` console command of both apps (spec §2.6, §14 Phase 4,
 //! 4C and 4N; B6: one definition, the apps apply it – the desktop saves
 //! the rider profile and sends the look, the browser's anonymous rider
-//! gets the locked mirror's answer, Phase 10 Q5). The rows of the menu's
-//! character pages (`ocw_client::menu::character`) are lines of it.
+//! gets the locked mirror's answer, Phase 10 Q5). The choices of the
+//! workshop's page *You* (`crate::workshop::order`) are lines of it.
 //!
 //! Every shape can be chosen whatever weight and height say (4N Q23);
 //! `--match-weight` takes the shape they propose. Looks only, never
@@ -10,8 +10,6 @@
 
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use ocw_client::menu::character as editor;
-use ocw_client::menu::pages as sub;
 use ocw_core::character::{self as ch, Age, BEARDS, GLASSES, MOUSTACHES, SKIN_TONES};
 use ocw_core::{BaseBody, BodyShape, Character, Rgb};
 
@@ -372,183 +370,6 @@ pub fn apply(
     Ok(())
 }
 
-/// The character editor's live view (spec §14 Phase 4, 4N *Visual
-/// editor*; both apps): while a character page of the menu is open the
-/// panel is docked at the side (`MenuView::side`), the camera turns to the
-/// rider's front – close on the face for face, hair and age, the whole
-/// rider for the body – and on a tile page the rider shows the focused
-/// tile at once (no apply step); leaving the editor puts the camera back
-/// and the rider shows its saved character again.
-pub struct CharacterEditorPlugin;
-
-impl Plugin for CharacterEditorPlugin {
-    fn build(&self, app: &mut App) {
-        crate::configure_sets(app);
-        app.init_resource::<SavedOrbit>().add_systems(
-            Update,
-            (preview_focused_tile, frame_the_rider).in_set(crate::ViewExtrasSet),
-        );
-    }
-}
-
-/// The open menu page and its focus, if the menu is open.
-fn open_page(world: &World) -> Option<(ocw_client::menu::model::Page, usize)> {
-    let state = world.get_resource::<crate::menu::MenuState>()?;
-    let m = &state.menu;
-    if !m.is_open() {
-        return None;
-    }
-    m.page().map(|p| (p, m.focus()))
-}
-
-/// The editor page open now (a character page of Workshop → Character).
-pub fn editor_page(world: &World) -> Option<(sub::Page, usize)> {
-    match open_page(world)? {
-        (ocw_client::menu::model::Page::Sub(p), focus) if editor::is_editor_page(p) => {
-            Some((p, focus))
-        }
-        _ => None,
-    }
-}
-
-/// The character the rider beside the panel shows (`None`: the saved
-/// one): the focused tile's on a tile page.
-pub fn previewed(world: &World) -> Option<Character> {
-    let (sub::Page::CharacterPick(attr), focus) = editor_page(world)? else {
-        return None;
-    };
-    let hooks = world
-        .get_resource::<crate::menu::MenuHooks>()
-        .copied()
-        .unwrap_or_default();
-    let rider = (hooks.riders)(world).map_or_else(
-        ocw_client::riders::Rider::default,
-        ocw_client::riders::Riders::active,
-    );
-    editor::preview(attr, focus, &rider)
-}
-
-/// Whether the editor shows the bare head now (spec §14 Phase 4, 4N Q28:
-/// the face, hair, facial-hair and glasses pages – the helmet comes off;
-/// back on for the body and the editor's first page, and on leaving).
-pub fn helmet_off(world: &World) -> bool {
-    editor_page(world).is_some_and(|(p, _)| frames_the_face(p))
-}
-
-fn preview_focused_tile(world: &mut World) {
-    let bare = helmet_off(world);
-    if let Some(mut view) = world.get_resource_mut::<ocw_render::RideView>()
-        && let Some(r) = view.riders.iter_mut().find(|r| r.is_local)
-    {
-        let off = ocw_render::thumbs::HELMET_OFF;
-        let has = r.parts.iter().any(|p| p == off);
-        if bare && !has {
-            r.parts.push(off.to_string());
-        } else if !bare && has {
-            r.parts.retain(|p| p != off);
-        }
-    }
-    let Some(c) = previewed(world) else {
-        return;
-    };
-    let Some(mut view) = world.get_resource_mut::<ocw_render::RideView>() else {
-        return;
-    };
-    if let Some(r) = view.riders.iter_mut().find(|r| r.is_local) {
-        let mut look = r.look.unwrap_or_default();
-        // The height stays the profile's (and the view's).
-        look.character = Character {
-            height_cm: look.character.height_cm,
-            ..c
-        };
-        if r.look != Some(look) {
-            r.look = Some(look);
-        }
-    }
-}
-
-/// The camera of the editor: in front of the rider, a little to its side
-/// (the panel covers the window's left third), the whole rider; on the
-/// face pages the close-up of [`editor_close_up`] takes over from it.
-pub fn editor_orbit(_page: sub::Page) -> ocw_render::camera::CameraOrbit {
-    ocw_render::camera::CameraOrbit {
-        yaw: std::f32::consts::PI - 0.45,
-        pitch: 0.22,
-        distance: 4.4,
-    }
-}
-
-/// Whether `page` frames the head (face and age, hair, facial hair,
-/// glasses and the other face tiles); the others frame the whole rider.
-pub fn frames_the_face(page: sub::Page) -> bool {
-    match page {
-        sub::Page::CharacterPick(a) => a.face(),
-        sub::Page::CharacterFace
-        | sub::Page::CharacterHair
-        | sub::Page::CharacterHairAge
-        | sub::Page::CharacterFacialHair
-        | sub::Page::CharacterMakeup => true,
-        _ => false,
-    }
-}
-
-/// The close-up of the head on a face page (spec §14 Phase 4, 4N: the
-/// eyes, ears, lips and the age clearly visible): straight from the front
-/// for the glasses, from a three-quarter view for the rest (the ears, the
-/// hair's side and its tail); `None`: the whole rider.
-pub fn editor_close_up(page: sub::Page) -> Option<ocw_render::camera::CloseUpShot> {
-    use ocw_render::camera::CloseUpShot;
-    frames_the_face(page).then_some(match page {
-        sub::Page::CharacterPick(editor::Attr::Glasses) => CloseUpShot::FRONT,
-        _ => CloseUpShot::THREE_QUARTER,
-    })
-}
-
-/// The camera's orbit before the editor opened (put back on leaving).
-#[derive(Resource, Default)]
-struct SavedOrbit(Option<ocw_render::camera::CameraOrbit>);
-
-/// The close-up the editor set last.
-#[derive(Resource, Default)]
-struct EditorCloseUp(Option<ocw_render::camera::CloseUpShot>);
-
-fn frame_the_rider(world: &mut World) {
-    let page = editor_page(world).map(|(p, _)| p);
-    let saved = world.get_resource::<SavedOrbit>().and_then(|s| s.0);
-    let Some(orbit) = world
-        .get_resource::<ocw_render::camera::CameraOrbit>()
-        .copied()
-    else {
-        return;
-    };
-    // Only when the editor's page changes: `camera.closeup` may set it
-    // too while the editor is closed.
-    let close = page.and_then(editor_close_up);
-    let last = world.get_resource::<EditorCloseUp>().and_then(|e| e.0);
-    if close != last {
-        world.insert_resource(EditorCloseUp(close));
-        if let Some(mut c) = world.get_resource_mut::<ocw_render::camera::CloseUp>() {
-            c.0 = close;
-        }
-    }
-    match (page, saved) {
-        (Some(p), _) => {
-            if saved.is_none() {
-                world.insert_resource(SavedOrbit(Some(orbit)));
-            }
-            let want = editor_orbit(p);
-            if orbit != want {
-                *world.resource_mut::<ocw_render::camera::CameraOrbit>() = want;
-            }
-        }
-        (None, Some(o)) => {
-            *world.resource_mut::<ocw_render::camera::CameraOrbit>() = o;
-            world.insert_resource(SavedOrbit(None));
-        }
-        (None, None) => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -561,48 +382,6 @@ mod tests {
         apply(c, &m, kg, Some(178.0))
     }
 
-    /// The camera per editor page (spec §14 Phase 4, 4N): the head in a
-    /// close-up on every face, hair, facial-hair and glasses page (from
-    /// the front for the glasses), the whole rider on the body pages and
-    /// the editor's first page.
-    #[test]
-    fn each_editor_page_frames_the_face_or_the_whole_rider() {
-        use editor::Attr;
-        use ocw_render::camera::CloseUpShot;
-        for p in [
-            sub::Page::CharacterFace,
-            sub::Page::CharacterHair,
-            sub::Page::CharacterHairAge,
-            sub::Page::CharacterFacialHair,
-            sub::Page::CharacterMakeup,
-        ] {
-            assert_eq!(
-                editor_close_up(p),
-                Some(CloseUpShot::THREE_QUARTER),
-                "{p:?}"
-            );
-        }
-        for a in Attr::ALL {
-            let want = match a {
-                Attr::Base | Attr::Shape => None,
-                Attr::Glasses => Some(CloseUpShot::FRONT),
-                _ => Some(CloseUpShot::THREE_QUARTER),
-            };
-            assert_eq!(editor_close_up(sub::Page::CharacterPick(a)), want, "{a:?}");
-        }
-        for p in [sub::Page::Character, sub::Page::CharacterBody] {
-            assert_eq!(editor_close_up(p), None, "{p:?}");
-            // The whole rider (1.8 m) in the picture from the orbit.
-            let o = editor_orbit(p);
-            let half = (ocw_render::camera::DEFAULT_FOV * 0.5).tan() * o.distance;
-            assert!(half * 2.0 > 1.9, "{p:?}");
-            assert!(o.yaw > 2.0, "in front");
-        }
-    }
-
-    /// `character --seeded N` (4S F5): the N-th show rider's look, the
-    /// profile's height kept, other options on top; show riders 0 and 1
-    /// are one woman and one man.
     #[test]
     fn the_seeded_look_of_a_show_rider() {
         use ocw_core::looks::{self, Group};

@@ -6,7 +6,6 @@
 use std::collections::BTreeSet;
 
 use ocw_assets::parts::{Catalogue, Slot};
-use ocw_client::menu::character::{self as menu_ch, Attr};
 use ocw_core::character::HAIR_STYLES;
 use ocw_core::{Finish, KitCut, ProfileId, Rgb, RiderLook};
 
@@ -58,6 +57,7 @@ fn here<'a>(g: &'a Garage, bike: &'a Bike, balance: i64) -> Here<'a> {
         garage: g,
         bike,
         look: RiderLook::default(),
+        weight_kg: 75.0,
         balance,
         access: Access::Open,
         undo: false,
@@ -193,6 +193,18 @@ fn reachable_today(g: &Garage, bike: &Bike) -> Vec<What> {
             .filter(|i| cat().get(&i.part).is_some_and(|p| p.slot == Slot::Frame))
             .map(|i| What::SpareFrame(i.id)),
     );
+    // A picker listed every part of the rider's, on whatever bike it is;
+    // for a part that does not fit here the bike it fits had to be on the
+    // stand first.
+    out.extend(
+        g.items
+            .iter()
+            .filter(|i| cat().get(&i.part).is_some_and(|p| !p.slot.is_kit()))
+            .map(|i| What::Item(i.id)),
+    );
+    // The menu's Bike page.
+    let own = std::iter::once(RiderLook::default().frame);
+    out.extend(own.chain(ocw_core::bike::PALETTE).map(What::OwnColour));
     out.extend(rows.iter().flat_map(|r| today(&r.kind, r.part.as_deref())));
     out.extend(g.bikes.iter().map(|b| What::Bike(b.id.clone())));
     out
@@ -255,6 +267,18 @@ fn everything_of_today_is_reachable_exactly_once_on_every_bike() {
                             }
                         }
                         What::GearSetsCrank => only_one(&h, Slot::Crankset, &why),
+                        // On this bike it is a choice of its row; a frame is
+                        // its bike, or makes one; the parts of a gear set
+                        // come with it.
+                        What::Item(i) => {
+                            let item = g.item(*i).unwrap();
+                            let here = g.bike_of(*i).is_some_and(|b| b.id == bike.id);
+                            let frame = cat().get(&item.part).unwrap().slot == Slot::Frame;
+                            assert!(here || frame || item.with.is_some(), "{why}");
+                        }
+                        What::OwnColour(c) => {
+                            assert_eq!(*c, RiderLook::default().frame, "{why}");
+                        }
                         _ => panic!("{why}"),
                     }
                 }
@@ -357,39 +381,121 @@ fn the_other_answer_to_q7_shows_owned_cassettes_and_chains() {
     assert!(cassettes(&collector()) > 2);
 }
 
-/// The menu's character pages have nothing the Rider tab has not.
+/// The menu had a second editor (Workshop → Character with its pages of
+/// tiles, and a rider's Bike page) until 4T stage 4. Everything a row or a
+/// tile of it could set, line by line as it sent them, is a choice of the
+/// workshop's pages: pressed, the rider looks the same.
 #[test]
-fn the_menus_character_tiles_are_on_the_rider_tab() {
+fn all_of_the_menus_second_editor_is_on_the_pages() {
+    use ocw_core::character::{self as ch, Character};
+    use ocw_core::{Age, BaseBody, BodyShape, Hairline};
+    let mut old: Vec<String> = Vec::new();
+    let mut add = |flag: &str, values: Vec<String>| {
+        assert!(!values.is_empty());
+        old.extend(values.into_iter().map(|v| format!("--{flag} {v}")));
+    };
+    let list = |names: &[&str]| -> Vec<String> {
+        let ids = (0..names.len()).map(|i| ch::list_id(names, i as u8));
+        ids.map(|i| i.to_string()).collect()
+    };
+    let makeup = |list: &[(&'static str, Rgb)]| -> Vec<String> {
+        let ids = (0..=list.len()).map(|i| ch::makeup_id(list, i as u8));
+        ids.map(|i| i.to_string()).collect()
+    };
+    let hair = || ch::HAIR_PALETTE.iter().map(|(_, c)| c.to_string());
+    let on_off = || vec!["on".to_string(), "off".into()];
+    add("body", BaseBody::ALL.map(|b| b.id().into()).into());
+    add("shape", BodyShape::ALL.map(|s| s.id().into()).into());
+    add("face", list(&ch::FACES));
+    let slider = 0..=ch::FACE_SLIDER_MALE;
+    add("face-slider", slider.map(|v| v.to_string()).collect());
+    add("age", Age::ALL.map(|a| a.id().into()).into());
+    let skins = 1..=ch::SKIN_TONES.len();
+    add("skin", skins.map(|i| i.to_string()).collect());
+    let glasses = 1..=ch::GLASSES.len();
+    add("glasses", glasses.map(|i| i.to_string()).collect());
+    let styles = 0..HAIR_STYLES.len();
+    add(
+        "hair",
+        styles.map(|i| ch::hair_id(i as u8).to_string()).collect(),
+    );
+    add("fringe", on_off());
+    add("hair-colour", hair().collect());
+    let ties = 0..ch::HAIR_TIES.len();
+    add(
+        "hair-tie",
+        ties.map(|i| ch::hair_tie_id(i as u8).to_string()).collect(),
+    );
+    add("greying", on_off());
+    let lines = Hairline::ALL.map(|h| h.id().to_string());
+    add(
+        "hairline",
+        std::iter::once("by-age".into()).chain(lines).collect(),
+    );
+    add("moustache", list(&ch::MOUSTACHES));
+    add("beard", list(&ch::BEARDS));
+    let beard = std::iter::once("hair".to_string()).chain(hair());
+    add("facial-hair-colour", beard.collect());
+    add("eyes", list(&ch::EYES));
+    add("lips", makeup(&ch::LIP_MAKEUP));
+    add("eyeliner", makeup(&ch::EYELINERS));
+    old.push("--match-weight".into());
+    assert!(old.len() > 150, "{}", old.len());
+
+    let set = |c: &Character, line: &str| -> Character {
+        let words = std::iter::once("character").chain(line.split_whitespace());
+        let m = crate::character::command()
+            .try_get_matches_from(words)
+            .unwrap_or_else(|e| panic!("{line}: {e}"));
+        let mut c = *c;
+        let height = f64::from(c.height_cm);
+        crate::character::apply(&mut c, &m, 75.0, Some(height)).unwrap();
+        c
+    };
     let w = new_rider();
     let g = w.get(ANN).unwrap();
     let h = here(g, g.active_bike(), 0);
-    let rider = ocw_client::riders::Rider::default();
-    for a in Attr::ALL {
-        let slot = match a {
-            Attr::Base => CharSlot::Body,
-            Attr::Shape => CharSlot::Shape,
-            Attr::FaceShape => CharSlot::Face,
-            Attr::Age => CharSlot::Age,
-            Attr::Skin => CharSlot::Skin,
-            Attr::Glasses => CharSlot::Glasses,
-            Attr::HairStyle => CharSlot::Hair,
-            Attr::HairColour => CharSlot::HairColour,
-            Attr::Moustache => CharSlot::Moustache,
-            Attr::Beard => CharSlot::Beard,
-            Attr::FacialColour => CharSlot::FacialHairColour,
-            Attr::FaceSlider => CharSlot::FaceSlider,
-            Attr::LipColour => CharSlot::Lips,
-            Attr::Eyeliner => CharSlot::Eyeliner,
-            Attr::HairTie => CharSlot::HairTie,
-        };
-        let pages = shown(&h);
-        let on_pages = slot
-            .choices()
-            .into_iter()
-            .filter(|f| pages.iter().any(|(_, _, c)| c.what == What::Free(*f)))
-            .count();
-        assert_eq!(on_pages, menu_ch::tiles(a, &rider).len(), "{a:?}");
+    let start = h.look.character;
+    let pressed: Vec<Character> = shown(&h)
+        .iter()
+        .filter_map(|(_, _, c)| match press(&h, c) {
+            Press::PutOn(l) => l.strip_prefix("character ").map(|l| set(&start, l)),
+            _ => None,
+        })
+        .collect();
+    for line in &old {
+        let want = set(&start, line);
+        assert!(
+            want == start || pressed.contains(&want),
+            "character {line}: on no page"
+        );
     }
+
+    // The Bike page: `riders.edit --bike, --frame-color, --jersey-color,
+    // --helmet-color, --kit`, and the bike in numbers.
+    let there: Vec<What> = shown(&h).into_iter().map(|(_, _, c)| c.what).collect();
+    for p in ProfileId::ALL {
+        let bikes = g.bikes.iter().filter(|b| b.profile() == p);
+        let mut on_page = bikes.map(|b| What::Bike(b.id.clone()));
+        assert!(on_page.any(|b| there.contains(&b)), "{p:?}");
+    }
+    for c in ocw_core::bike::PALETTE {
+        for what in [
+            What::OwnColour(c),
+            What::Colour(Field::First, Some(c)),
+            What::Colour(Field::Helmet, Some(c)),
+        ] {
+            assert!(there.contains(&what), "{what:?}");
+        }
+    }
+    for k in ocw_core::KitPattern::ALL {
+        assert!(there.contains(&What::Pattern(k)), "{k:?}");
+    }
+    let n = numbers(&h);
+    assert!(
+        n.contains(" kg · CdA 0.") && n.contains(" · Crr 0.00"),
+        "{n}"
+    );
 }
 
 /// What the plan promises of the lists: three tabs, at most seven rows, 20
@@ -623,6 +729,15 @@ fn the_lines_put_the_choice_on() {
                 Press::PutOn(l) => l,
                 Press::Try => match button(&h, &c).unwrap().does {
                     Does::Run(l) | Does::Ask(l) => l,
+                    // Another bike's part that this one cannot take.
+                    Does::Nothing if matches!(c.what, What::Item(_)) => {
+                        let What::Item(i) = c.what else {
+                            unreachable!()
+                        };
+                        let mut w = w.clone();
+                        assert!(w.equip(cat(), ANN, &bike.id, i).is_err(), "{c:?}");
+                        continue;
+                    }
                     d => panic!("{c:?}: {d:?}"),
                 },
                 Press::Nothing | Press::Page => continue,
@@ -644,6 +759,7 @@ fn the_lines_put_the_choice_on() {
                     assert_eq!(after.get(ANN).unwrap().active, b);
                     continue;
                 }
+                ["workshop.paint", _, "--own"] => continue,
                 ["workshop.paint", p, "--bike", b] => {
                     after.paint(ANN, b, Rgb::parse(p)).unwrap();
                 }
@@ -677,6 +793,11 @@ fn the_lines_put_the_choice_on() {
                 }
             }
             let g2 = after.get(ANN).unwrap();
+            // (Moved here it is no longer one of the others.)
+            if let What::Item(i) = c.what {
+                assert!(g2.bike_of(i).is_some_and(|b| b.id == bike.id), "{l}");
+                continue;
+            }
             let h2 = here(g2, g2.bike(&bike.id).unwrap(), 0);
             let now = choices(&h2, group)
                 .into_iter()
@@ -913,6 +1034,192 @@ fn everything_owned_can_be_sold() {
     assert_eq!(g.bikes.len(), ProfileId::ALL.len());
 }
 
+fn item_id(c: &Choice) -> u32 {
+    match c.what {
+        What::Item(i) => i,
+        _ => panic!("{c:?}"),
+    }
+}
+
+/// *My bikes*: the parts that are spare or on another bike are there, moved
+/// or fitted with the button – never with the press –, and a sale says what
+/// goes and what is lost before it asks for the answer.
+#[test]
+fn my_bikes_moves_parts_and_says_what_a_sale_loses() {
+    let mut w = new_rider();
+    w.grant(ANN, 20_000);
+    w.buy(cat(), ANN, "road", "wheels.road-alloy.mid").unwrap();
+    w.buy(cat(), ANN, "road", "groupset.road-mech.mid").unwrap();
+    let wheels = item_of(&w, "wheels.road-alloy.mid");
+    let others = |w: &Wallet, bike: &str| {
+        let g = w.get(ANN).unwrap();
+        choices(&here(g, g.bike(bike).unwrap(), 0), GroupId::OtherParts)
+    };
+    assert!(others(&w, "road").is_empty(), "all are on it");
+    {
+        let g = w.get(ANN).unwrap();
+        let h = here(g, g.bike("road-climbing").unwrap(), 0);
+        let all = others(&w, "road-climbing");
+        assert_eq!(all.len(), 2, "the gear set's own parts go with it: {all:?}");
+        let c = all.iter().find(|c| c.what == What::Item(wheels)).unwrap();
+        assert_eq!(press(&h, c), Press::Try);
+        assert_eq!(place(&h, c).unwrap(), "Now on: Road - standard");
+        let b = button(&h, c).unwrap();
+        assert_eq!(b.label, "Move it here");
+        let line = format!("workshop.equip {wheels} --bike road-climbing");
+        assert_eq!(b.does, Does::Run(line));
+        assert_eq!(
+            compare(&h, c),
+            find_part(&h, "wheels.road-alloy.mid"),
+            "compared like any other part"
+        );
+        assert_eq!(
+            lost(&h, c),
+            [
+                "Road - standard gets its basic part back.",
+                "You get back all you paid, 600 ♥."
+            ]
+        );
+        // On a bike it does not fit it is only sold.
+        let h = here(g, g.bike("folding").unwrap(), 0);
+        let c = others(&w, "folding");
+        let c = c.iter().find(|c| c.what == What::Item(wheels)).unwrap();
+        let b = button(&h, c).unwrap();
+        assert_eq!((b.label.as_str(), b.does), ("Does not fit", Does::Nothing));
+        assert!(sell(&h, c).is_some());
+        // The gear set: what came with it goes too.
+        let set = What::Part("groupset.road-mech.mid".into());
+        let h = here(g, g.bike("road").unwrap(), 0);
+        let c = choices(&h, GroupId::Part(Slot::Groupset));
+        let c = c.iter().find(|c| c.what == set).unwrap();
+        let l = lost(&h, c);
+        assert_eq!(l[0], "Its crank, cassette and chain go with it.");
+        assert_eq!(l[1], "Road - standard gets its basic parts back.");
+    }
+    // Off the bike it is spare: the button fits it.
+    w.unequip(ANN, "road", Slot::Wheels).unwrap();
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.bike("road").unwrap(), 0);
+    let c = &others(&w, "road")[0];
+    assert_eq!(word(&h, c).0, "yours");
+    assert_eq!(button(&h, c).unwrap().label, "Fit it");
+    assert_eq!(lost(&h, c), ["You get back all you paid, 600 ♥."]);
+    // Ridden, it gives half.
+    let mut w = w;
+    let g = w.garage(ANN, ProfileId::Road);
+    g.items
+        .iter_mut()
+        .find(|i| i.id == wheels)
+        .unwrap()
+        .ridden_m = 1.0e6;
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.bike("road").unwrap(), 0);
+    let l = lost(&h, &others(&w, "road")[0]);
+    assert!(
+        l[0].starts_with("You paid 600 ♥ and lose ") && l[0].contains("half"),
+        "{l:?}"
+    );
+    // A bike: every part on it is named.
+    let id = w
+        .buy_bike(cat(), ANN, "frame.gravel.upper", &[])
+        .unwrap()
+        .bike;
+    w.buy(cat(), ANN, &id, "pedals.spd.mid")
+        .or_else(|_| {
+            let g = w.get(ANN).unwrap().clone();
+            let b = g.bike(&id).unwrap();
+            let p = cat()
+                .parts
+                .iter()
+                .find(|p| p.hearts > 0 && p.slot == Slot::Wheels && super::wallet::fits(p, b));
+            w.buy(cat(), ANN, &id, &p.unwrap().id)
+        })
+        .unwrap();
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.bike("road").unwrap(), 0);
+    let c = choices(&h, GroupId::Bikes);
+    let c = c.iter().find(|c| c.what == What::Bike(id.clone())).unwrap();
+    let l = lost(&h, c);
+    assert!(l[0].starts_with("With it goes: "), "{l:?}");
+    let what = ["pedals (", "wheels ("];
+    assert!(what.iter().any(|w| l[0].contains(w)), "{l:?}");
+    assert!(l[1].starts_with("You get back all you paid, "), "{l:?}");
+}
+
+/// More than one broken part: all at once, or one by one.
+#[test]
+fn my_bikes_repairs_all_or_one() {
+    use ocw_sim::damage::Part as D;
+    let mut w = new_rider();
+    let g = w.garage(ANN, ProfileId::Road);
+    let b = g.bikes.iter_mut().find(|b| b.id == "road").unwrap();
+    b.condition = [(D::ALL[0].id().to_string(), 500)].into();
+    {
+        let g = w.get(ANN).unwrap();
+        let h = here(g, g.bike("road").unwrap(), 1000);
+        assert_eq!(repairs(&h, GroupId::Bikes).len(), 1, "one: only Repair all");
+        // From another bike the page says which one is damaged.
+        let h = here(g, g.bike("folding").unwrap(), 1000);
+        let c = choices(&h, GroupId::Bikes);
+        let c = c.iter().find(|c| c.what == What::Bike("road".into()));
+        assert_eq!(word(&h, c.unwrap()).0, "damaged");
+    }
+    let g = w.garage(ANN, ProfileId::Road);
+    let b = g.bikes.iter_mut().find(|b| b.id == "road").unwrap();
+    b.condition = D::ALL.map(|p| (p.id().to_string(), 500)).into();
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.bike("road").unwrap(), 1000);
+    let r = repairs(&h, GroupId::Bikes);
+    assert_eq!(r.len(), 1 + D::ALL.len());
+    for (d, (_, b)) in D::ALL.iter().zip(&r[1..]) {
+        let line = format!("workshop.repair {} --bike road", d.id());
+        assert_eq!(b.does, Does::Run(line));
+        assert!(b.label.starts_with("Repair the "), "{b:?}");
+    }
+}
+
+/// The menu's *Match my weight*: the shape for the rider's weight and
+/// height says so under its picture.
+#[test]
+fn the_shape_for_the_riders_weight_is_marked() {
+    let w = new_rider();
+    let g = w.get(ANN).unwrap();
+    for (kg, height) in [(48.0, 178), (75.0, 178), (110.0, 178), (75.0, 158)] {
+        let mut look = RiderLook::default();
+        look.character.height_cm = height;
+        let want = ocw_core::character::weight_shape(kg, Some(f64::from(height)));
+        // (The one that is on says that instead.)
+        look.character.shape = *ocw_core::BodyShape::ALL
+            .iter()
+            .find(|s| **s != want)
+            .unwrap();
+        let h = Here {
+            look,
+            weight_kg: kg,
+            ..here(g, g.active_bike(), 0)
+        };
+        let marked: Vec<What> = choices(&h, GroupId::Char(CharSlot::Shape))
+            .into_iter()
+            .filter(|c| word(&h, c).0 == format!("for {kg:.0} kg"))
+            .map(|c| c.what)
+            .collect();
+        assert_eq!(marked, [What::Free(Free::Shape(want))]);
+    }
+}
+
+/// The folding bike has one frame and no paint of its own: its row names the
+/// colour it has, not "None".
+#[test]
+fn the_folding_bikes_frame_row_says_its_colour() {
+    let w = new_rider();
+    let g = w.get(ANN).unwrap();
+    let h = here(g, g.bike("folding").unwrap(), 0);
+    let all = rows(&h, Tab::Bike);
+    let row = all.iter().find(|r| r.id == RowId::Frame).unwrap();
+    assert_ne!(row.now, "None");
+    assert!(row.now.chars().count() > 2, "{row:?}");
+}
+
 /// A new bike: eight framesets, basic or as a full build with its price;
 /// asked, as it cannot be undone; a full wall says so.
 #[test]
@@ -966,8 +1273,15 @@ fn a_new_bike_basic_or_full() {
         page(&account, RowId::Frame)
             .groups
             .iter()
-            .all(|g| g.id == GroupId::Paint)
+            .all(|g| matches!(g.id, GroupId::Paint | GroupId::OwnColour))
     );
+    // … but the frame on the shelf can be sold.
+    let loose = choices(&account, GroupId::OtherParts);
+    let frame = loose
+        .iter()
+        .find(|c| g.bike_of(item_id(c)).is_none() && sell(&account, c).is_some())
+        .expect("the spare frame");
+    assert_eq!(button(&account, frame).unwrap().does, Does::Nothing);
     assert_eq!(choices(&account, GroupId::NewBike).len(), 8, "sold there");
 }
 
@@ -1031,7 +1345,10 @@ fn names_are_short_words() {
                         assert!(!c.name.contains(['#', '_']), "{c:?}");
                         assert!(
                             seen.insert(c.name.clone())
-                                || matches!(c.what, What::SpareFrame(_) | What::Bike(_)),
+                                || matches!(
+                                    c.what,
+                                    What::SpareFrame(_) | What::Bike(_) | What::Item(_)
+                                ),
                             "{:?} {}: twice",
                             g.id,
                             c.name

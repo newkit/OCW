@@ -141,11 +141,6 @@ impl Plugin for MenuPlugin {
         if !app.is_plugin_added::<crate::join::JoinPlugin>() {
             app.add_plugins(crate::join::JoinPlugin);
         }
-        // Workshop → Character: the side panel's live rider (spec §14
-        // Phase 4, 4N *Visual editor*).
-        if !app.is_plugin_added::<crate::character::CharacterEditorPlugin>() {
-            app.add_plugins(crate::character::CharacterEditorPlugin);
-        }
         // World → Regions (spec 4.7.4 R-2).
         if !app.is_plugin_added::<crate::regions::RegionsPlugin>() {
             app.add_plugins(crate::regions::RegionsPlugin);
@@ -1067,16 +1062,6 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                 ocw_client::menu::calendar::status(&c, calendar_info(world), menu.focus())
             }
             (Page::Sub(sub::Page::Bindings), _, _) => crate::bindings::status(world, None),
-            // The focused tile's name under pictures without names (4N).
-            (Page::Sub(sub::Page::CharacterPick(a)), _, _) => {
-                let hooks = world
-                    .get_resource::<MenuHooks>()
-                    .copied()
-                    .unwrap_or_default();
-                let rider = (hooks.riders)(world)
-                    .map_or_else(ocw_client::riders::Rider::default, Riders::active);
-                ocw_client::menu::character::status(a, &rider, menu.focus())
-            }
             _ => String::new(),
         },
         text: menu
@@ -1134,31 +1119,11 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                 let clear = WeatherMenu::default();
                 Some(ocw_client::menu::weather::grid(weather.unwrap_or(&clear)))
             }
-            // The character editor's tiles (spec §14 Phase 4, 4N).
-            Page::Sub(sub::Page::CharacterPick(a)) => {
-                let hooks = world
-                    .get_resource::<MenuHooks>()
-                    .copied()
-                    .unwrap_or_default();
-                let rider = (hooks.riders)(world)
-                    .map_or_else(ocw_client::riders::Rider::default, Riders::active);
-                // The pictures show the rider's own kit colours and the
-                // kit it wears (spec §14 Phase 4, 4N).
-                let local = world
-                    .get_resource::<RideView>()
-                    .and_then(|v| v.riders.iter().find(|r| r.is_local));
-                let look = local.and_then(|r| r.look).unwrap_or_default();
-                let kit = local
-                    .map(|r| ocw_render::riders::kit_variants(&r.parts))
-                    .unwrap_or_default();
-                Some(ocw_client::menu::character::grid_for(
-                    a, &rider, &look, &kit,
-                ))
-            }
             _ => None,
         },
-        // The character editor: the panel at the side, the rider beside it.
-        side: matches!(page, Page::Sub(p) if ocw_client::menu::character::is_editor_page(p)),
+        // The rider's name, height and weight over the workshop: beside the
+        // rider, like the workshop's panel (4T).
+        side: menu.over_workshop() && page == Page::Sub(sub::Page::OwnRider),
         // The rider list's unicorns and damage dots (13E, 12F); the
         // warning dot on a binding in conflict (M9).
         marks: match (page, rider_list) {
@@ -1353,6 +1318,23 @@ mod tests {
         app
     }
 
+    /// The key hint of *Name, height, weight* beside the rider is one line
+    /// (it broke inside "Esc/B"), on a phone too.
+    #[test]
+    fn the_hint_beside_the_rider_is_one_line() {
+        use ocw_render::menu::{HINT_VH, side_content_width_vh, wrapped_lines};
+        let hint = ocw_client::menu::hint(Page::Sub(sub::Page::OwnRider), 1, 2);
+        for (w, h) in [
+            (1280.0, 720.0),
+            (1024.0, 768.0),
+            (844.0, 390.0),
+            (390.0, 844.0),
+        ] {
+            let room = side_content_width_vh(w / h);
+            assert_eq!(wrapped_lines(&hint, room, HINT_VH), 1, "{w} x {h}: {hint}");
+        }
+    }
+
     fn tap(app: &mut App, key: KeyCode) {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -1366,38 +1348,6 @@ mod tests {
 
     fn view(app: &App) -> MenuView {
         app.world().resource::<MenuView>().clone()
-    }
-
-    /// Workshop → Character (spec §14 Phase 4, 4N N10): the same pages and
-    /// rows in both apps (one model, B6), each change a `character` line.
-    #[test]
-    fn the_character_pages_are_the_same_in_both_apps() {
-        let desktop = app(Platform::Desktop);
-        let browser = app(Platform::Browser);
-        let workshop = sub_rows(browser.world(), sub::Page::Workshop);
-        // Its Character row opens the dressing room in both apps (4C
-        // *Dressing room*, v7.96: one place for the rider's look).
-        for world in [desktop.world(), browser.world()] {
-            assert!(
-                sub_rows(world, sub::Page::Workshop)
-                    .iter()
-                    .any(|r| r.confirm == Some(sub::Activate::Run(sub::DRESSING_ROOM_LINE.into()))),
-                "the Workshop page's Character row opens the dressing room"
-            );
-        }
-        let _ = workshop;
-        for page in std::iter::once(sub::Page::Character).chain(ocw_client::menu::character::PAGES)
-        {
-            let d = sub_rows(desktop.world(), page);
-            let b = sub_rows(browser.world(), page);
-            assert!(!d.is_empty(), "{page:?}");
-            assert_eq!(d, b, "{page:?}");
-            for r in &d {
-                for line in [&r.left, &r.right].into_iter().flatten() {
-                    assert!(line.starts_with("character "), "{page:?}: {line}");
-                }
-            }
-        }
     }
 
     /// Settings → Devices: the rows from the app's devices (spec 3.2.1

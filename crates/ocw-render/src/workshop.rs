@@ -614,12 +614,16 @@ pub fn go_ride_sign(layout: &ocw_assets::workshop::Layout) -> Vec3 {
     Vec3::new(c.x, c.y + size.y * 0.15, c.z)
 }
 
-/// Where the sign hangs when the door is not in the picture (logical px,
-/// its middle): at the left edge, a quarter down – clear of the top left
-/// corner (the account page's back button), the hearts and the edge
-/// buttons.
-pub fn go_ride_dock(size: Vec2) -> Vec2 {
-    Vec2::new(size.x * 0.02 + 110.0, size.y * 0.28)
+/// Where the sign hangs (logical px, its middle): on the door where that is
+/// in the picture (`door`), else at the left edge, a quarter down – clear of
+/// the top left corner (the account page's back button), the hearts and the
+/// edge buttons. In an upright window the bikes are at both places: at the
+/// bottom, on the floor.
+pub fn go_ride_place(size: Vec2, door: Option<Vec2>) -> Vec2 {
+    if size.y > size.x {
+        return Vec2::new(size.x * 0.5, size.y - 44.0);
+    }
+    door.unwrap_or_else(|| Vec2::new(size.x * 0.02 + 110.0, size.y * 0.28))
 }
 
 /// The garage door's roller-shutter grey, its slats a little lighter.
@@ -1490,7 +1494,7 @@ fn draw_ui(
     cams: Query<(&Camera, &GlobalTransform)>,
     mut texts: ParamSet<(
         Query<&mut Text, With<StatusText>>,
-        Query<&mut Text, With<HeartsText>>,
+        Query<(&mut Text, &mut TextFont), With<HeartsText>>,
         Query<&mut Text, With<CaptionSpan>>,
     )>,
     mut nodes: ParamSet<(
@@ -1518,8 +1522,17 @@ fn draw_ui(
     if let Ok(mut t) = texts.p0().single_mut() {
         t.0.clone_from(&view.status);
     }
-    if let Ok(mut t) = texts.p1().single_mut() {
+    let k = ui_scale.map_or(1.0, |s| s.0).max(0.1);
+    if let Ok((mut t, mut f)) = texts.p1().single_mut() {
         t.0.clone_from(&view.hearts);
+        // As large as on the panel.
+        let size = windows.single().map_or(Vec2::new(1280.0, 720.0), |w| {
+            Vec2::new(w.width(), w.height())
+        });
+        let want = FontSize::Px(crate::workshop_page::hearts_px(size) / k);
+        if f.font_size != want {
+            f.font_size = want;
+        }
     }
     if let Ok(mut n) = nodes.p2().single_mut() {
         n.display = if view.caption.is_some() {
@@ -1562,7 +1575,6 @@ fn draw_ui(
     let (offset, _) = window.map_or((Vec2::ZERO, size), |w| {
         crate::safe_area::ui_area(w, safe.as_deref())
     });
-    let k = ui_scale.map_or(1.0, |s| s.0).max(0.1);
     let on_window = |p: Vec3| view_to_window(&view, size, p);
     let project = |p: Vec3| on_window(p).map(|at| window_to_ui(at, offset, k));
     let layout = ocw_assets::workshop::layout(view.bikes.len());
@@ -1573,7 +1585,7 @@ fn draw_ui(
             n.display = Display::None;
             continue;
         };
-        let at = on_window(go_ride_sign(&layout)).unwrap_or_else(|| go_ride_dock(size));
+        let at = go_ride_place(size, on_window(go_ride_sign(&layout)));
         let at = window_to_ui(at, offset, k);
         n.display = Display::Flex;
         n.left = px(at.x - 100.0);

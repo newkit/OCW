@@ -38,6 +38,8 @@ pub const TYPED_REST_S: f32 = 3.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ask {
     pub text: String,
+    /// What the answer costs or takes away.
+    detail: String,
     pub yes: String,
     line: String,
     sells: bool,
@@ -225,6 +227,7 @@ impl Workshop {
                 character: ctx.character,
                 ..ctx.look
             },
+            weight_kg: ctx.weight_kg,
             balance: ctx.balance,
             access: ctx.access,
             undo: ctx.undo,
@@ -556,6 +559,15 @@ impl Workshop {
         let mut out = Vec::new();
         for g in p.under(Fold::Open) {
             self.block(ctx, here, o, p, g, upright, &mut out);
+            if g.id == GroupId::Bikes {
+                // The bike on the stand in numbers, and whose hearts are
+                // counted here.
+                let lines = [
+                    Some(order::numbers(here)),
+                    ctx.wallet.map(|w| format!("Hearts: {w}")),
+                ];
+                out.push(BlockView::Lines(lines.into_iter().flatten().collect()));
+            }
         }
         let folded = |f: Fold| p.under(f).next().is_some();
         for (f, label) in [
@@ -597,9 +609,7 @@ impl Workshop {
                 thumb: self.thumb(ctx, here, g.id, &c.what)?,
                 name: c.name.clone(),
                 // (A free choice shows by its frame that it is on.)
-                word: if c.status == Status::Look
-                    || matches!(c.what, What::Free(_) | What::Pattern(_))
-                {
+                word: if matches!(c.what, What::Free(_) | What::Pattern(_)) && tone == Tone::On {
                     String::new()
                 } else {
                     word
@@ -750,6 +760,14 @@ impl Workshop {
                 }
             }
             What::GearSetsCrank => return part(self.gear_sets_crank(ctx)?, mine, paint),
+            What::Item(i) => {
+                // (As it looks on the bike it is on, a spare one on this.)
+                let p = ctx.cat.get(&ctx.garage.item(*i)?.part)?;
+                let (profile, paint) = ctx.garage.bike_of(*i).map_or((mine, paint), |b| {
+                    (b.profile(), b.paint().unwrap_or(here.look.frame))
+                });
+                return part(p, p.profile.unwrap_or(profile), paint);
+            }
             What::Bike(b) => {
                 let b = ctx.garage.bike(b)?;
                 let f = ctx.garage.part_on(ctx.cat, b, Slot::Frame)?;
@@ -804,8 +822,17 @@ impl Workshop {
         let here = self.here(ctx, None, o.full_build)?;
         order::page(&here, row).groups.iter().find_map(|g| {
             let at = g.choices.iter().position(|c| {
+                // (By its number where the shop has the same.)
+                let item = |i: &u32| {
+                    name == format!("item:{i}")
+                        || ctx.garage.item(*i).is_some_and(|i| i.part == name)
+                };
                 same(&c.name)
-                    || matches!(&c.what, What::Part(id) | What::NewBike(id) | What::Bike(id) if id == name)
+                    || match &c.what {
+                        What::Part(id) | What::NewBike(id) | What::Bike(id) => id == name,
+                        What::Item(i) | What::SpareFrame(i) => item(i),
+                        _ => false,
+                    }
             })?;
             Some(Target::Choice {
                 group: index(row, g.id),
@@ -1204,6 +1231,7 @@ impl Workshop {
                 if let Does::Ask(line) = b.does {
                     o.ask = Some(Ask {
                         text: format!("{} {}?", here.sell_word(), name_of(here, &c)),
+                        detail: order::lost(here, &c).join("\n"),
                         yes: b.label,
                         line,
                         sells: true,
@@ -1222,7 +1250,12 @@ impl Workshop {
                 if let Does::Ask(line) = b.does {
                     o.ask = Some(Ask {
                         text: format!("Buy {}?", name_of(here, &c)),
-                        yes: b.label,
+                        detail: order::costs(here, &c),
+                        // (Half as wide as the button that asked.)
+                        yes: match b.label.split_once(" · ") {
+                            Some((_, price)) => format!("Buy · {price}"),
+                            None => b.label,
+                        },
                         line,
                         sells: false,
                     });
@@ -1235,7 +1268,7 @@ impl Workshop {
                     // A second press right after it has nothing to buy; it
                     // shows until the answer is there.
                     o.preview = o.tried.take();
-                    if !matches!(o.preview, Some(What::Part(_))) {
+                    if !matches!(o.preview, Some(What::Part(_) | What::Item(_))) {
                         o.preview = None;
                     }
                 }
@@ -1562,6 +1595,7 @@ fn page_lines(v: &PageView) -> Vec<Vec<Target>> {
             BlockView::Value { group, .. } => out.push(vec![Target::Value(*group)]),
             BlockView::Buttons(l) => out.extend(l.iter().map(|b| vec![b.target])),
             BlockView::Fold { .. } => out.push(vec![Target::More]),
+            BlockView::Lines(_) => {}
         }
     }
     if !buttons.is_empty() {
@@ -1637,6 +1671,10 @@ fn button_view(target: Target, b: &order::Button, look: Look) -> ButtonView {
 fn name_of(here: &Here, c: &Choice) -> String {
     match &c.what {
         What::Part(id) | What::NewBike(id) => here.cat.get(id).map_or(&c.name, |p| &p.name).clone(),
+        What::Item(i) => (here.garage.item(*i))
+            .and_then(|i| here.cat.get(&i.part))
+            .map_or(&c.name, |p| &p.name)
+            .clone(),
         What::GearSetsCrank => "The gear set's crank".into(),
         _ => c.name.clone(),
     }
@@ -1657,6 +1695,7 @@ fn the_box(ctx: &Ctx, here: &Here, o: &Open, p: &Page) -> Option<BoxView> {
         };
         return Some(BoxView {
             name: a.text.clone(),
+            place: Some(a.detail.clone()).filter(|d| !d.is_empty()),
             buttons: vec![
                 simple(Target::Yes, &a.yes, yes),
                 simple(Target::No, if a.sells { "Keep it" } else { "Cancel" }, no),
@@ -1684,13 +1723,17 @@ fn the_box(ctx: &Ctx, here: &Here, o: &Open, p: &Page) -> Option<BoxView> {
         && let Some(b) = order::button(here, c)
     {
         let cmp = order::compare(here, c);
+        // (What is the rider's already can also be given back.)
+        let sell = order::sell(here, c).map(|b| button_view(Target::Sell, &b, Look::Plain));
         return Some(BoxView {
             name: name_of(here, c),
             place: order::place(here, c),
             compare: cmp.text,
             refused: ctx.refused.map(str::to_string),
             note: cmp.speed.then(|| order::NO_EFFECT.to_string()),
-            buttons: vec![button_view(Target::Buy, &b, Look::Gold)],
+            buttons: std::iter::once(button_view(Target::Buy, &b, Look::Gold))
+                .chain(sell)
+                .collect(),
             keys: false,
         });
     }
@@ -1721,7 +1764,20 @@ fn the_box(ctx: &Ctx, here: &Here, o: &Open, p: &Page) -> Option<BoxView> {
             ..Default::default()
         });
     }
-    if let Some(said) = ctx.refused.or(o.said.as_deref()) {
+    // (A short heading and the reason under it: a repair, a bike put on the
+    // stand – nothing is tried on that could be the heading.)
+    if let Some(why) = ctx.refused {
+        let (name, why) = match why.strip_prefix("Not done: ") {
+            Some(reason) => ("Not done", reason),
+            None => ("No answer", why),
+        };
+        return Some(BoxView {
+            name: name.into(),
+            refused: Some(why.into()),
+            ..Default::default()
+        });
+    }
+    if let Some(said) = o.said.as_deref() {
         return Some(BoxView {
             name: said.to_string(),
             ..Default::default()

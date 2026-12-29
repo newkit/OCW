@@ -58,8 +58,8 @@ pub enum Action {
     /// Shift + ← (−1) / → (+1): a fine step (the calendar's time stepper:
     /// one minute, spec §14 Phase 9 S9a); elsewhere Left / Right.
     Fine(i8),
-    /// Open the menu at the rider list of the Workshop page (the scene's
-    /// changing corner until the character editor, W4).
+    /// Open the menu at the riders (`menu workshop-page`: the page that
+    /// chose the rider until the workshop's own pages, spec 14 Phase 4, 4T).
     RiderPage,
     /// Open the menu at the trust dialog ([`Page::ConfirmTrust`], spec
     /// §4.7 *User keys*): a world signed by a key nobody here trusts was
@@ -1668,7 +1668,7 @@ impl Menu {
         }
     }
 
-    /// Replaces the current tab page (Settings sub pages, Workshop) with
+    /// Replaces the current tab page (Settings sub pages) with
     /// the previous / next one.
     fn switch_tab(&mut self, dir: isize) {
         if self.over_workshop() {
@@ -2160,7 +2160,6 @@ impl Menu {
                 if matches!(
                     p,
                     sub::Page::Rider(_)
-                        | sub::Page::Bike(_)
                         | sub::Page::World(_)
                         | sub::Page::WorldRoutes(_)
                         | sub::Page::WorldParts(_)
@@ -2341,11 +2340,14 @@ impl Menu {
 
     fn apply_generic(&mut self, action: Action) -> Effect {
         if action == Action::RiderPage {
-            let opened = !self.is_open();
-            self.clear();
-            self.push(self.base());
-            self.push(Page::Sub(sub::Page::Workshop));
-            return if opened { Effect::Opened } else { Effect::None };
+            // (The browser's riders have no profiles: the one who rides.)
+            let list = sub::Page::Riders;
+            let page = if list.on(self.platform) {
+                list
+            } else {
+                sub::Page::OwnRider
+            };
+            return self.apply_generic(Action::OpenSub(page));
         }
         if action == Action::TrustDialog {
             return self.open_dialog(Page::ConfirmTrust);
@@ -3374,7 +3376,7 @@ mod tests {
 
     /// *Workshop* opens the workshop scene (spec §14 Phase 4, 4A): the
     /// menu closes and runs `workshop open`; the rider list stays
-    /// reachable (`menu workshop-page`, the scene's changing corner).
+    /// reachable (`menu workshop-page`).
     #[test]
     fn workshop_opens_the_scene() {
         let mut m = Menu::default();
@@ -3386,9 +3388,13 @@ mod tests {
         );
         assert!(!m.is_open());
         assert_eq!(m.apply(Action::RiderPage), Effect::Opened);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Workshop)));
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Riders)));
         assert_eq!(m.depth(), 2);
         assert_eq!(m.apply(Action::RiderPage), Effect::None, "already open");
+        // The browser's riders have no profiles: the one who rides.
+        let mut b = Menu::for_platform(Platform::Browser);
+        assert_eq!(b.apply(Action::RiderPage), Effect::Opened);
+        assert_eq!(b.page(), Some(Page::Sub(sub::Page::OwnRider)));
     }
 
     /// An app's question opens the menu at its page (Strava's waiting
@@ -3413,14 +3419,14 @@ mod tests {
     }
 
     #[test]
-    fn tabs_switch_between_the_settings_pages_and_the_workshop() {
+    fn tabs_switch_between_the_settings_pages() {
         let (s, r) = (Settings::default(), riders());
         let mut m = Menu::default();
         act(&mut m, Action::RiderPage, &s, &r);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Workshop)));
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Riders)));
         assert_eq!(m.depth(), 2);
         act(&mut m, Action::TabNext, &s, &r);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Riders)));
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Controls)));
         act(&mut m, Action::TabPrev, &s, &r);
         act(&mut m, Action::TabPrev, &s, &r);
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::Strava)), "wraps");
@@ -3440,8 +3446,7 @@ mod tests {
     fn the_browsers_tabs_leave_out_riders_and_strava() {
         let (s, r) = (Settings::default(), riders());
         let mut m = Menu::for_platform(Platform::Browser);
-        act(&mut m, Action::RiderPage, &s, &r);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Workshop)));
+        m.apply(Action::OpenSub(sub::Page::Display));
         let mut seen = Vec::new();
         for _ in 0..sub::Page::TABS.len() {
             act(&mut m, Action::TabNext, &s, &r);
@@ -3454,13 +3459,11 @@ mod tests {
                 sub::Page::Devices,
                 sub::Page::Audio,
                 sub::Page::Display,
-                sub::Page::Workshop,
                 sub::Page::Controls,
                 sub::Page::Devices,
             ]
             .map(|p| Some(Page::Sub(p)))
         );
-        act(&mut m, Action::TabPrev, &s, &r);
         act(&mut m, Action::TabPrev, &s, &r);
         act(&mut m, Action::TabPrev, &s, &r);
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::Display)), "wraps");
@@ -3471,45 +3474,26 @@ mod tests {
         }
     }
 
+    /// `menu workshop-page` opened the page that chose the rider; it opens
+    /// the riders (Settings → Account → Rider profiles), who can still be
+    /// chosen, edited and deleted there (4T).
     #[test]
-    fn workshop_chooses_the_rider_and_opens_the_editor() {
+    fn the_riders_page_chooses_and_edits_a_rider() {
         let s = Settings::default();
         let mut r = riders();
         let mut m = Menu::default();
         act(&mut m, Action::RiderPage, &s, &r);
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Riders)));
         assert_eq!(m.labels()[0], "Alex:  78 kg - riding");
+        // The other one rides: two presses.
+        let mut other = m.clone();
+        act(&mut other, Action::Click(1), &s, &r);
+        assert_eq!(other.page(), Some(Page::Sub(sub::Page::Rider(1))));
+        let ride = other.labels().iter().position(|l| l.starts_with("Ride as"));
         assert_eq!(
-            act(&mut m, Action::Click(1), &s, &r),
+            act(&mut other, Action::Click(ride.unwrap()), &s, &r),
             Effect::Command("riders.select \"Anna\"".into())
         );
-        // "Bike" opens the active rider's bike page; Back returns.
-        assert_eq!(
-            m.labels()[2],
-            "Bike:  Road - standard, frame #1E1E22, jersey #FF1472"
-        );
-        act(&mut m, Action::Click(2), &s, &r);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Bike(0))));
-        assert_eq!(m.labels()[0], "Bike:  < Road - standard >");
-        assert_eq!(
-            act(&mut m, Action::Right, &s, &r),
-            Effect::Command("riders.edit \"Alex\" --bike road-aero".into())
-        );
-        let mut tabbed = m.clone();
-        act(&mut tabbed, Action::TabNext, &s, &r);
-        assert_eq!(tabbed.page(), Some(Page::Sub(sub::Page::Riders)));
-        act(&mut m, Action::Back, &s, &r);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Workshop)));
-        // "Character" opens the dressing room's Character tab and closes
-        // the menu (4C *Dressing room*, v7.96: one place for the look).
-        let mut ch = m.clone();
-        assert_eq!(
-            act(&mut ch, Action::Click(3), &s, &r),
-            Effect::Command(sub::DRESSING_ROOM_LINE.into())
-        );
-        assert!(!ch.is_open());
-        // "Edit riders" opens the list, a rider opens the editor.
-        act(&mut m, Action::Click(4), &s, &r);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Riders)));
         act(&mut m, Action::Click(0), &s, &r);
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::Rider(0))));
         act(&mut m, Action::Down, &s, &r);
@@ -3528,18 +3512,14 @@ mod tests {
         act(&mut m, Action::Hover(0), &s, &r);
         assert_eq!(m.page(), Some(Page::Sub(sub::Page::Riders)));
         assert_eq!(m.labels(), ["Add a rider", "Back"]);
-        // Back at the depth of the Workshop page.
         act(&mut m, Action::Back, &s, &r);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Workshop)));
+        assert_eq!(m.page(), Some(Page::Top));
     }
 
     #[test]
     fn sub_pages_fit_the_ten_foot_limits() {
         let (s, r) = (Settings::default(), riders());
-        for p in sub::Page::TABS
-            .into_iter()
-            .chain([sub::Page::Rider(0), sub::Page::Bike(0)])
-        {
+        for p in sub::Page::TABS.into_iter().chain([sub::Page::Rider(0)]) {
             // Settings → Devices: its rows from the app's devices (none
             // here; one Devices menu, 2026-12-11).
             let rows = if p.is_devices_page() {
@@ -3794,7 +3774,7 @@ mod tests {
     }
 
     #[test]
-    fn many_riders_are_paged_in_the_workshop() {
+    fn many_riders_are_paged() {
         let s = Settings::default();
         let mut r = Riders::default();
         for i in 0..8 {
@@ -3806,8 +3786,8 @@ mod tests {
         }
         let mut m = Menu::default();
         act(&mut m, Action::RiderPage, &s, &r);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Workshop)));
-        // 8 riders, Bike and Edit riders: three pages of four rows.
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Riders)));
+        // 8 riders and Add a rider: three pages of four rows.
         let l = m.labels();
         assert!(l.len() <= MAX_ITEMS, "{l:?}");
         assert_eq!(&l[4..], ["Next (1/3)", "Back"]);
@@ -3815,14 +3795,21 @@ mod tests {
         act(&mut m, Action::Click(5), &s, &r);
         let l = m.labels();
         assert_eq!(l[l.len() - 2], "Previous (3/3)");
-        assert!(l.iter().any(|x| x == "Edit riders"), "{l:?}");
         // A row's command still runs from a later page.
-        let at = l.iter().position(|x| x == "Edit riders").unwrap();
-        act(&mut m, Action::Click(at), &s, &r);
-        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Riders)));
-        // Back: the Workshop keeps its page.
+        let at = l.iter().position(|x| x == "Add a rider").expect("on it");
+        let mut add = m.clone();
+        assert!(matches!(
+            act(&mut add, Action::Click(at), &s, &r),
+            Effect::Command(c) if c.starts_with("riders.add ")
+        ));
+        // Back from a rider of the second page: the list keeps its page.
+        act(&mut m, Action::Click(l.len() - 2), &s, &r);
+        let second = m.labels();
+        assert!(second.iter().any(|x| x == "Next (2/3)"), "{second:?}");
+        act(&mut m, Action::Click(0), &s, &r);
+        assert_eq!(m.page(), Some(Page::Sub(sub::Page::Rider(4))));
         act(&mut m, Action::Back, &s, &r);
-        assert_eq!(m.labels()[m.labels().len() - 2], "Previous (3/3)");
+        assert_eq!(m.labels(), second);
     }
 
     /// Touch mode in a short window (spec 3.2.2: rows a finger high, pages
@@ -3884,7 +3871,7 @@ mod tests {
     fn touch_mode_pages_lists_earlier_where_the_window_is_short() {
         let s = Settings::default();
         let mut r = Riders::default();
-        for i in 0..3 {
+        for i in 0..5 {
             r.add(Rider {
                 name: format!("Bea Climber {i}"),
                 ..Rider::default()
@@ -3894,7 +3881,7 @@ mod tests {
         let mut m = Menu::default();
         act(&mut m, Action::RiderPage, &s, &r);
         let all = m.labels();
-        // Four riders (with the default one), Bike, Edit riders: one page.
+        // Five riders and Add a rider: one page.
         assert_eq!(m.list_pages(), 1, "{all:?}");
         // Room for seven or more: as before.
         m.set_room(Some(7));

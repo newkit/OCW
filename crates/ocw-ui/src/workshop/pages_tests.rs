@@ -4,6 +4,7 @@
 use super::super::model::tests::World;
 use super::super::order::Access;
 use super::*;
+use ocw_core::ProfileId;
 
 /// A world with `hearts`, its workshop on the page `row`.
 fn on(row: RowId, group: Option<GroupId>, hearts: i64) -> (World, Workshop) {
@@ -306,7 +307,9 @@ fn the_accounts_answer_is_waited_for_and_read() {
     // Without anything tried on it is all the box says.
     let first = Target::Choice { group: 0, at: 0 };
     world.step(&mut w, &[Act::Press(first)]);
-    assert_eq!(the_box_of(&world, &w).name, "Not done: 300 ♥ more needed");
+    let b = the_box_of(&world, &w);
+    assert_eq!(b.name, "Not done");
+    assert_eq!(b.refused.as_deref(), Some("300 ♥ more needed"));
     // The frames.
     world.refused = None;
     world.step(&mut w, &[Act::OpenRow(RowId::Frame, None)]);
@@ -370,6 +373,36 @@ fn a_part_of_another_bike_moves_by_its_button() {
         out[0].contains("tyres") || out[0].contains("equip"),
         "{out:?}"
     );
+}
+
+/// A new bike is seen before it is paid: under the marker and tried on it
+/// is on the stand, with the parts it comes with; the rider's own is back
+/// when the page is left.
+#[test]
+fn a_new_bike_is_on_the_stand_before_it_is_bought() {
+    let (world, mut w) = on(RowId::MyBikes, None, 20_000);
+    let own = world.with_ctx(&w, |w, c| w.stand_look(c));
+    assert!(world.with_ctx(&w, |w, c| w.new_on_stand(c)).is_none());
+    let what = What::NewBike("frame.mtb.upper".into());
+    w.page.as_mut().unwrap().tried = Some(what);
+    let (profile, basic, _) = world.with_ctx(&w, |w, c| w.new_on_stand(c)).unwrap();
+    assert_eq!(profile, ProfileId::Mountain);
+    let cat = ocw_assets::shipped::catalogue();
+    let f = cat.get("frame.mtb.upper").unwrap();
+    assert!(basic.contains(&f.model), "{basic:?}");
+    assert_eq!(world.with_ctx(&w, |w, c| w.stand_look(c)).0, basic);
+    w.page.as_mut().unwrap().full_build = true;
+    let full = world.with_ctx(&w, |w, c| w.new_on_stand(c)).unwrap().1;
+    for p in crate::workshop::bench::complete_build(cat, f) {
+        assert!(full.contains(&p.model), "{}: {full:?}", p.id);
+    }
+    // The question's button is half as wide: a short verb and the price.
+    w.page.as_mut().unwrap().full_build = false;
+    world.step(&mut w, &[Act::Action]);
+    let b = the_box_of(&world, &w);
+    assert_eq!(b.buttons[0].label, "Buy · 2,699 ♥");
+    world.step(&mut w, &[Act::Back, Act::Back]);
+    assert_eq!(world.with_ctx(&w, |w, c| w.stand_look(c)), own);
 }
 
 /// A free choice and a colour are on at once: one press, one line, and the

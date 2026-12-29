@@ -215,7 +215,7 @@ impl Free {
                 ch::hair_colour_name(c).map_or_else(|| c.to_string(), str::to_string)
             ),
             Self::FaceSlider(v) => {
-                format!("Face: {}", ocw_client::menu::character::slider_name(v))
+                format!("Face: {}", slider_name(v))
             }
             Self::Lips(i) => format!("Lips: {}", ch::makeup_names(&ch::LIP_MAKEUP)[i as usize]),
             Self::Eyeliner(i) => {
@@ -225,6 +225,15 @@ impl Free {
             Self::Fringe(false) => "No fringe".to_string(),
             Self::HairTie(i) => format!("Hair tie: {}", ch::HAIR_TIES[i as usize].0),
         }
+    }
+}
+
+/// The face slider's place in words (4S F3).
+fn slider_name(v: u8) -> String {
+    match v {
+        0 => "Female".into(),
+        ch::FACE_SLIDER_MALE => "Male".into(),
+        v => format!("{v} of {}", ch::FACE_SLIDER_MALE),
     }
 }
 
@@ -1280,29 +1289,27 @@ mod tests {
     /// socks with their colour, the face the glasses with their lenses.
     #[test]
     fn the_dressing_rooms_tabs_hold_the_editor_and_the_kit_by_region() {
-        use ocw_client::menu::character::Attr;
-        // Every choice of the menu's editor (its tiles) is in the
-        // Character tab.
+        // Every choice of the menu's editor (its tiles, 4N; gone since 4T
+        // stage 4) is in the Character tab.
         let tab = Section::Character.slots();
-        for a in Attr::ALL {
-            let want = match a {
-                Attr::Base => CharSlot::Body,
-                Attr::Shape => CharSlot::Shape,
-                Attr::FaceShape => CharSlot::Face,
-                Attr::Age => CharSlot::Age,
-                Attr::Skin => CharSlot::Skin,
-                Attr::Glasses => CharSlot::Glasses,
-                Attr::HairStyle => CharSlot::Hair,
-                Attr::HairColour => CharSlot::HairColour,
-                Attr::Moustache => CharSlot::Moustache,
-                Attr::Beard => CharSlot::Beard,
-                Attr::FacialColour => CharSlot::FacialHairColour,
-                Attr::FaceSlider => CharSlot::FaceSlider,
-                Attr::LipColour => CharSlot::Lips,
-                Attr::Eyeliner => CharSlot::Eyeliner,
-                Attr::HairTie => CharSlot::HairTie,
-            };
-            assert!(tab.contains(&MirrorSlot::Char(want)), "{a:?}");
+        for c in [
+            CharSlot::Body,
+            CharSlot::Shape,
+            CharSlot::Face,
+            CharSlot::Age,
+            CharSlot::Skin,
+            CharSlot::Glasses,
+            CharSlot::Hair,
+            CharSlot::HairColour,
+            CharSlot::Moustache,
+            CharSlot::Beard,
+            CharSlot::FacialHairColour,
+            CharSlot::FaceSlider,
+            CharSlot::Lips,
+            CharSlot::Eyeliner,
+            CharSlot::HairTie,
+        ] {
+            assert!(tab.contains(&MirrorSlot::Char(c)), "{c:?}");
         }
         // And the rows of its pages (eyes, grey hair, the hairline).
         for c in [

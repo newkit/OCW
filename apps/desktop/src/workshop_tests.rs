@@ -361,10 +361,7 @@ fn a_bike_of_the_wall_with_the_keyboard() {
     let v = view(&app);
     assert_eq!(scene(&app).view(), camera::View::Overview);
     assert!(v.page.is_none() && v.back, "the room, with a way back");
-    assert_eq!(
-        v.hearts, "1,000 ♥ · local test wallet",
-        "signed out: marked local"
-    );
+    assert_eq!(v.hearts, "1,000 ♥", "only the number, as on the panel");
     tap(&mut app, KeyCode::Escape);
     frames(&mut app, 45);
     assert_eq!(page(&app).tabs.1, 0, "the panel again");
@@ -2040,7 +2037,7 @@ fn signed_in_the_workshop_is_the_accounts() {
     let local = balance(&app);
     let label = |app: &App| {
         let s = app.world().resource::<WorkshopState>();
-        balance_label(s, s.wallet.balance("Rider"))
+        whose_hearts(s)
     };
     assert!(label(&app).contains("local test wallet"), "{}", label(&app));
     let wait = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
@@ -2065,7 +2062,7 @@ fn signed_in_the_workshop_is_the_accounts() {
         a.world().resource::<WorkshopState>().wallet.is_account()
     });
     assert_eq!(balance(&app), ocw_account_api::START_HEARTS);
-    assert!(label(&app).ends_with("· account"), "{}", label(&app));
+    assert_eq!(label(&app), "account");
     {
         let s = app.world().resource::<WorkshopState>();
         let g = s.wallet.get("Rider").unwrap();
@@ -2426,6 +2423,384 @@ fn signed_in_the_workshop_is_the_accounts() {
     assert_eq!(balance(&app), local);
     assert!(label(&app).contains("local test wallet"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The small lines of the open page.
+fn lines(app: &App) -> Vec<String> {
+    let all = page(app).blocks.into_iter().filter_map(|b| match b {
+        BlockView::Lines(l) => Some(l),
+        _ => None,
+    });
+    all.flatten().collect()
+}
+
+/// An app signed in at `dev`, its folder `dir`.
+fn signed_in_app(dev: &ocw_test_issuer::TestIssuer, dir: &std::path::Path) -> App {
+    let mut app = app();
+    app.init_resource::<ocw_ui::menu::AccountMenu>()
+        .add_plugins(crate::account::AccountPlugin {
+            issuer: Some(dev.issuer.clone()),
+            file: Some(dir.join("account.json")),
+            open_url: Some(|url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let _ = ocw_test_issuer::TestBrowser::new().open(&url);
+                });
+                Ok(())
+            }),
+            data_dir: Some(dir.to_path_buf()),
+        });
+    run(&mut app, "account signin google");
+    until(&mut app, "the account's workshop", |a| {
+        let w = &a.world().resource::<WorkshopState>().wallet;
+        w.account.as_ref().is_some_and(|a| a.online)
+    });
+    app
+}
+
+fn until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+    for _ in 0..2000 {
+        app.update();
+        if done(app) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+/// Money with an account, on *My bikes* (4T stage 4): a repair, a purchase
+/// and a sale are booked once – pressed twice, answered slowly, with the
+/// answer or the request lost on the way, given up and pressed again – and a
+/// refused one says why and costs nothing.
+#[test]
+fn with_an_account_every_payment_happens_once() {
+    use WorkshopPointerEvent::Page;
+    use ocw_account_api::workshop::Reason;
+    use ocw_test_issuer::{Fault, REPAIR};
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("ocw-ws-once-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = signed_in_app(&dev, &dir);
+    let price = i64::from(REPAIR);
+    let booked = |r: Reason| dev.with_garage(|_, l| l.iter().filter(|e| e.reason == r).count());
+    // Two parts of the bike break; the workshop opened reads the garage.
+    let break_it = |app: &mut App| {
+        if view(app).open {
+            leave(app);
+            run(app, "menu close");
+        }
+        dev.with_garage(|g, _| {
+            let id = g.active.clone();
+            let b = g.bike_mut(&id).unwrap();
+            for p in ["front_wheel", "rear_wheel"] {
+                b.condition.insert(p.into(), 400);
+            }
+        });
+        run(app, "workshop open");
+        until(app, "the damage", |a| {
+            let g = garage(a);
+            g.active_bike().damaged().len() == 2
+        });
+        open_page(app, "my-bikes");
+        dev.workshop_keys();
+    };
+    let idle = |a: &App| !a.world().resource::<WorkshopState>().waiting();
+
+    // Pressed twice, answered slowly: the button waits, one repair.
+    break_it(&mut app);
+    let all = repairs(&app);
+    assert_eq!(all.len(), 3, "all or one of the two: {all:?}");
+    assert!(all[0].1.starts_with("Repair all"), "{all:?}");
+    let had = balance(&app);
+    dev.workshop_faults([Fault::Slow(400)]);
+    point(&mut app, &[Page(all[0].0), Page(all[0].0)]);
+    press(&mut app, all[0].0);
+    assert!(!idle(&app), "the page waits");
+    until(&mut app, "the slow answer", idle);
+    assert_eq!(balance(&app), had - 2 * price);
+    assert_eq!((dev.workshop_keys().len(), booked(Reason::Repair)), (1, 1));
+    assert!(repairs(&app).is_empty(), "nothing is left to repair");
+
+    // The answer gets lost: the app asks again by itself.
+    break_it(&mut app);
+    let had = balance(&app);
+    dev.workshop_faults([Fault::AnswerLost]);
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "the lost answer", idle);
+    let keys = dev.workshop_keys();
+    assert!(keys.len() == 2 && keys[0] == keys[1], "{keys:?}");
+    assert_eq!(
+        (balance(&app), booked(Reason::Repair)),
+        (had - 2 * price, 2)
+    );
+
+    // The requests never arrive: the page says that nobody knows; pressed
+    // again once the garage is there – still broken –, it is the same
+    // request, and paid once.
+    break_it(&mut app);
+    let had = balance(&app);
+    dev.workshop_faults([Fault::RequestLost, Fault::RequestLost, Fault::RequestLost]);
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "giving up", |a| {
+        page(a).buy.is_some_and(|b| b.refused.is_some())
+    });
+    let b = the_box(&app);
+    let why = b.refused.unwrap();
+    assert!(why.starts_with("No answer from your account."), "{why}");
+    until(&mut app, "the account again", |a| {
+        let w = &a.world().resource::<WorkshopState>().wallet;
+        w.account.as_ref().is_some_and(|a| a.online)
+    });
+    assert_eq!((balance(&app), repairs(&app).len()), (had, 3));
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "the repair", |a| idle(a) && repairs(a).is_empty());
+    let keys = dev.workshop_keys();
+    assert!(
+        keys.len() == 4 && keys.iter().all(|k| *k == keys[0]),
+        "{keys:?}"
+    );
+    assert_eq!(
+        (balance(&app), booked(Reason::Repair)),
+        (had - 2 * price, 3)
+    );
+
+    // Done, and no answer ever: the garage read afterwards shows it.
+    break_it(&mut app);
+    let had = balance(&app);
+    dev.workshop_faults([Fault::AnswerLost, Fault::AnswerLost, Fault::AnswerLost]);
+    let at = repairs(&app)[1].0;
+    press(&mut app, at);
+    until(&mut app, "the garage", |a| idle(a) && balance(a) != had);
+    assert_eq!((balance(&app), booked(Reason::Repair)), (had - price, 4));
+    assert_eq!(repairs(&app).len(), 1, "the other wheel is still broken");
+
+    // Refused: said, nothing paid.
+    let had = balance(&app);
+    dev.workshop_faults([Fault::Refused("The workshop is closed.".into())]);
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "the refusal", |a| {
+        page(a).buy.is_some_and(|b| b.refused.is_some())
+    });
+    let b = the_box(&app);
+    assert_eq!(b.name, "Not done");
+    assert_eq!(b.refused.unwrap(), "The workshop is closed.");
+    assert_eq!((balance(&app), booked(Reason::Repair)), (had, 4));
+
+    // A new bike: asked first; Yes twice buys one, its answer lost or not.
+    dev.with_garage(|g, _| {
+        let id = g.active.clone();
+        g.bike_mut(&id).unwrap().condition.clear();
+    });
+    let bikes = |app: &App| garage(app).bikes.len();
+    let n = bikes(&app);
+    let cheap = (cat().parts.iter())
+        .filter(|p| p.slot == Slot::Tyres && p.hearts > 0 && i64::from(p.hearts) < had)
+        .min_by_key(|p| p.hearts)
+        .unwrap();
+    run(&mut app, "bikes.select road");
+    until(&mut app, "the road bike", |a| {
+        let s = a.world().resource::<WorkshopState>();
+        !s.wallet.account.as_ref().is_some_and(|a| a.pending > 0)
+    });
+    dev.workshop_keys();
+    open_page(&mut app, "tyres");
+    let (t, ..) = find(&mut app, &short(&cheap.id));
+    press(&mut app, t);
+    press(&mut app, Target::Buy);
+    frames(&mut app, 25);
+    let q = the_box(&app);
+    assert!(q.name.starts_with("Buy "), "asked first: {q:?}");
+    assert!(q.place.unwrap().starts_with("Leaves you "));
+    dev.workshop_faults([Fault::AnswerLost]);
+    point(&mut app, &[Page(Target::Yes), Page(Target::Yes)]);
+    until(&mut app, "the purchase", |a| idle(a) && balance(a) != had);
+    let paid = i64::from(cheap.hearts);
+    assert_eq!((balance(&app), booked(Reason::Purchase)), (had - paid, 1));
+
+    // Sold on My bikes of another bike: the question says what it does;
+    // No keeps it, Yes twice sells it once.
+    run(&mut app, "bikes.select folding");
+    until(&mut app, "the folding bike", |a| {
+        let s = a.world().resource::<WorkshopState>();
+        !s.wallet.account.as_ref().is_some_and(|a| a.pending > 0)
+    });
+    open_page(&mut app, "my-bikes");
+    let (t, word, _) = find(&mut app, &short(&cheap.id));
+    assert_eq!(word, "other bike");
+    press(&mut app, t);
+    assert_eq!(the_box(&app).buttons[0].label, "Does not fit");
+    press(&mut app, Target::Sell);
+    frames(&mut app, 25);
+    let q = the_box(&app);
+    let lost = q.place.expect("what is lost");
+    assert!(lost.contains("gets its basic part back"), "{lost}");
+    assert!(lost.contains("You get back all you paid"), "{lost}");
+    press(&mut app, Target::No);
+    frames(&mut app, 5);
+    assert_eq!((balance(&app), booked(Reason::Sale)), (had - paid, 0));
+    press(&mut app, Target::Sell);
+    frames(&mut app, 25);
+    dev.workshop_faults([Fault::AnswerLost]);
+    point(&mut app, &[Page(Target::Yes), Page(Target::Yes)]);
+    until(&mut app, "the sale", |a| {
+        idle(a) && balance(a) != had - paid
+    });
+    assert_eq!((balance(&app), booked(Reason::Sale)), (had, 1));
+    assert_eq!(bikes(&app), n);
+    assert!(lines(&app).contains(&"Hearts: account".to_string()));
+
+    // Signed out while an answer is lost: nothing of it is sent any more.
+    break_it(&mut app);
+    let had = dev.with_garage(|_, l| l.len());
+    dev.workshop_faults([Fault::RequestLost]);
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "the lost request", |_| {
+        dev.workshop_keys().len() == 1
+    });
+    run(&mut app, "account signout");
+    until(&mut app, "the local wallet", |a| {
+        !a.world().resource::<WorkshopState>().wallet.is_account()
+    });
+    for _ in 0..150 {
+        app.update();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(dev.workshop_keys().is_empty(), "not sent again");
+    assert_eq!(dev.with_garage(|_, l| l.len()), had);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// *My bikes* signed out (4T stage 4), a rider's whole round: the bike in
+/// numbers and whose hearts these are; a part fetched from another bike by
+/// its button, twice pressed moved once; sold after a question that says
+/// what is lost; every broken part repaired alone or all at once, each paid
+/// once.
+#[test]
+fn my_bikes_is_the_one_place_for_the_garage() {
+    use WorkshopPointerEvent::Page;
+    let mut app = app();
+    run(&mut app, "hearts.grant 5000");
+    run(
+        &mut app,
+        "workshop.buy tyres.road.performance --bike road-aero",
+    );
+    run(&mut app, "workshop open");
+    open_page(&mut app, "my-bikes");
+    let l = lines(&app);
+    assert!(l[0].contains(" kg · CdA 0."), "{l:?}");
+    assert_eq!(l[1], "Hearts: local test wallet");
+    assert!(!page(&app).hearts.contains("wallet"));
+
+    let on = |app: &App, bike: &str| {
+        let g = garage(app);
+        g.equipped(bike, Slot::Tyres).map(|i| i.part.clone())
+    };
+    let had = balance(&app);
+    let (t, word, _) = find(&mut app, &short("tyres.road.performance"));
+    assert_eq!(word, "other bike");
+    press(&mut app, t);
+    frames(&mut app, 5);
+    assert_eq!(on(&app, "road"), None, "a press moves nothing");
+    let b = the_box(&app);
+    assert!(b.place.unwrap().starts_with("Now on: "));
+    let words: Vec<_> = b.buttons.iter().map(|b| b.label.as_str()).collect();
+    assert_eq!(words[0], "Move it here");
+    assert!(words[1].starts_with("Sell"), "{words:?}");
+    point(&mut app, &[Page(Target::Buy), Page(Target::Buy)]);
+    frames(&mut app, 5);
+    assert_eq!(on(&app, "road").as_deref(), Some("tyres.road.performance"));
+    assert_eq!((on(&app, "road-aero"), balance(&app)), (None, had));
+    // On this bike it has its row, not a place among the others.
+    assert!(card(&page(&app), &short("tyres.road.performance")).is_none());
+
+    // Taken off it is spare, and sold here.
+    run(&mut app, "workshop.unequip tyres");
+    let (t, word, _) = find(&mut app, &short("tyres.road.performance"));
+    assert_eq!(word, "yours");
+    press(&mut app, t);
+    assert_eq!(the_box(&app).buttons[0].label, "Fit it");
+    press(&mut app, Target::Sell);
+    frames(&mut app, 20);
+    let q = the_box(&app);
+    assert_eq!(q.place.unwrap(), "You get back all you paid, 164 ♥.");
+    assert_eq!(view(&app).page_focus.map(|f| f.0), Some(Target::No));
+    point(&mut app, &[Page(Target::Yes), Page(Target::Yes)]);
+    frames(&mut app, 5);
+    assert_eq!(balance(&app), had + 164);
+    assert!(garage(&app).items.is_empty());
+
+    // Broken: one alone, then the rest.
+    for d in ocw_sim::damage::Part::ALL {
+        run(&mut app, &format!("workshop.damage {} 40", d.id()));
+    }
+    let all = repairs(&app);
+    let n = ocw_sim::damage::Part::ALL.len();
+    assert_eq!(all.len(), n + 1, "{all:?}");
+    let had = balance(&app);
+    point(&mut app, &[Page(all[1].0), Page(all[1].0)]);
+    frames(&mut app, 3);
+    assert_eq!(garage(&app).bike("road").unwrap().damaged().len(), n - 1);
+    let one = had - balance(&app);
+    assert!(one > 0);
+    frames(&mut app, 30);
+    let whole = repairs(&app)[0].clone();
+    point(&mut app, &[Page(whole.0), Page(whole.0)]);
+    frames(&mut app, 3);
+    assert!(garage(&app).bike("road").unwrap().damaged().is_empty());
+    let sum = had - one - balance(&app);
+    let say = format!("Repair all · {}", ocw_core::hearts::format(sum));
+    assert_eq!(whole.1, say, "paid what it said");
+    assert!(repairs(&app).is_empty());
+}
+
+/// *Your colour* (the menu's Bike page had it as *Frame colour*): every bike
+/// without a paint of its own has it, at once and in the rider kept.
+#[test]
+fn your_colour_is_on_every_unpainted_bike() {
+    let mut app = app();
+    run(&mut app, "workshop.paint #1F4FA3 --bike road-aero");
+    run(&mut app, "workshop open");
+    open_page(&mut app, "frame");
+    press(&mut app, Target::More);
+    frames(&mut app, 5);
+    let green = ocw_core::bike::PALETTE
+        .into_iter()
+        .find(|c| *c != ocw_ui::profiles::local_rider(app.world()).look().frame)
+        .unwrap();
+    let title = "Your colour";
+    let p = page(&app);
+    let (group, at) = (p.blocks.iter())
+        .find_map(|b| match b {
+            BlockView::Colours {
+                group,
+                title: t,
+                squares,
+                ..
+            } if t == title => squares
+                .iter()
+                .find(|q| q.colour == green)
+                .map(|q| (*group, q.at)),
+            _ => None,
+        })
+        .expect("the colour under More");
+    press(&mut app, Target::Choice { group, at });
+    frames(&mut app, 5);
+    assert_eq!(
+        ocw_ui::profiles::local_rider(app.world()).look().frame,
+        green
+    );
+    // (The folding bike comes in a blue of its own.)
+    let v = view(&app);
+    for b in &v.bikes {
+        let own = matches!(b.profile, ProfileId::RoadAero | ProfileId::Folding);
+        assert_eq!(b.paint.is_none(), !own, "{:?}", b.profile);
+    }
 }
 
 /// The feminine bodies and the kit's cut in the dressing room (spec 14

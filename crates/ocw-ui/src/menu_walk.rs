@@ -161,29 +161,13 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
     let only_desktop = |why| if desktop { Walk } else { Absent(why) };
     match page {
         P::Controls | P::Trainer | P::Display | P::Audio | P::Account => Walk,
-        // The Settings tabs (Q / E, LB / RB) and the desktop's workshop
-        // scene (its rider corner opens the Workshop page).
-        P::Workshop => Tabs("the Settings tabs or the workshop scene"),
-        P::Riders | P::Rider(_) | P::Bike(_) if desktop => {
-            Tabs("the Settings tabs or the workshop scene")
-        }
+        P::Riders | P::Rider(_) if desktop => Tabs("the Settings tabs"),
         // The browser's anonymous rider has no profiles (`riders.*`).
         P::Riders | P::Rider(_) => Absent("no rider profiles in the browser"),
         P::OwnRider => App("the workshop's Rider tab"),
-        P::Bike(_) => Data("a rider profile (the desktop's riders)"),
         P::Strava if desktop => Walk,
         // Strava's account and API upload need the desktop app (2.8.1).
         P::Strava => Absent("Strava's account needs the desktop app"),
-        // The Workshop page's Character row opens the dressing room's
-        // Character tab instead (4C *Dressing room*, v7.96).
-        P::Character
-        | P::CharacterBody
-        | P::CharacterFace
-        | P::CharacterHair
-        | P::CharacterHairAge
-        | P::CharacterFacialHair
-        | P::CharacterMakeup
-        | P::CharacterPick(_) => Absent("the character is edited in the dressing room"),
         P::WorldHome => Walk,
         // Where to ride lists the places and Download for offline in both
         // apps (spec 3.2.1, 4.7.5 E6; no worlds since E6 part 2).
@@ -301,15 +285,6 @@ pub fn all_pages() -> Vec<Page> {
         P::Riders,
         P::Rider(0),
         P::OwnRider,
-        P::Workshop,
-        P::Bike(0),
-        P::Character,
-        P::CharacterBody,
-        P::CharacterFace,
-        P::CharacterHair,
-        P::CharacterHairAge,
-        P::CharacterFacialHair,
-        P::CharacterMakeup,
         P::WorldHome,
         P::Worlds,
         P::World(0),
@@ -455,7 +430,6 @@ pub fn all_pages() -> Vec<Page> {
     ]
     .into_iter()
     .chain(subs.into_iter().map(Page::Sub))
-    .chain(ocw_client::menu::character::Attr::ALL.map(|a| Page::Sub(P::CharacterPick(a))))
     .collect()
 }
 

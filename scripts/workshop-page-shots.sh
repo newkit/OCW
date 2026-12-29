@@ -77,7 +77,6 @@ for s in wide phone; do
   shot "number-$s" $size "${CARL[@]}" -- "workshop.page jersey --choose value"
   shot "repair-$s" $size "${CARL[@]}" -- "$RICH" "workshop.damage front_wheel 40" "workshop.damage rear_wheel 55" \
     "workshop.page wheels"
-  shot "my-bikes-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page my-bikes --more"
 done
 SIDE=844x390
 for s in wide phone side; do
@@ -86,6 +85,28 @@ for s in wide phone side; do
   shot "own-rider-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page rider" "menu own-rider"
   shot "room-$s" $size "${CARL[@]}" -- "$RICH" "workshop open" "workshop room"
   shot "try-on-$s" $size "${BEA[@]}" -- "$RICH" "workshop.dress try-on"
+  # My bikes: as it is, a new bike and its question, the question before a
+  # sale (a bike with its parts; a ridden part), a spare frame, a part of
+  # another bike, one that does not fit, broken parts.
+  shot "my-bikes-$s" $size "${DANA[@]}" -- "$RICH" "workshop.buy tyres.road.performance --bike road" \
+    "workshop.buy wheels.road-carbon.mid --bike road-aero" "workshop.page my-bikes"
+  shot "buy-bike-$s" $size "${CARL[@]}" -- "$RICH" "workshop.page my-bikes --more --choose frame.road-climbing.top"
+  shot "buy-bike-ask-$s" $size "${CARL[@]}" -- "$RICH" \
+    "workshop.page my-bikes --more --choose frame.road-climbing.top --choose buy"
+  shot "sell-bike-$s" $size "${BEA[@]}" -- "$RICH" \
+    "bikes.buy frame.gravel.upper --with wheels.gravel.carbon" \
+    "bikes.select gravel-2 --now" "workshop.page my-bikes --choose gravel-2 --choose sell"
+  shot "sell-part-$s" $size "${BEA[@]}" -- "$RICH" "workshop.buy groupset.road-mech.mid --bike road-aero" \
+    "workshop.page my-bikes --choose groupset.road-mech.mid --choose sell"
+  shot "spare-frame-$s" $size "${DANA[@]}" -- "$RICH" "workshop.buy frame.road.upper --bike road" \
+    "workshop.unequip frame --bike road" "workshop.page my-bikes --more --choose item:1"
+  shot "move-part-$s" $size "${CARL[@]}" -- "$RICH" "workshop.buy wheels.road-carbon.mid --bike road" \
+    "workshop.page my-bikes --choose wheels.road-carbon.mid"
+  shot "no-fit-$s" $size "${DANA[@]}" -- "$RICH" "workshop.buy wheels.road-carbon.mid --bike road" \
+    "workshop.page my-bikes --choose wheels.road-carbon.mid"
+  shot "damaged-$s" $size "${BEA[@]}" -- "$RICH" "workshop.damage front_wheel 40" \
+    "workshop.damage cockpit 55" "workshop.damage frame 70" "workshop.page my-bikes"
+  shot "folding-$s" $size "${BEA[@]}" -- "$RICH" "bikes.select folding --now" "workshop.page bike"
   shot "list-damaged-$s" $size "${BEA[@]}" -- "$RICH" "workshop.damage front_wheel 40" \
     "workshop.damage cockpit 55" "workshop.damage rider 45" "workshop.page bike"
 done

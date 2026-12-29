@@ -484,7 +484,12 @@ fn refuse_on_page(world: &mut World, why: &str) {
     if s.scene.as_ref().is_some_and(|w| w.page.is_some()) {
         s.offer = Some(Offer {
             refused: true,
-            ..Offer::said(format!("Not done: {why}"))
+            // (Without an answer nobody knows.)
+            ..Offer::said(if why == ocw_account_api::once::NO_ANSWER {
+                why.into()
+            } else {
+                format!("Not done: {why}")
+            })
         });
     }
 }
@@ -1138,7 +1143,14 @@ fn register_commands(app: &mut App) {
         Command::new("workshop.paint")
             .about("Paint a bike's frame (#RRGGBB, carbon: bare carbon under a clear coat, newkit: the \"newk it\" livery on a road frame, or default: the rider's frame colour; free)")
             .arg(Arg::new("colour").required(true))
-            .arg(Arg::new("bike").long("bike")),
+            .arg(Arg::new("bike").long("bike"))
+            .arg(
+                Arg::new("own")
+                    .long("own")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with("bike")
+                    .help("Your own colour (#RRGGBB): every bike without a paint of its own has it"),
+            ),
         |world, m| {
             locked(world)?;
             let c = m.get_one::<String>("colour").expect("required");
@@ -1148,6 +1160,16 @@ fn register_commands(app: &mut App) {
                 "newkit" => Some(ocw_core::bike::NEWKIT_LIVERY),
                 v => Some(Rgb::parse(v).ok_or_else(|| format!("not a colour: {v} (#RRGGBB)"))?),
             };
+            if m.get_flag("own") {
+                let frame = colour.filter(|_| c.starts_with('#'));
+                let frame = frame.ok_or("your own colour is a colour (#RRGGBB)")?;
+                let l = crate::profiles::local_rider(world).look();
+                set_look(world, RiderLook { frame, ..l })?;
+                if world.resource::<WorkshopState>().scene.is_none() {
+                    apply_bike(world);
+                }
+                return Ok(format!("your colour is {frame}"));
+            }
             if let Some(r) = via_account(world, "painting", true, |g| {
                 Ok(Action::Paint {
                     bike: bike_arg(g, m)?.id.clone(),
@@ -1689,16 +1711,17 @@ fn not_with_account(world: &World, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The balance line of the workshop: the account's, offline or connecting,
-/// or the local test wallet's, marked local (spec 14 Phase 4, 4O).
-pub fn balance_label(s: &WorkshopState, balance: i64) -> String {
+/// Whose hearts the workshop counts: the account's, offline or connecting,
+/// or the local test wallet's (spec 14 Phase 4, 4O) – said on *My bikes*
+/// (4T), everywhere else stands only the number.
+pub fn whose_hearts(s: &WorkshopState) -> &'static str {
     match &s.wallet.account {
-        Some(a) if !a.online => format!("{} · account, offline (read-only)", hearts(balance)),
-        Some(a) if a.pending > 0 => format!("{} · account (saving …)", hearts(balance)),
-        Some(_) => format!("{} · account", hearts(balance)),
-        None if s.connecting => format!("{} · connecting to your account …", hearts(balance)),
-        None if s.wallet.training => format!("{} · local", hearts(balance)),
-        None => format!("{} · local test wallet", hearts(balance)),
+        Some(a) if !a.online => "account, offline (read-only)",
+        Some(a) if a.pending > 0 => "account (saving …)",
+        Some(_) => "account",
+        None if s.connecting => "connecting to your account …",
+        None if s.wallet.training => "local",
+        None => "local test wallet",
     }
 }
 
@@ -2822,6 +2845,7 @@ fn workshop_input(
     let (access, undo) = (access_now(st, signed_out), !st.wallet.is_account());
     let offer = st.offer.clone();
     let waiting = !st.paying.is_empty();
+    let wallet = (!st.wallet.training).then(|| whose_hearts(st));
     let size = windows.single().map_or(Vec2::new(1280.0, 720.0), |w| {
         Vec2::new(w.width(), w.height())
     });
@@ -2849,12 +2873,14 @@ fn workshop_input(
         boxes: &boxes,
         character,
         look: rider_look,
+        weight_kg: riders.as_ref().map_or(75.0, |r| r.riding.weight_kg),
         rider_spots: &rest,
         access,
         undo,
         offer: offer.as_ref().and_then(Offer::done),
         refused: offer.as_ref().and_then(Offer::refusal),
         waiting,
+        wallet,
     };
     // The rider's parts where its bones are (the taps hit them there).
     let spots = body_spots(scene, &ctx, time.elapsed_secs());
@@ -3036,12 +3062,15 @@ fn write_view(
         boxes: &boxes,
         character,
         look: rider_look,
+        weight_kg: rider.weight_kg,
         rider_spots: &rest,
         access,
         undo,
         offer: offer.and_then(Offer::done),
         refused: offer.and_then(Offer::refusal),
         waiting: !state.paying.is_empty(),
+        // (Training mode knows no hearts.)
+        wallet: (!state.wallet.training).then(|| whose_hearts(&state)),
     };
     // The rider's parts on its bones this frame (the turn, the idle
     // animation; the same time and pose `ocw_render`'s rider takes).
@@ -3051,6 +3080,7 @@ fn write_view(
         ..ctx
     };
     let stand_look = scene.stand_look(&ctx);
+    let new_on_stand = scene.new_on_stand(&ctx).map(|n| n.0);
     let all = looks(scene, g, Some(stand_look));
     let pose = scene.pose(&layout);
     let bikes = scene
@@ -3060,7 +3090,7 @@ fn write_view(
         .filter_map(|(i, id)| {
             let b = g.bike(id)?;
             Some(BikeView {
-                profile: b.profile(),
+                profile: (new_on_stand.filter(|_| i == scene.stand)).unwrap_or(b.profile()),
                 // The "newk it" livery is a paint (spec 14 Phase 4, 4B).
                 variants: ocw_assets::livery::with_paint(
                     all[i].0.clone(),
@@ -3192,13 +3222,14 @@ fn write_view(
             // Everything is free there (spec 3.2.4 Q4): nothing to count.
             String::new()
         } else {
-            balance_label(&state, balance)
+            hearts(balance)
         },
         caption: scene.caption.clone().filter(|_| page.is_none()),
         // Opened from the account page there is no ride behind the scene:
         // no ride window (its camera drew the test route for nothing; a
         // phone's memory, spec 4C *The phone's memory budget*).
-        ride_window: state.ride_window && !state.page_back,
+        // Nor on an upright phone, where it would be a few millimetres.
+        ride_window: state.ride_window && !state.page_back && size.x > size.y,
         // From the room, the photos and the bike to the panel.
         back: !home && page.is_none(),
         wall_lights: state.room,

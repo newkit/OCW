@@ -253,7 +253,8 @@ fn signed_in_a_purchase_and_a_kit_change_reach_the_account() {
         "{out}: {sent:?}"
     );
     // The jersey: the account's rider goes up after its delay.
-    // The stub answered "offline": the backend is back.
+    // (Natively nobody answers: the purchase is still on its way, and the
+    // rider goes up beside it.)
     resync(&mut app);
     run(&mut app, "kit.design --jersey #2E7D32");
     let mut put = None;
@@ -988,6 +989,7 @@ fn every_look_of_the_simple_workshop_is_put_on_by_its_line() {
             garage,
             bike: garage.active_bike(),
             look,
+            weight_kg: rider.weight_kg,
             balance: 0,
             access: order::Access::Open,
             undo: false,

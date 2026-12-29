@@ -117,6 +117,22 @@ struct State {
     devices: BTreeMap<String, Device>,
     signin_codes: BTreeMap<String, (String, AppKind, bool)>,
     next_account: u32,
+    /// What happens to the workshop's next requests.
+    faults: std::collections::VecDeque<Fault>,
+    /// The idempotency keys of the workshop's requests, as they came.
+    keys: Vec<String>,
+}
+
+/// What a test lets happen to a request of the workshop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// Done, but its answer gets lost on the way.
+    AnswerLost,
+    /// Lost on the way there.
+    RequestLost,
+    /// Done, answered so late (ms).
+    Slow(u64),
+    Refused(String),
 }
 
 struct Shared {
@@ -227,6 +243,25 @@ impl TestIssuer {
             .signin_codes
             .insert(code.clone(), (account.to_owned(), kind, false));
         format!("{}-{}-{}", &code[..4], &code[4..8], &code[8..])
+    }
+
+    /// What happens to the next requests of the workshop, in this order;
+    /// the ones after it are answered at once.
+    pub fn workshop_faults(&self, f: impl IntoIterator<Item = Fault>) {
+        self.shared.lock().faults = f.into_iter().collect();
+    }
+
+    /// The idempotency keys of the workshop's requests since the last call.
+    pub fn workshop_keys(&self) -> Vec<String> {
+        std::mem::take(&mut self.shared.lock().keys)
+    }
+
+    /// The garages and ledgers, as a test changes or reads them: `f` gets
+    /// the one account's.
+    pub fn with_garage<R>(&self, f: impl FnOnce(&mut Garage, &[LedgerEntry]) -> R) -> R {
+        let mut st = self.shared.lock();
+        let a = st.accounts.first_mut().expect("someone signed in");
+        f(&mut a.garage, &a.ledger)
     }
 
     /// The account's balance (the sum of its ledger).
@@ -498,6 +533,10 @@ fn serve(s: &Shared, mut conn: TcpStream) -> std::io::Result<()> {
     } else {
         route(s, &req)
     };
+    // (Lost on the way: the connection ends without an answer.)
+    if r.status == 0 {
+        return Ok(());
+    }
     let reason = match r.status {
         200 => "OK",
         204 => "No Content",
@@ -914,7 +953,21 @@ fn workshop_action(s: &Shared, req: &Request) -> Response {
         return api_error("bad_request", "not an action".into());
     };
     let key = req.header("idempotency-key").unwrap_or_default().to_owned();
-    with_account(s, req, |a| {
+    let fault = {
+        let mut st = s.lock();
+        st.keys.push(key.clone());
+        st.faults.pop_front()
+    };
+    let lost = || Response {
+        status: 0,
+        ..json(200, String::new())
+    };
+    match &fault {
+        Some(Fault::RequestLost) => return lost(),
+        Some(Fault::Refused(why)) => return api_error("refused", why.clone()),
+        _ => {}
+    }
+    let r = with_account(s, req, |a| {
         if let Some(done) = a.answers.get(&key) {
             return json(200, done.clone());
         }
@@ -929,12 +982,24 @@ fn workshop_action(s: &Shared, req: &Request) -> Response {
             }
             Err((code, d)) => api_error(code, d),
         }
-    })
+    });
+    match fault {
+        Some(Fault::AnswerLost) => lost(),
+        Some(Fault::Slow(ms)) => {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            r
+        }
+        _ => r,
+    }
 }
+
+/// What the test issuer takes for each repaired part (hearts).
+pub const REPAIR: u32 = 20;
 
 /// The test issuer's workshop rules: buy a part (at the catalogue's
 /// price, a kit item worn at once), sell an item (its price back), choose
-/// the bike, paint; nothing needs a repair.
+/// the bike, paint, sell a bike, fit an item; a repair costs [`REPAIR`] a
+/// part.
 fn apply(a: &mut Account, action: &Action) -> Result<ActionAnswer, (&'static str, String)> {
     let cat = ocw_assets::shipped::catalogue();
     let mut answer = ActionAnswer {
@@ -1081,8 +1146,61 @@ fn apply(a: &mut Account, action: &Action) -> Result<ActionAnswer, (&'static str
             b.paint = colour.clone();
             answer.message = "Painted".into();
         }
-        Action::Repair { bike, .. } => {
-            return Err(("refused", format!("{bike} needs no repair")));
+        Action::Repair { bike, part } => {
+            let hearts = a.hearts;
+            let b = a
+                .garage
+                .bike_mut(bike)
+                .ok_or(("not_found", "no such bike".to_owned()))?;
+            let before = b.condition.len();
+            let mut left = b.condition.clone();
+            left.retain(|p, _| part.as_ref().is_some_and(|x| x != p));
+            let n = before - left.len();
+            if n == 0 {
+                return Err(("refused", format!("{bike} needs no repair")));
+            }
+            let price = i64::from(REPAIR) * n as i64;
+            if hearts < price {
+                return Err(("insufficient_hearts", "not enough hearts".into()));
+            }
+            b.condition = left;
+            book(a, -price, Reason::Repair, bike);
+            answer.message = "Repaired".into();
+            answer.paid = price as u32;
+        }
+        Action::SellBike { bike } => {
+            let g = &mut a.garage;
+            let Some(at) = g.bikes.iter().position(|b| b.id == *bike && !b.starter) else {
+                return Err(("not_found", "no such bike".into()));
+            };
+            let b = g.bikes.remove(at);
+            if g.active == b.id {
+                g.active = g.bikes[0].id.clone();
+            }
+            let on: Vec<u32> = b.parts.values().copied().collect();
+            let refund = (g.items.iter())
+                .filter(|i| on.contains(&i.id))
+                .map(|i| i.refund())
+                .sum::<u32>();
+            g.items.retain(|i| !on.contains(&i.id));
+            book(a, i64::from(refund), Reason::Sale, bike);
+            answer.message = "Sold".into();
+            answer.refund = refund;
+        }
+        Action::Equip { bike, item } => {
+            let g = &mut a.garage;
+            let slot = (g.items.iter().find(|i| i.id == *item))
+                .and_then(|i| cat.get(&i.part))
+                .map(|p| p.slot.id().to_string())
+                .ok_or(("not_found", "no such item".to_owned()))?;
+            for b in &mut g.bikes {
+                b.parts.retain(|_, v| v != item);
+            }
+            let b = g
+                .bike_mut(bike)
+                .ok_or(("not_found", "no such bike".to_owned()))?;
+            b.parts.insert(slot, *item);
+            answer.message = "Fitted".into();
         }
         Action::Damage { .. } => answer.message = "Kept".into(),
         other => {

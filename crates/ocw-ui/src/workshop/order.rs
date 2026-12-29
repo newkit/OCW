@@ -177,11 +177,16 @@ impl RowId {
         let v: &[(G, Fold)] = match self {
             Self::MyBikes => &[
                 (G::Bikes, Open),
+                (G::OtherParts, Open),
                 (G::NewBike, NewBike),
                 (G::With, NewBike),
                 (G::SpareFrames, NewBike),
             ],
-            Self::Frame => &[(G::Part(Slot::Frame), Open), (G::Paint, Open)],
+            Self::Frame => &[
+                (G::Part(Slot::Frame), Open),
+                (G::Paint, Open),
+                (G::OwnColour, More),
+            ],
             Self::Wheels => &[(G::Part(Slot::Wheels), Open), (G::Part(Slot::Tyres), Open)],
             Self::Gears if a.loose_drivetrain => &[
                 (G::Part(Slot::Groupset), Open),
@@ -287,6 +292,9 @@ impl RowId {
 pub enum GroupId {
     /// The rider's bikes: the one pressed is the one ridden.
     Bikes,
+    /// The rider's parts that are not on this bike, whatever they are for:
+    /// moved here, fitted or sold.
+    OtherParts,
     /// The framesets that make a new bike, …
     NewBike,
     /// … with the basic parts or as a full build.
@@ -298,6 +306,8 @@ pub enum GroupId {
     /// sold alone.
     Part(Slot),
     Paint,
+    /// The rider's own colour: every bike without a paint has it.
+    OwnColour,
     /// The jersey's design.
     Design,
     /// A colour of the kit; the lens (with the self-tinting one beside the
@@ -342,6 +352,7 @@ impl GroupId {
         };
         match self {
             Self::Bikes => "Your bikes".into(),
+            Self::OtherParts => "Spare or on another bike".into(),
             Self::NewBike => "New bike".into(),
             Self::With => "Comes with".into(),
             Self::SpareFrames => "Spare frames".into(),
@@ -355,6 +366,7 @@ impl GroupId {
             }
             Self::Part(s) => s_name(s).into(),
             Self::Paint => "Paint".into(),
+            Self::OwnColour => "Your colour".into(),
             Self::Design => "Design".into(),
             Self::Colour(f) => match f {
                 Field::First => "First colour".into(),
@@ -381,10 +393,13 @@ impl GroupId {
     pub fn how(self) -> How {
         use CharSlot as C;
         match self {
-            Self::Bikes | Self::NewBike | Self::SpareFrames | Self::Part(_) | Self::Design => {
-                How::Pictures
-            }
-            Self::Paint | Self::Colour(_) => How::Colours,
+            Self::Bikes
+            | Self::OtherParts
+            | Self::NewBike
+            | Self::SpareFrames
+            | Self::Part(_)
+            | Self::Design => How::Pictures,
+            Self::Paint | Self::OwnColour | Self::Colour(_) => How::Colours,
             Self::With | Self::Number | Self::Finish(_) | Self::HelmetDesign | Self::Cut => {
                 How::Value
             }
@@ -428,7 +443,11 @@ pub enum What {
     Part(String),
     /// The crank of the bike's gear set.
     GearSetsCrank,
+    /// One of the rider's own parts that is not on this bike (its item).
+    Item(u32),
     Paint(Option<Rgb>),
+    /// The colour of every bike without a paint.
+    OwnColour(Rgb),
     Free(Free),
     Pattern(KitPattern),
     /// A colour of the kit (`None`: the automatic or the item's own one).
@@ -571,6 +590,8 @@ pub struct Here<'a> {
     pub bike: &'a Bike,
     /// The rider's look with the character.
     pub look: RiderLook,
+    /// The rider's weight: with the height it proposes a body shape.
+    pub weight_kg: f64,
     pub balance: i64,
     pub access: Access,
     /// A purchase can be undone (stage 2; not with an account until the
@@ -645,6 +666,12 @@ impl Here<'_> {
         }
     }
 
+    /// The rider's part `item`, if it can go on this bike.
+    fn fitting(&self, item: u32) -> Option<&Part> {
+        let p = self.cat.get(&self.garage.item(item)?.part)?;
+        (p.slot != Slot::Frame && super::wallet::fits(p, self.bike)).then_some(p)
+    }
+
     fn part_status(&self, p: &Part) -> Status {
         let on = if p.slot.is_kit() {
             self.garage.kit_on(self.cat, p.slot)
@@ -695,7 +722,6 @@ fn free_name(f: Free) -> String {
         Free::Glasses(1) => "Sport wrap".into(),
         Free::GlassesFrame(None) => "The pair's own".into(),
         Free::Greying(on) | Free::Fringe(on) => if on { "Yes" } else { "No" }.into(),
-        Free::Hairline(None) => "By age".into(),
         Free::FacialHairColour(None) => "Like the hair".into(),
         Free::Beard(2) => "Short stubble".into(),
         Free::Age(a) => {
@@ -803,6 +829,32 @@ pub fn choices(here: &Here, id: GroupId) -> Vec<Choice> {
                     Status::OnNow
                 } else {
                     Status::Yours(None)
+                },
+                swatch: None,
+            })
+            .collect(),
+        // (What came with a gear set moves and is sold with it; a frame is
+        // its bike. A frame on no bike makes one, below – or, where it
+        // cannot, is sold here.)
+        GroupId::OtherParts => garage
+            .items
+            .iter()
+            .filter(|i| i.with.is_none())
+            .filter(|i| garage.bike_of(i.id).is_none_or(|b| b.id != bike.id))
+            .filter_map(|i| Some((i, cat.get(&i.part)?)))
+            .filter(|(i, p)| match p.slot {
+                Slot::Frame => !here.hang_frames && garage.bike_of(i.id).is_none(),
+                s => !s.is_kit(),
+            })
+            .map(|(i, p)| Choice {
+                what: What::Item(i.id),
+                name: p.short_name().to_string(),
+                status: match garage.bike_of(i.id) {
+                    Some(b) => Status::OnBike {
+                        item: i.id,
+                        bike: garage.label(cat, b),
+                    },
+                    None => here.owned_status(i),
                 },
                 swatch: None,
             })
@@ -920,7 +972,7 @@ pub fn choices(here: &Here, id: GroupId) -> Vec<Choice> {
                         None => "Your colour",
                         Some(ocw_core::bike::NEWKIT_LIVERY) => "newk it",
                         // (The folding bike comes in a blue of its own.)
-                        c if c == bike.profile().default_paint() => "As new",
+                        c if c == bike.profile().default_paint() => "Factory blue",
                         Some(c) => ocw_core::bike::paint_name(c).unwrap_or("Your own"),
                     };
                     look(
@@ -929,6 +981,19 @@ pub fn choices(here: &Here, id: GroupId) -> Vec<Choice> {
                         c == now,
                         Some(c.unwrap_or(own)),
                     )
+                })
+                .collect()
+        }
+        GroupId::OwnColour => {
+            let now = here.look.frame;
+            let mut all: Vec<Rgb> = ocw_core::bike::PALETTE.into();
+            if !all.contains(&now) {
+                all.push(now);
+            }
+            all.into_iter()
+                .map(|c| {
+                    let name = ocw_core::bike::paint_name(c).unwrap_or("Your own");
+                    look(What::OwnColour(c), name.into(), c == now, Some(c))
                 })
                 .collect()
         }
@@ -1015,7 +1080,18 @@ pub fn choices(here: &Here, id: GroupId) -> Vec<Choice> {
                 all.push(now);
             }
             all.into_iter()
-                .map(|f| look(What::Free(f), free_name(f), f == now, free_swatch(f, here)))
+                .map(|f| {
+                    let name = match f {
+                        // What the age proposes, by name.
+                        Free::Hairline(None) => {
+                            let l = here.look.character;
+                            let h = ch::proposed_hairline(l.base, l.age);
+                            format!("By age: {}", h.name().to_lowercase())
+                        }
+                        f => free_name(f),
+                    };
+                    look(What::Free(f), name, f == now, free_swatch(f, here))
+                })
                 .collect()
         }
     }
@@ -1113,7 +1189,9 @@ fn now(here: &Here, p: &Page, letters: usize) -> String {
             let mut names: Vec<String> = on(How::Pictures)
                 .filter(|n| n != "None" && !n.starts_with("No "))
                 .collect();
-            if names.is_empty() && row == RowId::Eyes {
+            // (The bike has one frame to choose, the eyes have no pictures:
+            // the colour says it.)
+            if names.is_empty() && matches!(row, RowId::Eyes | RowId::Frame) {
                 names = on(How::Colours).take(1).collect();
             }
             names.dedup();
@@ -1190,6 +1268,11 @@ fn line(here: &Here, c: &Choice) -> Option<String> {
             Some(i) => format!("workshop.equip {} --bike {b}", i.id),
             None => format!("workshop.unequip {} --bike {b}", Slot::Crankset.id()),
         }),
+        What::Item(i) => {
+            here.fitting(*i)?;
+            Some(format!("workshop.equip {i} --bike {b}"))
+        }
+        What::OwnColour(c) => Some(format!("workshop.paint {c} --own")),
         What::Paint(p) => Some(format!(
             "workshop.paint {} --bike {b}",
             p.map_or("default".to_string(), |c| c.to_string())
@@ -1223,7 +1306,9 @@ pub fn press(here: &Here, c: &Choice) -> Press {
         (What::With(_), Status::OnNow) | (_, Status::OnNow) => Press::Nothing,
         (What::With(_), _) => Press::Page,
         // A bike is taken by the button, also where it costs nothing.
-        (What::NewBike(_) | What::SpareFrame(_), _) => Press::Try,
+        // One of the other parts is only looked at first: it can be sold as
+        // well as fitted.
+        (What::NewBike(_) | What::SpareFrame(_) | What::Item(_), _) => Press::Try,
         _ if here.access != Access::Open => Press::Try,
         (_, Status::Look | Status::Yours(_) | Status::Free) => {
             line(here, c).map_or(Press::Nothing, Press::PutOn)
@@ -1286,6 +1371,11 @@ pub fn button(here: &Here, c: &Choice) -> Option<Button> {
     if new_bike && here.garage.bikes.len() >= MAX_BIKES {
         return Some(Button::off("No free hook: sell a bike first"));
     }
+    if let What::Item(i) = c.what
+        && here.fitting(i).is_none()
+    {
+        return Some(Button::off("Does not fit"));
+    }
     let line = line(here, c)?;
     if let Status::Price(p) = c.status {
         if p > here.balance {
@@ -1311,6 +1401,7 @@ pub fn button(here: &Here, c: &Choice) -> Option<Button> {
         label: match c.what {
             What::SpareFrame(_) => "Make it a bike",
             What::NewBike(_) => "Take this bike",
+            What::Item(_) if !matches!(c.status, Status::OnBike { .. }) => "Fit it",
             _ => "Move it here",
         }
         .into(),
@@ -1335,7 +1426,10 @@ pub fn word(here: &Here, c: &Choice) -> (String, Tone) {
     }
     match &c.status {
         Status::OnNow => ("on now".into(), Tone::On),
+        // The shape that weight and height propose.
+        Status::Look if proposed(here, c) => (format!("for {:.0} kg", here.weight_kg), Tone::Plain),
         Status::Look => (String::new(), Tone::Plain),
+        Status::Yours(_) if damaged_bike(here, c) => ("damaged".into(), Tone::Short),
         Status::Yours(_) => ("yours".into(), Tone::Plain),
         Status::Free => ("free".into(), Tone::Plain),
         // (Which one: [`place`], in the box; a bike's name has no room.)
@@ -1343,6 +1437,19 @@ pub fn word(here: &Here, c: &Choice) -> (String, Tone) {
         Status::Price(p) if *p > here.balance => (hearts(*p), Tone::Short),
         Status::Price(p) => (hearts(*p), Tone::Price),
     }
+}
+
+/// Whether `c` is the body shape that the rider's weight and height give.
+fn proposed(here: &Here, c: &Choice) -> bool {
+    let height = f64::from(here.look.character.height_cm);
+    matches!(c.what, What::Free(Free::Shape(s))
+        if s == ch::weight_shape(here.weight_kg, Some(height)))
+}
+
+/// Whether `c` is a bike of the garage with something broken on it.
+fn damaged_bike(here: &Here, c: &Choice) -> bool {
+    matches!(&c.what, What::Bike(id)
+        if here.garage.bike(id).is_some_and(|b| !b.damaged().is_empty()))
 }
 
 /// The box's line for a part of another bike: which bike it is that gives
@@ -1359,6 +1466,121 @@ pub fn place(here: &Here, c: &Choice) -> Option<String> {
     })
 }
 
+/// The item that *Sell* of `c` is about.
+fn sold<'a>(here: &Here<'a>, c: &Choice) -> Option<&'a Item> {
+    here.garage
+        .items
+        .iter()
+        .filter(|i| match &c.what {
+            What::SpareFrame(id) | What::Item(id) => i.id == *id,
+            What::Part(id) => i.part == *id,
+            _ => false,
+        })
+        .filter(|i| i.with.is_none() && i.paid > 0)
+        .min_by_key(|i| match here.garage.bike_of(i.id) {
+            None if !here.garage.worn(i.id) => 0,
+            Some(b) if b.id != here.bike.id => 2,
+            _ => 1,
+        })
+}
+
+/// What a sale of `c` takes away, for its question: what goes with it, what
+/// is on the bike or the rider afterwards, and why it is not the whole
+/// price that comes back. A sale has no *Undo*.
+pub fn lost(here: &Here, c: &Choice) -> Vec<String> {
+    let (cat, g) = (here.cat, here.garage);
+    // (What it is, too: "wheels (Carbon)" – "carbon" alone says nothing.)
+    let name = |i: &Item| match cat.get(&i.part) {
+        Some(p) => format!("{} ({})", p.slot.name().to_lowercase(), p.short_name()),
+        None => i.part.clone(),
+    };
+    // What came with a gear set, by the bike it rides on.
+    let of_set = |set: u32, but: Option<&str>| -> Vec<String> {
+        let mut on: Vec<String> = g
+            .with_groupset(set)
+            .filter_map(|i| g.bike_of(i.id))
+            .filter(|b| Some(b.id.as_str()) != but)
+            .map(|b| g.label(cat, b))
+            .collect();
+        on.dedup();
+        on
+    };
+    let mut out = Vec::new();
+    let mut items: Vec<&Item> = Vec::new();
+    match &c.what {
+        What::Bike(id) => {
+            let Some(b) = g.bike(id) else { return out };
+            items.extend(b.parts.values().filter_map(|i| g.item(*i)));
+            // (The frame is the bike; what came with a gear set is it.)
+            let parts: Vec<String> = items
+                .iter()
+                .filter(|i| i.with.is_none())
+                .filter(|i| cat.get(&i.part).is_none_or(|p| p.slot != Slot::Frame))
+                .map(|i| name(i))
+                .collect();
+            if !parts.is_empty() {
+                out.push(format!("With it goes: {}.", parts.join(", ")));
+            }
+            for set in items.iter().map(|i| i.id) {
+                for b in of_set(set, Some(id)) {
+                    out.push(format!("{b} loses a part of its gear set."));
+                }
+            }
+        }
+        _ => {
+            let Some(i) = sold(here, c) else { return out };
+            items.push(i);
+            let set = g.with_groupset(i.id).next().is_some();
+            if set {
+                out.push("Its crank, cassette and chain go with it.".into());
+            }
+            let on = g.bike_of(i.id).map(|b| (b.id.as_str(), g.label(cat, b)));
+            if let Some((_, b)) = &on {
+                let part = if set { "parts" } else { "part" };
+                out.push(format!("{b} gets its basic {part} back."));
+            } else if g.worn(i.id) {
+                out.push("You wear the basic one again.".into());
+            }
+            for b in of_set(i.id, on.as_ref().map(|b| b.0)) {
+                out.push(format!("{b} loses a part of this gear set."));
+            }
+        }
+    }
+    if here.no_hearts() {
+        return out;
+    }
+    let sum = |f: fn(&Item) -> u32| items.iter().map(|i| i64::from(f(i))).sum::<i64>();
+    let (paid, back) = (sum(|i| i.paid), sum(Item::refund));
+    out.push(if back < paid {
+        let what = if matches!(c.what, What::Bike(_)) {
+            "ridden parts give half"
+        } else {
+            "it has been ridden, so it gives half"
+        };
+        format!(
+            "You paid {} and lose {}: {what}.",
+            hearts(paid),
+            hearts(paid - back)
+        )
+    } else {
+        format!("You get back all you paid, {}.", hearts(paid))
+    });
+    out
+}
+
+/// What a purchase leaves, for its question.
+pub fn costs(here: &Here, c: &Choice) -> String {
+    let Status::Price(p) = c.status else {
+        return String::new();
+    };
+    let left = format!("Leaves you {}.", hearts(here.balance - p));
+    if matches!(c.what, What::NewBike(_)) {
+        format!("{left} It cannot be undone, only sold again.")
+    } else {
+        left
+    }
+}
+
 /// Selling what the rider owns of `c` – always asked. A spare one goes
 /// first, then the one here, then another bike's; what came with a gear set
 /// goes with it.
@@ -1372,25 +1594,10 @@ pub fn sell(here: &Here, c: &Choice) -> Option<Button> {
             here.garage.can_sell_bike(b).ok()?;
             (here.garage.bike_refund(b), format!("bikes.sell {id}"))
         }
-        What::Part(_) | What::SpareFrame(_) => {
-            let i = here
-                .garage
-                .items
-                .iter()
-                .filter(|i| match &c.what {
-                    What::SpareFrame(id) => i.id == *id,
-                    What::Part(id) => i.part == *id,
-                    _ => false,
-                })
-                .filter(|i| i.with.is_none() && i.paid > 0)
-                .min_by_key(|i| match here.garage.bike_of(i.id) {
-                    None if !here.garage.worn(i.id) => 0,
-                    Some(b) if b.id != here.bike.id => 2,
-                    _ => 1,
-                })?;
+        _ => {
+            let i = sold(here, c)?;
             (i.refund(), format!("workshop.sell {}", i.id))
         }
-        _ => return None,
     };
     Some(Button {
         label: if here.no_hearts() {
@@ -1433,10 +1640,18 @@ pub fn repairs(here: &Here, id: GroupId) -> Vec<(usize, Button)> {
                 return Vec::new();
             }
             let sum = all.iter().map(|(p, _)| quote(*p)).sum();
-            vec![(
-                0,
-                button("Repair all", sum, format!("workshop.repair all --bike {b}")),
-            )]
+            let whole = button("Repair all", sum, format!("workshop.repair all --bike {b}"));
+            // One by one too, where there is more than one.
+            let each = ocw_sim::damage::Part::ALL
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| all.len() > 1 && here.bike.condition(**p) < 1.0)
+                .map(|(at, p)| {
+                    let line = format!("workshop.repair {} --bike {b}", p.id());
+                    let one = button(&format!("Repair the {}", p.label()), quote(*p), line);
+                    (at + 1, one)
+                });
+            std::iter::once((0, whole)).chain(each).collect()
         }
         GroupId::Part(s) => picker::damage_parts(s)
             .iter()
@@ -1465,12 +1680,23 @@ pub struct Compare {
     pub speed: bool,
 }
 
+/// The bike on the stand in numbers, for *My bikes*: its weight, air drag
+/// and rolling resistance with the parts it has.
+pub fn numbers(here: &Here) -> String {
+    let p = picker::build_with(here.cat, here.garage, here.bike, None).params;
+    format!(
+        "{:.1} kg · CdA {:.3} m² · Crr {:.4}",
+        p.bike_mass_kg, p.cda_m2, p.crr
+    )
+}
+
 /// The line above the button of a part that changes the speed.
 pub const NO_EFFECT: &str = "No effect in Profile and Equal races";
 
 pub fn compare(here: &Here, c: &Choice) -> Compare {
     let p = match &c.what {
         What::Part(id) => here.cat.get(id),
+        What::Item(i) => here.fitting(*i),
         What::GearSetsCrank => match here.gear_sets_crank() {
             Some(i) => here.cat.get(&i.part),
             None => here.cat.base(Slot::Crankset, here.bike.profile().bike()),
