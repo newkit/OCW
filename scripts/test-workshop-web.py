@@ -9,10 +9,11 @@ twice, muted and on loopback only:
   straight into the workshop with a made-up local rider; a second rider
   with another bike and look is added and chosen, the frame painted; the
   workshop, the garage wall, the dressing room and the jersey designer
-  are photographed; a part and a kit item are bought and the jersey
-  redesigned, a pair of cycling glasses bought – then the page is loaded
-  again and must show the same rider, balance, parts, kit and jersey (the
-  browser's storage);
+  are photographed; the small pictures, the rider and the bike are really
+  drawn and no shader failed; a part and a kit item are bought and the
+  jersey redesigned, a pair of cycling glasses bought – then the page is
+  loaded again and must show the same rider, balance, parts, kit and
+  jersey (the browser's storage);
 - **signed in** at the fake accounts server (`crates/ocw-test-issuer`,
   started here with `cargo run -p ocw-test-issuer --example serve`;
   `auth=<issuer>`): `account signin google` goes through the issuer's
@@ -115,6 +116,7 @@ def main():
         sys.exit(subprocess.call([py, os.path.abspath(__file__), *sys.argv[1:]]))
     from playwright.sync_api import sync_playwright
     import shot_check  # noqa: E402  (scripts/shot_check.py)
+    import workshop_scene_check as scene_check  # noqa: E402
     from web_browser import MUTE_FLAGS, mute_browser  # noqa: E402  (no sound: spec 11.4)
 
     ws = load("web_serve", "web-serve.py")
@@ -182,6 +184,39 @@ def main():
         shots.append(f)
         rows.append((os.path.basename(f), f"{caption} ({'WebGPU' if gpu == 'webgpu' else 'WebGL 2'})"))
 
+    # The open list's panel lies on the right, 40 % of the window wide.
+    panel = (0.58 * w, 0, 0.42 * w, h)
+
+    def gray(pg):
+        g = shot_check.decode_gray(pg.screenshot(type="jpeg", quality=92))
+        if not g:
+            raise RuntimeError("no decoder for the pictures here (Pillow or ffmpeg)")
+        return g
+
+    def pictures_drawn(pg, gpu, what):
+        """Every small picture of the open list shows something."""
+        end, empty = time.time() + 60, ["no picture"]
+        while time.time() < end:
+            t = state(pg).get("targets")
+            if scene_check.cards(t, panel):
+                empty = scene_check.empty_cards(gray(pg), t, panel)
+                if not empty:
+                    break
+            pg.wait_for_timeout(1000)
+        check(f"{gpu}: every small picture of the {what} shows something", not empty, empty)
+
+    def scene_drawn(pg, gpu, what, line, own, free, least):
+        """The rider or the bike is really there: another colour (`line` with
+        it) changes at least the share `least` of the picture's part `free`;
+        `own` is the look's colour, put back."""
+        console(pg, line.format("#FFFFFF"), 2500)
+        white = gray(pg)
+        console(pg, line.format("#101010"), 2500)
+        share = scene_check.changed(white, gray(pg), free)
+        check(f"{gpu}: the {what} is drawn (another colour changes the picture)", share > least,
+              f"{share:.2%} of the free part")
+        console(pg, line.format(own), 2500)
+
     def signed_out(browser, gpu):
         look = LOOKS[gpu]
         ctx, pg, errors, _ = session(browser, gpu, "signed out", "")
@@ -206,6 +241,13 @@ def main():
         shot(pg, gpu, "workshop", f"The workshop app opened into the workshop: {look['rider']}'s {look['bike']} bike on the stand, painted {look['paint']}")
         console(pg, "workshop station 2", 2500)
         shot(pg, gpu, "garage", f"The garage wall with {look['rider']}'s bikes")
+        console(pg, "workshop station 3", 3000)
+        scene_drawn(pg, gpu, "bike", "workshop.paint {}", look["paint"], (0, 60, w, h - 140), 0.01)
+        shot(pg, gpu, "stand", f"The stand close up: {look['rider']}'s {look['bike']} bike in {look['paint']}")
+        console(pg, "workshop select", 2500)
+        pictures_drawn(pg, gpu, "framesets")
+        shot(pg, gpu, "framesets", f"The stand's list of framesets with their small pictures: {look['rider']}")
+        console(pg, "workshop back", 1000)
         # A part and a kit item, and the jersey.
         s = state(pg)
         offers = s.get("offers") or {}
@@ -222,6 +264,10 @@ def main():
         shot(pg, gpu, "dressing-room", f"The dressing room: {look['rider']} at the mirror, body {look['body']}, face {look['face']}")
         console(pg, "workshop.dress torso jersey-designs", 3000)
         shot(pg, gpu, "jersey-designer", f"The jersey designer: {look['kit']} in {look['jersey']}")
+        pictures_drawn(pg, gpu, "jersey designs")
+        # (The part markers sway with the rider: 2 % without anybody there.)
+        scene_drawn(pg, gpu, "rider", "kit.design --jersey {} --pattern " + look["kit"], look["jersey"],
+                    (0, 60, panel[0], h - 140), 0.08)
         # The cycling glasses (4C): offered with their prices, bought for
         # hearts, worn from then on.
         console(pg, "workshop.dress face glasses", 3000)
@@ -411,6 +457,8 @@ def main():
                 browser.close()
     finally:
         httpd.shutdown()
+    failed_shaders = scene_check.shader_errors(lines)
+    check("no shader failed", not failed_shaders, failed_shaders[:3])
     summary["ok"] = bool(checks) and all(c["ok"] for c in checks)
     summary["checks"] = checks
     summary["screenshots"] = shots
