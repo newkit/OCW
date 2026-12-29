@@ -96,7 +96,7 @@ HDR_SHOT_OUT ?= target/hdr-shot
 VIDEO_WAYLAND ?= /tmp/ocw-wayland.mp4
 
 .DEFAULT_GOAL := help
-.PHONY: help test-colour test-colour-scripts test-look test-look-scripts test-web-update workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-workshop-phone-memory test-portrait test-web-start test-web-room-image test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-kiosk-macos test-merge-check check-nightly check-trace deps-strace release-latest release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows build release lint fmt fmt-check \ test-ride-phone-memory test-ride-phone-regions test-ride-phone-regions-long test-web-riders-memory test-web-workshop-forward
+.PHONY: help test-colour test-colour-scripts test-look test-look-scripts test-web-update workshop-web workshop-web-serve workshop-web-preview test-workshop-web test-workshop-phone-memory test-portrait test-web-start test-web-room-image test-web-trust test-web-routes test-web-gpx test-shared-library-route test-web-regions test-studio-planners version version-next version-bump test-release-version test-world-patches test-two-pass-scripts test-kiosk-macos test-merge-check check-nightly check-trace deps-strace release-latest release-check release-prepare release-publish dashboard-install dashboard-uninstall art-gather art-sheets art-render art-diary art-publish art-collect art-check test-art art-install-timer art-uninstall-timer art-timer-status deps deps-linux deps-linux-packages deps-linux-debian deps-llvm-debian deps-linux-fedora deps-linux-arch deps-linux-unknown deps-appimage deps-blender test-blender models-diff deps-windows deps-macos deps-rust deps-sccache deps-sccache-windows deps-windows-installer build release lint fmt fmt-check \ test-ride-phone-memory test-ride-phone-regions test-ride-phone-regions-long test-web-riders-memory test-web-workshop-forward
 	clippy check run server materials materials-web deploy-test clean clean-test-output macos-app \
 	test test-unit test-wasm test-web-build test-web test-web-echo test-web-xr web-xr web-preview-xr test-web-webgl2 test-web-gpu test-web-webkit test-web-light test-web-touch test-web-junction test-web-text-entry test-web-pointer test-web-first-screen test-web-log test-web-console test-web-vr-box test-web-bisect test-web-ios test-ride-phone-textures test-web-voice-hud deps-webkit test-web-world test-stream-http test-regions-http test-web-unicorn test-web-multiplayer test-net-profiles test-web-rejoin test-web-ant test-web-ble test-web-hr test-web-ble-emulation test-web-ble-real test-web-audio test-web-voice test-web-livekit test-voice-live test-relaunchkit test-voice-bundled test-host-voice test-voice-live test-kiosk test-kiosk-windows web web-serve web-worlds web-remote web-preview web-preview-site web-preview-worlds test-web-preview deps-web deps-browser deps-vr deps-vr-linux deps-vr-linux-debian deps-vr-linux-fedora deps-vr-linux-arch deps-vr-linux-unknown deps-vr-windows deps-vr-macos test-web-readme test-remote build-profile remote-gc remote-gc-branch janitor-plan windows-move-toolchain test-screenshot test-screenshot-wayland test-smoke test-video test-video-wayland \
 	test-multiplayer test-multiplayer-local test-scenes test-scenes-list test-vr-monado test-vr-wivrn \
@@ -276,6 +276,10 @@ deps-sccache-windows: ## Windows build machine MACHINE (run from here): sccache 
 	@[ -n "$(MACHINE)" ] || { echo "usage: make deps-sccache-windows MACHINE=<windows machine>" >&2; exit 2; }
 	scripts/remote.sh $(MACHINE) run 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-sccache.ps1 -Version $(SCCACHE_VERSION) -Sha256 $(SCCACHE_SHA256_x86_64-pc-windows-msvc)'
 
+deps-windows-installer: ## Windows build machine MACHINE (run from here): WiX 5.0.2 and a portable .NET SDK for the installer (scripts/install-wix.ps1: pinned, SHA-256 checked, no administrator; spec 11.7)
+	@[ -n "$(MACHINE)" ] || { echo "usage: make deps-windows-installer MACHINE=<windows machine>" >&2; exit 2; }
+	scripts/remote.sh $(MACHINE) run 'powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-wix.ps1'
+
 deps-sccache: ## Linux x86_64 / macOS arm64: sccache $(SCCACHE_VERSION) (pinned, SHA-256 checked) to ~/.local/bin (no sudo; used by scripts/remote.sh)
 	@set -e; case "$$(uname -s)-$$(uname -m)" in \
 		Linux-x86_64) t=x86_64-unknown-linux-musl; sum=$(SCCACHE_SHA256_x86_64-unknown-linux-musl) ;; \
@@ -334,6 +338,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_web_first_vertex.py
 	python3 scripts/test_ocw_profile.py
 	python3 scripts/test_ocw_monitor.py
+	python3 scripts/test_windows_installer.py
 
 fmt: ## Format all code
 	$(CARGO) fmt --all

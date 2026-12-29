@@ -114,6 +114,7 @@ ocw-server = [
     "artwork/logos/**",
     "crates/ocw-weather/tests/data/**",
 ]
+ocw-uninstall = ["apps/studio/src/build.rs", "apps/studio/src/routes.rs"]
 ocw-ui = ["artwork/logos/**", "packaging/linux/**"]
 ocw-winres = ["artwork/logos/**"]
 world-builder = ["crates/ocw-worldgen/tests/fixtures/**"]
