@@ -707,9 +707,12 @@ pub struct TileMeshes {
 }
 
 impl TileMeshes {
-    /// Packs what the build is done with ([`MeshArrays::pack`]; the roads
-    /// were packed when they were made).
+    /// Finish the CPU side of the upload. A lean build has already
+    /// packed the road strips, so `pack_road` leaves those meshes alone.
     fn pack(&mut self) {
+        self.roads.pack_road();
+        self.roads_far.pack_road();
+        self.overlays.pack_road();
         self.terrain.drop_white();
         let houses = (self.houses.near.iter_mut())
             .chain(&mut self.houses.mid)
@@ -2226,7 +2229,7 @@ pub(crate) struct TileStreamer {
     /// The tiles built again whose old one is still drawn
     /// ([`crate::tile_swap`]; the new one is in `loaded`, hidden).
     pub(crate) swaps: HashMap<TileId, crate::tile_swap::Swap>,
-    building: HashMap<TileId, Task<Option<TileMeshes>>>,
+    building: HashMap<TileId, Task<Option<BuiltTile>>>,
     /// Those of `building` in the order they were asked for.
     asked: Vec<TileId>,
     /// The builds' slices between the frames
@@ -2629,6 +2632,13 @@ pub fn far_tiles_for<'a>(
 /// cache or across a publication.
 pub(crate) type JumpJunctions = Arc<OnceLock<Option<crate::junction_mesh::PackageJunctions>>>;
 
+struct BuiltTile {
+    meshes: TileMeshes,
+    /// Keep the build estimate used by the memory guard. A smaller
+    /// upload still needs room for the original arrays during the build.
+    build_bytes: u64,
+}
+
 /// A tile's meshes on the task pool; with `turns` (the browser) in slices
 /// between the frames.
 fn build_task(
@@ -2637,12 +2647,25 @@ fn build_task(
     look: &TileLook,
     turns: Option<&Turns>,
     junctions: Option<JumpJunctions>,
-) -> Task<Option<TileMeshes>> {
+) -> Task<Option<BuiltTile>> {
     let set = set.clone();
     let look = look.clone();
     let turn = turns.map_or_else(Turn::none, Turns::work);
-    AsyncComputeTaskPool::get()
-        .spawn(async move { build_tile(&set, id, &look, &turn, junctions).await })
+    // Keep conversion of normals, colours, road widths and indices off
+    // the render loop. The browser builds in timed slices on one thread.
+    // Lean builds already pack each part as soon as it is ready.
+    let pack_on_worker = !cfg!(target_arch = "wasm32") && turns.is_none() && !look.lean;
+    AsyncComputeTaskPool::get().spawn(async move {
+        let mut meshes = build_tile(&set, id, &look, &turn, junctions).await?;
+        let build_bytes = tile_bytes(&meshes);
+        if pack_on_worker {
+            meshes.pack();
+        }
+        Some(BuiltTile {
+            meshes,
+            build_bytes,
+        })
+    })
 }
 
 /// The meshes of a tile of the world set.
@@ -3026,7 +3049,7 @@ pub(crate) fn stream_tiles(
         let mut done = Vec::new();
         for id in urgent {
             if let Some(task) = streamer.building.remove(&id)
-                && let Some(meshes) = block_on(task)
+                && let Some(BuiltTile { meshes, .. }) = block_on(task)
             {
                 done.push((id, meshes));
             }
@@ -3065,11 +3088,14 @@ pub(crate) fn stream_tiles(
             continue;
         };
         streamer.building.remove(&id);
-        if let Some(meshes) = result {
-            let b = tile_bytes(&meshes);
+        if let Some(BuiltTile {
+            meshes,
+            build_bytes,
+        }) = result
+        {
             streamer.tile_cost = match streamer.tile_cost {
-                0 => b,
-                c => (c * 3 + b) / 4,
+                0 => build_bytes,
+                c => (c * 3 + build_bytes) / 4,
             };
             streamer.ready.push_back((id, meshes));
         }
@@ -6349,6 +6375,26 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_tile_tasks_finish_the_same_meshes_before_upload() {
+        AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let set = Arc::new(WorldSet::new("test", Arc::new(landuse_package())));
+        let id = (0, TileKey { x: 0, z: 0 });
+        let look = TileLook::default();
+        let direct = build_now(&set, id, &look).unwrap();
+        let built = block_on(build_task(&set, id, &look, None, None)).unwrap();
+        assert_eq!(built.build_bytes, tile_bytes(&direct));
+        let worker = built.meshes;
+        assert!(worker.terrain.packed.is_some());
+        assert!(worker.roads.packed.is_some());
+        assert!(worker.houses.near_lazy.is_none());
+        assert!(!worker.houses.near.is_empty());
+        assert!(worker.houses.near.iter().all(|p| p.mesh.packed.is_some()));
+        assert!(tile_bytes(&worker) < tile_bytes(&direct));
+        assert_same_tile_meshes(direct, worker);
+    }
+
     /// A tile built for a phone is the same tile: every mesh of it equals
     /// the desktop's, the near houses made one by one too, and it waits for
     /// its upload in much less.
@@ -6378,28 +6424,40 @@ mod tests {
         for (i, (a, b)) in full.houses.near.iter().zip(&near).enumerate() {
             assert_eq!((a.origin, a.origin), (b.origin, lazy.origin(i)));
         }
+        let mut lean = lean;
+        lean.houses.near = near;
+        assert_same_tile_meshes(full, lean);
+    }
+
+    fn assert_same_tile_meshes(full: TileMeshes, other: TileMeshes) {
         let bounds = |t: &TileMeshes| {
             crate::quality::RoadBounds::of([&t.roads, &t.roads_far, &t.overlays]).aabb()
         };
-        assert_eq!(bounds(&full), bounds(&lean));
-        let all = |mut t: TileMeshes, near: Vec<crate::houses::HousePart>| -> Vec<Mesh> {
+        assert_eq!(bounds(&full), bounds(&other));
+        let all = |mut t: TileMeshes| -> Vec<Mesh> {
             t.terrain.drop_white();
-            let houses = near.into_iter().chain(t.houses.mid).chain(t.houses.far);
+            let houses = t
+                .houses
+                .near
+                .into_iter()
+                .chain(t.houses.mid)
+                .chain(t.houses.far);
             let mut out: Vec<Mesh> = [t.roads, t.roads_far, t.overlays]
                 .into_iter()
                 .map(MeshArrays::road_mesh)
                 .collect();
-            out.extend([t.terrain, t.water, t.bridges].map(MeshArrays::mesh));
+            out.extend([t.terrain, t.water, t.road_walls, t.bridges].map(MeshArrays::mesh));
             out.extend(houses.map(|p| p.mesh.mesh()));
             out.extend(t.obstacles.chunks.into_iter().map(|c| c.mesh.mesh()));
             out.extend([t.lamps.poles.mesh(), t.lamps.heads.mesh()]);
+            for cell in t.lamps.lod {
+                out.extend(cell.near.into_iter().chain(cell.far).map(MeshArrays::mesh));
+            }
             out
         };
-        let mut full = full;
-        let full_near = std::mem::take(&mut full.houses.near);
-        let (full, lean) = (all(full, full_near), all(lean, near));
-        assert_eq!(full.len(), lean.len());
-        for (i, (a, b)) in full.iter().zip(&lean).enumerate() {
+        let (full, other) = (all(full), all(other));
+        assert_eq!(full.len(), other.len());
+        for (i, (a, b)) in full.iter().zip(&other).enumerate() {
             let data = |m: &Mesh| (m.count_vertices(), m.create_packed_vertex_buffer_data());
             assert_eq!(data(a), data(b), "mesh {i}");
             let ix = |m: &Mesh| m.get_index_buffer_bytes().map(<[u8]>::to_vec);
