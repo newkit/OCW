@@ -117,6 +117,12 @@ pub const LEAVE_DELAY_S: f64 = 0.15;
 /// takes its place, and a double click is one decision.
 pub const DOUBLE_PRESS_S: f64 = 0.4;
 
+/// After a press put something else in the panel's place (a page for the
+/// list, another tab, the room) the pointer's next one within
+/// [`DOUBLE_PRESS_S`] and this near (px) is the same double tap: it does not
+/// press what lies there now.
+pub const DOUBLE_PRESS_PX: f32 = 40.0;
+
 /// The workshop's state in the app.
 #[derive(Resource)]
 pub struct WorkshopState {
@@ -145,6 +151,13 @@ pub struct WorkshopState {
     /// The pointer pressed *Buy*, *Sell*, *Yes* or a repair then
     /// ([`DOUBLE_PRESS_S`]).
     box_at: Option<f64>,
+    /// Where the pointer or the finger was last.
+    pointer_at: Option<Vec2>,
+    /// When and where a press put something else in the panel's place
+    /// ([`DOUBLE_PRESS_PX`]).
+    replaced: Option<(f64, Vec2)>,
+    /// The menu lay over the workshop in the last frame.
+    under_menu: bool,
     /// ← / → held on the race number.
     hold: input::HoldRepeat,
     /// Hearts of this session already booked, and the session they belong to.
@@ -219,6 +232,9 @@ impl WorkshopState {
             last_touch_s: f64::NEG_INFINITY,
             leave_at: None,
             box_at: None,
+            pointer_at: None,
+            replaced: None,
+            under_menu: false,
             hold: input::HoldRepeat::default(),
             credited: 0,
             session: f64::NAN,
@@ -408,6 +424,7 @@ impl Plugin for WorkshopPlugin {
                     .before(ocw_render::workshop::WorkshopDrawSet),
             );
         register_commands(app);
+        crate::rider_commands::register_own(app);
         register_apply(app);
     }
 }
@@ -1651,7 +1668,7 @@ fn via_account(
 
 /// The browser's anonymous rider may not customise (spec 14 Phase 10
 /// Q5): the workshop, the character and the garage need an account there.
-fn locked(world: &World) -> Result<(), String> {
+pub(crate) fn locked(world: &World) -> Result<(), String> {
     let h = host(world);
     let anonymous = h.requires_account && !(h.signed_in)(world);
     if ocw_core::character::may_customize(anonymous) {
@@ -1919,6 +1936,31 @@ fn open(world: &mut World) -> Result<String, String> {
     open_scene(world, true)
 }
 
+/// Whether the workshop's scene is open and is what shows: over a ride, or in
+/// the start room away from the list's wall.
+pub(crate) fn panel_open(world: &World) -> bool {
+    world
+        .get_resource::<WorkshopState>()
+        .and_then(|s| s.scene.as_ref())
+        .is_some_and(|w| !w.view().at_wall())
+}
+
+/// A rider of this device has another name: their garage and hearts go with
+/// them. (A garage left under the new name takes the old one.) The account's
+/// garage follows by itself ([`follow_account`]).
+pub(crate) fn rename_garage(world: &mut World, from: &str, to: &str) -> Result<(), String> {
+    let Some(mut s) = world.get_resource_mut::<WorkshopState>() else {
+        return Ok(());
+    };
+    let s = &mut *s;
+    s.offer = None;
+    let wallet = s.local.as_mut().unwrap_or(&mut s.wallet);
+    if wallet.is_account() || from == to {
+        return Ok(());
+    }
+    wallet.rename_rider(from, to)
+}
+
 /// [`open`]; `fly`: with the fly-in.
 fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
     let (name, bike) = rider(world);
@@ -1989,12 +2031,23 @@ pub(crate) fn follow_room(world: &mut World, seen: &mut Option<RoomSeen>, fly: b
     let same = seen.as_ref().filter(|o| o.name == name);
     let other = seen.is_some() && same.is_none();
     if !open || other {
+        // (Renamed or chosen from the workshop: its panel stays.)
+        let panel = panel_open(world);
         if other {
             info!(rider = %name, "start room: another rider");
             world.resource_mut::<WorkshopState>().scene = None;
         }
         if let Err(e) = open_scene(world, fly && !other) {
             warn!("start room: {e}");
+        }
+        if panel {
+            let mut s = world.resource_mut::<WorkshopState>();
+            let s = &mut *s;
+            if let Some(w) = &mut s.scene {
+                let layout = ocw_assets::workshop::layout(w.bikes.len());
+                w.at_panel(s.last_tab, &layout);
+                s.to_list = false;
+            }
         }
     } else if let Some(o) = same {
         let mut s = world.resource_mut::<WorkshopState>();
@@ -2548,6 +2601,25 @@ fn workshop_input(
     }
     let st = &mut *state;
     let mut acts = std::mem::take(&mut st.queued);
+    if let Some(t) = touch_events.last() {
+        st.pointer_at = Some(t.position);
+    } else if let Some(at) = windows.single().ok().and_then(Window::cursor_position)
+        && now - st.last_touch_s > 0.5
+    {
+        st.pointer_at = Some(at);
+    }
+    // The menu's page over the workshop closed: a second tap on its *Back*
+    // is none on the row under it.
+    let under_menu = *context == InputContext::Menu;
+    if std::mem::replace(&mut st.under_menu, under_menu) && !under_menu {
+        st.replaced = st.pointer_at.map(|at| (now, at));
+    }
+    let twice = st.replaced.is_some_and(|(t, at)| {
+        now - t < DOUBLE_PRESS_S
+            && st
+                .pointer_at
+                .is_some_and(|p| p.distance(at) < DOUBLE_PRESS_PX)
+    });
     let mut dt = dt;
     if let Some(scene) = st.scene.as_mut().filter(|s| s.cam.on_start_flight()) {
         // The flight at the app's start (spec 3.2.8): any key, button, click
@@ -2687,11 +2759,17 @@ fn workshop_input(
             // (Two quick taps on a key are two presses, no double tap.)
             acts.retain(|a| !matches!(a, Act::Activate(_) | Act::ResetView));
         }
+        if twice {
+            acts.retain(|a| !matches!(a, Act::Activate(_)));
+        }
         for e in pointer_events {
             // The pointer left a picture: what is on comes back a moment
             // later, unless it is over another one by then (spec 4R).
             st.leave_at =
                 (e == WorkshopPointerEvent::PageHover(None)).then_some(now + LEAVE_DELAY_S);
+            if twice && !matches!(e, WorkshopPointerEvent::PageHover(_)) {
+                continue;
+            }
             acts.push(match e {
                 WorkshopPointerEvent::Page(t) => {
                     let pays = |t| matches!(t, Target::Yes | Target::Repair { .. });
@@ -2802,13 +2880,26 @@ fn workshop_input(
     let row = |w: &Workshop| w.page.as_ref().and_then(|o| o.row);
     let tried = |w: &Workshop| w.page.as_ref().and_then(|o| o.tried.clone());
     let before = (row(scene), tried(scene));
+    let shows = |w: &Workshop| {
+        let page = w.page.as_ref().filter(|_| w.panel_shows());
+        page.map(|o| (o.tab, o.row))
+    };
+    let shown = shows(scene);
     let mut out = scene.update(&acts, &ctx);
     out.extend(scene.tick(dt));
     st.last_tab = scene.tab;
-    let now = (row(scene), tried(scene));
+    if shows(scene) != shown
+        && let Some(at) = st.pointer_at
+        && acts
+            .iter()
+            .any(|a| matches!(a, Act::Press(_) | Act::Activate(_) | Act::BackButton))
+    {
+        st.replaced = Some((now, at));
+    }
+    let after = (row(scene), tried(scene));
     // Undo is offered until the page is left; a refusal goes with what it
     // is about.
-    if now.0 != before.0 || (now.1 != before.1 && offer.as_ref().is_some_and(|o| o.refused)) {
+    if after.0 != before.0 || (after.1 != before.1 && offer.as_ref().is_some_and(|o| o.refused)) {
         st.offer = None;
     }
     for o in out {
@@ -3065,6 +3156,7 @@ fn write_view(
     ROOM_ITEMS.with(|r| *r.borrow_mut() = items);
     let new = WorkshopView {
         open: true,
+        under_menu: state.under_menu,
         eye: pose.eye,
         target: pose.target,
         fov_y: pose.fov,

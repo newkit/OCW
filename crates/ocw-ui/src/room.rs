@@ -358,6 +358,8 @@ fn follow_list(world: &mut World, was_home: &mut bool) {
         .get_resource::<crate::start_cover::StartCover>()
         .is_some_and(|c| c.covered());
     let menu = world.get_resource::<MenuState>().map(|m| m.menu.page());
+    // (The rider's own page over the workshop: it stays as it is.)
+    let over = (world.get_resource::<MenuState>()).is_some_and(|m| m.menu.over_workshop());
     let now = crate::now(world);
     let mut show = false;
     let mut hide = false;
@@ -374,6 +376,7 @@ fn follow_list(world: &mut World, was_home: &mut bool) {
         match menu {
             // Without a menu (a headless test of the scene) nothing leads.
             None => {}
+            Some(Some(_)) if over => s.to_list = false,
             Some(None) if s.to_list => show = !flying,
             Some(None) => {
                 if home && !flying && w.page.is_none() {

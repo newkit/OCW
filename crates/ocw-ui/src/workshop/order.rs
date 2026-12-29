@@ -163,9 +163,9 @@ impl RowId {
     }
 
     /// The console line that opens this row's page elsewhere (the rider's
-    /// own page of the menu; Back returns to the workshop, stage 3).
+    /// own page of the menu over the workshop; Back returns to the list).
     pub fn opens(self) -> Option<&'static str> {
-        (self == Self::Profile).then_some("menu riders")
+        (self == Self::Profile).then_some("menu own-rider")
     }
 
     /// The groups of its page, in order. **The one table of the order.**

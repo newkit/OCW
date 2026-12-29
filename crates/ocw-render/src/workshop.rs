@@ -121,6 +121,8 @@ impl NumberKey {
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub struct WorkshopView {
     pub open: bool,
+    /// A page of the menu lies over it: the panel would show through.
+    pub under_menu: bool,
     pub eye: Vec3,
     pub target: Vec3,
     /// Vertical field of view (rad).
@@ -183,6 +185,7 @@ impl Default for WorkshopView {
     fn default() -> Self {
         Self {
             open: false,
+            under_menu: false,
             eye: Vec3::new(0.0, 1.7, 4.0),
             target: Vec3::new(0.0, 1.2, 0.0),
             fov_y: 0.75,

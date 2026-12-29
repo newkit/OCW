@@ -1655,6 +1655,49 @@ impl Wallet {
         Ok((total, damaged.len()))
     }
 
+    /// The rider `from` is called `to` now: the garage and the hearts go with
+    /// them; what was under `to` (a rider deleted before) goes under `from`.
+    /// Kept at once.
+    pub fn rename_rider(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let mut take = |old: &str, new: &str| {
+            self.garages.remove(old).map(|mut g| {
+                g.rider = new.into();
+                g
+            })
+        };
+        let moved: Vec<Garage> = [take(from, to), take(to, from)]
+            .into_iter()
+            .flatten()
+            .collect();
+        for g in moved {
+            self.garages.insert(g.rider.clone(), g);
+        }
+        for e in &mut self.ledger {
+            if e.rider == from {
+                e.rider = to.into();
+            } else if e.rider == to {
+                e.rider = from.into();
+            }
+        }
+        // The ledger's file only grows: here its lines change.
+        if self.account.is_none()
+            && let Some(dir) = &self.dir
+            && dir.join(LEDGER_FILE).exists()
+        {
+            let path = dir.join(LEDGER_FILE);
+            let mut text = String::new();
+            for e in &self.ledger {
+                text.push_str(&serde_json::to_string(e).map_err(|e| e.to_string())?);
+                text.push('\n');
+            }
+            let tmp = path.with_extension("tmp");
+            std::fs::write(&tmp, text).map_err(|e| format!("{}: {e}", tmp.display()))?;
+            std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+            self.unsaved = 0;
+        }
+        self.save()
+    }
+
     /// Writes `workshop.toml` (replaced whole) and appends the new ledger
     /// lines. Without a directory: nothing.
     pub fn save(&mut self) -> Result<(), String> {
@@ -2879,5 +2922,31 @@ mod tests {
             build
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A renamed rider keeps the garage and the hearts, after a restart too;
+    /// what lay under the new name is not mixed in.
+    #[test]
+    fn a_renamed_rider_keeps_garage_and_hearts_on_disk() {
+        let dir = std::env::temp_dir().join(format!("ocw-wallet-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut w, _) = Wallet::load(&dir);
+        w.garage("Ada Rider", ProfileId::Gravel);
+        w.garage("Bea Climber", ProfileId::Road);
+        w.book("Ada Rider", 40, "ride", "r1".into());
+        w.save().unwrap();
+        let ada = w.balance("Ada Rider");
+        let bea = w.balance("Bea Climber");
+        assert_eq!(ada, bea + 40);
+        w.rename_rider("Ada Rider", "Bea Climber").unwrap();
+        w.book("Bea Climber", 5, "ride", "r2".into());
+        w.save().unwrap();
+        for w in [&w, &Wallet::load(&dir).0] {
+            assert_eq!(w.balance("Bea Climber"), ada + 5);
+            assert_eq!(w.balance("Ada Rider"), bea);
+            let g = w.get("Bea Climber").unwrap();
+            assert_eq!(g.active_bike().profile(), ProfileId::Gravel);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

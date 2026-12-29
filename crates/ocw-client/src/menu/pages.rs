@@ -30,6 +30,10 @@ pub enum Page {
     Riders,
     /// Editing one rider (index into the profiles).
     Rider(usize),
+    /// Who rides now, whether a profile, the account's rider or neither:
+    /// name, height, weight (rows: [`own_rider_rows`]; from the workshop's
+    /// *Rider* tab, spec 14 Phase 4, 4T).
+    OwnRider,
     Workshop,
     /// A rider's bike and look (index into the profiles; Workshop → Bike).
     Bike(usize),
@@ -404,6 +408,7 @@ impl Page {
             Self::Audio => "Audio",
             Self::Riders => "Riders",
             Self::Rider(_) => "Rider",
+            Self::OwnRider => "Name, height, weight",
             Self::Workshop => "Workshop",
             Self::Bike(_) => "Bike",
             Self::Character => "Character",
@@ -785,6 +790,9 @@ impl Page {
                 &["Any shape; Match my weight picks the one your weight and height suggest."]
             }
             Self::Rider(_) => &["Changes apply from the next start (Restart)."],
+            Self::OwnRider => {
+                &["Others see this name. Enter on it, or a tap, rolls the dice for another one."]
+            }
             Self::CharacterFace => &["Age shows on face, body, skin and hair."],
             Self::CharacterHair => &["Every style fits under every helmet."],
             Self::CharacterHairAge => &["By age: the hairline your age and body propose."],
@@ -1589,6 +1597,45 @@ pub fn binding_rows(page: Page, settings: &Settings, desktop: bool) -> Vec<Row> 
 }
 
 /// A rider edit command line: `riders.edit "NAME" ARGS`.
+/// The rows of [`Page::OwnRider`] for the rider `r`. Confirm on the name
+/// rolls the dice for another one that none of `riders` has.
+pub fn own_rider_rows(r: &crate::riders::Rider, riders: &Riders) -> Vec<Row> {
+    use ocw_core::name::dice;
+    let own = |args: String| format!("riders.own {args}");
+    // On from the name the dice gave last.
+    let from = (1000..1400)
+        .find(|k| dice(*k) == r.name)
+        .map_or(1000, |k| k + 1);
+    let name = (from..)
+        .map(dice)
+        .find(|n| *n != r.name && riders.find(n).is_none());
+    let (hmin, hmax) = crate::riders::HEIGHT_RANGE_CM;
+    vec![
+        Row {
+            label: "Name".into(),
+            value: Some(r.name.clone()),
+            left: None,
+            right: None,
+            confirm: name.map(|n| Activate::Command(own(format!("--rename \"{n}\"")))),
+        },
+        number_row("Height", r.height_cm, "cm", (1.0, 175.0, hmin, hmax), |v| {
+            own(format!("--height {v}"))
+        }),
+        number_row(
+            "Weight",
+            Some(r.weight_kg),
+            "kg",
+            (
+                1.0,
+                75.0,
+                ocw_core::MIN_RIDER_WEIGHT_KG,
+                ocw_core::MAX_RIDER_WEIGHT_KG,
+            ),
+            |v| own(format!("--weight {v}")),
+        ),
+    ]
+}
+
 fn edit(name: &str, args: &str) -> String {
     format!("riders.edit \"{name}\" {args}")
 }
@@ -2196,6 +2243,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             };
             bike_rows(r)
         }
+        // The menu fills it in ([`own_rider_rows`]).
+        Page::OwnRider => Vec::new(),
         // From the ride catalog (`ride::pages::rows`, `ride::world::rows`).
         Page::WorldHome
         | Page::Worlds

@@ -236,9 +236,41 @@ def main():
         go("row:1", lambda s: bool(title(s)), "a row opens its page")
         go("back", lambda s: not title(s) and tab(s) == "Clothes", "Back is the list")
         go("tab:2", lambda s: tab(s) == "Rider", "the tab Rider")
+        items = lambda s: (s.get("menu") or {}).get("items") or []
+        go("row:0", lambda s: [i.split(":")[0] for i in items(s)[:3]] == ["Name", "Height", "Weight"], "the rider's own page")
+        s = console(pg, "menu back", 1500)
+        check(f"{gpu} {how}: Back from it is the tab Rider",
+              not s["menu"]["open"] and tab(s) == "Rider" and not title(s), f"{s['menu']} {s.get('page')}")
         go("tab:0", lambda s: tab(s) == "Bike", "the tab Bike")
         go("room", lambda s: s.get("view") == "Overview", "Room")
         go("back", lambda s: tab(s) == "Bike" and not title(s), "Back from the room is the list")
+
+    def twice(pg, gpu, how):
+        """Double taps (about 200 ms) on rows: the page opens, and the second
+        tap changes nothing on the rider."""
+        box = pg.locator("canvas").first.bounding_box()
+        tapped = 0
+        for tab, rows_ in (("clothes", (1, 2, 4)), ("rider", (0, 1, 2))):
+            for i in rows_:
+                before = console(pg, f"workshop.page {tab}", 1500)
+                targets = before.get("targets") or {}
+                t, foot = targets.get(f"row:{i}"), targets.get("ride")
+                if not t or (foot and t[1] + t[3] > foot[1]):
+                    continue  # below the list's foot on a phone on its side
+                tapped += 1
+                x, y = box["x"] + t[0] + t[2] / 2, box["y"] + t[1] + t[3] / 2
+                pg.touchscreen.tap(x, y)
+                pg.wait_for_timeout(150)
+                pg.touchscreen.tap(x, y)
+                pg.wait_for_timeout(1500)
+                s = state(pg)
+                opened = bool((s.get("page") or {}).get("title")) or s["menu"]["open"]
+                same = s["rider"] == before["rider"]
+                check(f"{gpu} {how}: a double tap on {tab} row {i} opens its page and changes nothing",
+                      opened and same, f"opened {opened}, unchanged {same}, {(s.get('page') or {}).get('title')}")
+                if s["menu"]["open"]:
+                    console(pg, "menu back", 800)
+        check(f"{gpu} {how}: rows were double-tapped", tapped >= 4, tapped)
 
     def phone(browser, gpu, pw_, ph_, name):
         """The same way on a phone's screen, by taps."""
@@ -259,6 +291,7 @@ def main():
         console(pg, "menu close", 300)
         console(pg, "workshop open", 2000)
         walk(pg, gpu, lambda x, y: pg.touchscreen.tap(x, y), name)
+        twice(pg, gpu, name)
         for line, what in (("workshop.page bike", "bike-list"), ("workshop.page clothes", "clothes-list"),
                            ("workshop.page rider", "rider-list"), ("workshop.page wheels", "wheels"),
                            ("workshop.page jersey", "jersey"), ("workshop room", "room")):
@@ -283,7 +316,8 @@ def main():
               and not s["wallet"]["account"], f"{first}: {s.get('wallet')}")
         # Another rider with another bike and look (riders apply at once here).
         console(pg, f'riders.add "{look["rider"]}" --bike {look["bike"]} --kit {look["kit"]}')
-        s = console(pg, f'riders.select "{look["rider"]}"', 1500)
+        console(pg, f'riders.select "{look["rider"]}"', 1500)
+        s = wait(pg, lambda s: s["rider"]["name"] == look["rider"], 20)
         check(f"{gpu}: a second rider chosen at once", (s.get("rider") or {}).get("name") == look["rider"],
               s.get("riders"))
         console(pg, f"character --body {look['body']} --face {look['face']}")

@@ -26,6 +26,7 @@ use super::nav::{self, Dir, Rect};
 use super::order::{Access, GroupId, RowId, Tab, What};
 use super::pages::Open;
 use super::wallet::{Bike, Garage};
+use ocw_render::workshop_page::Target;
 
 /// Length of the bike swap (s): the stand's bike back onto its hook, the
 /// chosen one down onto the stand.
@@ -113,6 +114,9 @@ pub struct Workshop {
     pub changed: bool,
     /// The rider turned about the vertical by a drag (rad).
     pub yaw: f32,
+    /// *Go Ride!* pressed while a bike was on its way to the stand: once it
+    /// is there.
+    ride_after_swap: bool,
     /// How the rider stands for what the camera shows ([`Shot::yaw`]), on
     /// the way there (rad).
     facing: f32,
@@ -260,6 +264,7 @@ impl Workshop {
             orbit,
             changed: false,
             yaw: 0.0,
+            ride_after_swap: false,
             facing: 0.0,
             rider_scale: 1.0,
             page_back: false,
@@ -417,15 +422,24 @@ impl Workshop {
         self.room_turn = Vec2::ZERO;
         self.room_sel = None;
         if let Some(shot) = view.shot().filter(|s| s.of_the_rider()) {
-            if !self.dressing() {
+            if self.dressing() {
+                self.unturn();
+            } else {
+                self.yaw = 0.0;
                 self.facing = shot.yaw();
             }
-            // Their back to the camera, however they were turned before.
-            if shot == Shot::Back {
-                self.facing += std::mem::take(&mut self.yaw);
-            }
+        } else if view == View::TryOn {
+            self.yaw = 0.0;
         }
         self.cam.go_for(view, now, dur);
+    }
+
+    /// What a drag turned the rider by belongs to what was open then: they
+    /// turn back (the short way) to how the next one shows them.
+    pub(super) fn unturn(&mut self) {
+        use std::f32::consts::{PI, TAU};
+        let yaw = std::mem::take(&mut self.yaw);
+        self.facing += (yaw + PI).rem_euclid(TAU) - PI;
     }
 
     /// Opens in the start room (spec 3.2.8): at the wall opposite the bikes,
@@ -612,6 +626,13 @@ impl Workshop {
     fn select_room(&mut self, item: RoomItem, ctx: &Ctx) {
         self.plus = false;
         match item {
+            // (Signed out or offline it stays on its hook, as on *My bikes*,
+            // whose box says why.)
+            RoomItem::Bike(i) if i != self.stand && ctx.access != Access::Open => {
+                self.open_row(RowId::MyBikes, Some(GroupId::Bikes), ctx);
+                let id = self.bikes.get(i).cloned().unwrap_or_default();
+                self.press_named(&id, ctx);
+            }
             RoomItem::Bike(i) => {
                 self.open_tab(Tab::Bike);
                 self.start_swap(i, ctx.layout);
@@ -679,6 +700,11 @@ impl Workshop {
                 true
             }
             (View::PhotoWall, Act::Back | Act::BackButton) => false,
+            // (A script's way to somewhere else.)
+            (
+                _,
+                Act::Room | Act::PhotoWall | Act::OpenRow(..) | Act::OpenTab(_) | Act::Catalogue,
+            ) => false,
             (View::PhotoWall | View::Photo(_), _) => true,
             _ => false,
         }
@@ -710,6 +736,11 @@ impl Workshop {
                 self.focus = to;
                 self.changed = true;
                 out.push(Out::Line(format!("bikes.select {}", self.bikes[to])));
+                if std::mem::take(&mut self.ride_after_swap) {
+                    let ride = self.go_ride();
+                    out.append(&mut self.later);
+                    out.extend(ride);
+                }
             }
         }
         out
@@ -778,7 +809,10 @@ impl Workshop {
         let mut out = Vec::new();
         for a in acts {
             if self.swap.is_some() {
-                // The swap plays out; input waits.
+                // The swap plays out; input waits, and *Go Ride!* is kept.
+                if matches!(a, Act::GoRide | Act::Press(Target::GoRide)) {
+                    self.ride_after_swap = !self.page_back;
+                }
                 continue;
             }
             // Any input ends the fly-in (a hover does not).
@@ -903,8 +937,9 @@ impl Workshop {
             return if self.page_back { None } else { self.go_ride() };
         }
         // At the start room's wall the list has the input: only a way into
-        // the workshop (a script's) moves.
+        // the workshop (a script's) moves, and what the script does there.
         if self.view().at_wall()
+            && self.page.is_none()
             && !matches!(
                 a,
                 Act::Room | Act::PhotoWall | Act::OpenRow(..) | Act::OpenTab(_) | Act::Catalogue
@@ -941,9 +976,17 @@ impl Workshop {
                 self.go_for(View::PhotoWall, l, camera::FLY_S);
             }
             Act::Room => self.go_room(l),
-            Act::Catalogue => self.open_my_bikes(ctx),
-            Act::OpenRow(row, group) => self.open_row(row, group, ctx),
-            Act::OpenTab(tab) => self.open_tab(tab),
+            Act::Catalogue | Act::OpenRow(..) | Act::OpenTab(_) => {
+                match a {
+                    Act::OpenRow(row, group) => self.open_row(row, group, ctx),
+                    Act::OpenTab(tab) => self.open_tab(tab),
+                    _ => self.open_my_bikes(ctx),
+                }
+                // Off the bike: the panel shows again.
+                if self.trying_on() {
+                    self.go(View::List(self.shot(ctx)), l);
+                }
+            }
             // A drag turns the room freely, and the rider on the bike.
             Act::Orbit(d, _) if turns_freely(self.view()) => {
                 self.room_turn.x += d.x;
@@ -1075,7 +1118,6 @@ pub(crate) mod tests {
     use crate::workshop::picker::Region;
     use crate::workshop::wallet::Wallet;
     use ocw_core::ProfileId;
-    use ocw_render::workshop_page::Target;
 
     pub(crate) struct World {
         pub wallet: Wallet,

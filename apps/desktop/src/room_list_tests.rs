@@ -804,3 +804,70 @@ fn the_list_has_a_picture_for_every_row() {
     let pictures: HashSet<_> = rows.iter().map(|r| r.icon()).collect();
     assert_eq!(pictures.len(), rows.len());
 }
+
+/// The start room's workshop, *Rider* tab, *Name, height, weight*: the
+/// rider's own page; a new name keeps the panel, the garage and the hearts,
+/// Back is the *Rider* tab and only the next one the list.
+#[test]
+fn the_riders_own_page_leads_back_to_the_rider_tab_in_the_room() {
+    use ocw_render::workshop::{WorkshopPointer, WorkshopPointerEvent};
+    use ocw_render::workshop_page::Target;
+    let dir = temp("list-own-rider");
+    let mut app = app_with(&dir, &["--start-room"]);
+    to_the_list(&mut app);
+    run(&mut app, &["workshop open"]);
+    frames(&mut app, 80);
+    let press = |app: &mut App, t: Target| {
+        let mut p = app.world_mut().resource_mut::<WorkshopPointer>();
+        p.0.push(WorkshopPointerEvent::Page(t));
+        frames(app, 80);
+    };
+    press(&mut app, Target::Tab(2));
+    let panel = |app: &App| {
+        let p = app.world().resource::<WorkshopView>().page.clone();
+        p.map(|p| (p.tabs.1, p.title.clone()))
+    };
+    assert_eq!(panel(&app), Some((2, None)));
+    let own = {
+        let v = app.world().resource::<WorkshopView>();
+        let rows = &v.page.as_ref().unwrap().list;
+        rows.iter().position(|r| r.name == "Name, height, weight")
+    };
+    press(&mut app, Target::Row(own.expect("the row")));
+    assert_eq!(page(&app), Some(Page::Sub(Sub::OwnRider)));
+    let at = camera(&app).0;
+    assert!(at.is_some_and(|v| !v.at_wall()), "the camera stays: {at:?}");
+    let before = ocw_ui::profiles::local_rider(app.world()).name;
+    let mut hand = Driver::new(&mut app, Via::Keys);
+    assert!(hand.pick(&mut app, "Name"));
+    frames(&mut app, 80);
+    let after = ocw_ui::profiles::local_rider(app.world()).name;
+    assert_ne!(after, before);
+    assert_eq!(page(&app), Some(Page::Sub(Sub::OwnRider)), "still open");
+    {
+        let s = app.world().resource::<WorkshopState>();
+        let hearts = i64::from(ocw_core::hearts::START_HEARTS);
+        assert_eq!(s.wallet.balance(&after), hearts);
+        assert!(s.wallet.get(&before).is_none(), "the garage moved along");
+    }
+    run(&mut app, &["menu back"]);
+    frames(&mut app, 80);
+    assert_eq!(page(&app), None);
+    assert_eq!(panel(&app), Some((2, None)), "the Rider tab again");
+    press(&mut app, Target::Back);
+    assert_eq!(page(&app), Some(Page::Room));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `workshop.dress try-on` from the list shows the rider on the bike (its
+/// last step was lost at the wall).
+#[test]
+fn try_on_from_the_list_shows_the_rider_on_the_bike() {
+    let dir = temp("list-try-on");
+    let mut app = app_with(&dir, &["--start-room"]);
+    to_the_list(&mut app);
+    run(&mut app, &["workshop.dress try-on"]);
+    frames(&mut app, 80);
+    assert_eq!(camera(&app).0, Some(View::TryOn));
+    let _ = std::fs::remove_dir_all(&dir);
+}

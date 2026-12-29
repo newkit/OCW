@@ -169,6 +169,7 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         }
         // The browser's anonymous rider has no profiles (`riders.*`).
         P::Riders | P::Rider(_) => Absent("no rider profiles in the browser"),
+        P::OwnRider => App("the workshop's Rider tab"),
         P::Bike(_) => Data("a rider profile (the desktop's riders)"),
         P::Strava if desktop => Walk,
         // Strava's account and API upload need the desktop app (2.8.1).
@@ -299,6 +300,7 @@ pub fn all_pages() -> Vec<Page> {
         P::Audio,
         P::Riders,
         P::Rider(0),
+        P::OwnRider,
         P::Workshop,
         P::Bike(0),
         P::Character,

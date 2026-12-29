@@ -214,6 +214,7 @@ impl Plugin for MenuPlugin {
                                 "hr-scan",
                                 "hr-sensor",
                                 "riders",
+                                "own-rider",
                                 "camera",
                                 "navi",
                                 "echo-test",
@@ -241,6 +242,7 @@ impl Plugin for MenuPlugin {
                     let hr_at = world.get_resource::<DevicesMenu>().and_then(|d| {
                         ocw_client::menu::heart_rate::sensors(&d.0).get(hr_n).copied()
                     });
+                    let over = crate::workshop::panel_open(world);
                     let mut state = world.resource_mut::<MenuState>();
                     let open = state.menu.is_open();
                     let action = match m.get_one::<String>("action").map(String::as_str) {
@@ -272,6 +274,11 @@ impl Plugin for MenuPlugin {
                         // Navi → Riders in this ride (scenes: the Echo
                         // rider's row, spec 7 *Echo bot*).
                         Some("riders") => Action::OpenSub(sub::Page::RiderList),
+                        // The workshop's Rider tab → Name, height, weight:
+                        // Back leads to the workshop again (spec 14 Phase 4,
+                        // 4T).
+                        Some("own-rider") if over => Action::OverWorkshop(sub::Page::OwnRider),
+                        Some("own-rider") => Action::OpenSub(sub::Page::OwnRider),
                         // Settings → Controls → … → Bots (the bots' power
                         // range; scenes, tests).
                         Some("bots") => Action::OpenSub(sub::Page::Bots),
@@ -357,6 +364,8 @@ pub struct MenuState {
     repeat: NavRepeat,
     /// Actions from the console command `menu`, applied next frame.
     queued: Vec<Action>,
+    /// When the menu opened over the workshop ([`Menu::over_workshop`]).
+    over_since: Option<f64>,
 }
 
 impl MenuState {
@@ -460,6 +469,11 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
             .get_resource::<RiderList>()
             .map(|l| l.menu_rows())
             .unwrap_or_default()
+    } else if page == sub::Page::OwnRider {
+        let r = crate::rider_commands::own_rider(world);
+        let none = Riders::default();
+        let riders = world.get_resource::<crate::profiles::RiderProfiles>();
+        sub::own_rider_rows(&r, riders.map_or(&none, |p| &p.riders))
     } else if page == sub::Page::Account {
         let empty = AccountMenu::default();
         let info = world.get_resource::<AccountMenu>().unwrap_or(&empty);
@@ -656,6 +670,9 @@ fn page_text(world: &World, page: Page) -> Vec<String> {
     if let Some(t) = crate::room::page_text(world, page) {
         return t;
     }
+    if page == Page::Sub(sub::Page::OwnRider) {
+        return crate::rider_commands::own_note(world).into_iter().collect();
+    }
     // The import's progress, error or report (spec 2.7).
     if page == Page::Sub(sub::Page::GpxPreview) {
         return world
@@ -821,7 +838,15 @@ pub(crate) fn menu_input(world: &mut World) {
     let moved = world
         .get_resource::<AccumulatedMouseMotion>()
         .is_some_and(|m| m.delta != Vec2::ZERO);
-    let pointer_events = std::mem::take(&mut world.resource_mut::<MenuPointer>().0);
+    let mut pointer_events = std::mem::take(&mut world.resource_mut::<MenuPointer>().0);
+    // Twice quickly on the workshop's row is one press: the second one does
+    // not land on the page that came in its place (spec 14 Phase 4, 4T).
+    if (world.resource::<MenuState>().over_since)
+        .is_some_and(|t| now - t < crate::workshop::DOUBLE_PRESS_S)
+    {
+        pressed.confirm = false;
+        pointer_events.retain(|e| matches!(e, MenuPointerEvent::Hover(_)));
+    }
     let calendar_open = matches!(
         world.resource::<MenuState>().menu.page(),
         Some(Page::Sub(sub::Page::Calendar(_)))
@@ -921,13 +946,19 @@ pub(crate) fn menu_input(world: &mut World) {
             console.queue(line);
         }
     }
+    {
+        let mut s = world.resource_mut::<MenuState>();
+        s.over_since = (s.menu.over_workshop()).then(|| s.over_since.unwrap_or(now));
+    }
     let now_open = world.resource::<MenuState>().menu.is_open();
     if now_open != open {
         if !now_open {
             world.resource_mut::<MenuState>().repeat.reset();
         }
         info!("menu {}", if now_open { "opened" } else { "closed" });
-        if let Some(mut c) = crate::client_mut(world) {
+        // (The workshop still there under it has the steering held.)
+        let held = !now_open && crate::workshop::panel_open(world);
+        if !held && let Some(mut c) = crate::client_mut(world) {
             if now_open {
                 c.hold_steering();
             } else {

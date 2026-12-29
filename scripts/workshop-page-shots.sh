@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pictures of the workshop's screens (spec 14 Phase 4, 4T): the three lists,
-# the room, *Try on the bike*, a Bike page, Paint, Jersey, Glasses, Hair, the
+# the rider's own page, the room, *Try on the bike*, a Bike page, Paint, Jersey, Glasses, Hair, the
 # box with its button, Undo, a part of another bike, too few hearts, damaged
 # parts, signed out; at 1280x720, on an upright phone (390x844) and, the main
 # ones, on a phone on its side (844x390). On a Linux build machine with a
@@ -83,6 +83,7 @@ SIDE=844x390
 for s in wide phone side; do
   case $s in wide) size=$WIDE ;; phone) size=$PHONE ;; side) size=$SIDE ;; esac
   shot "list-rider-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page rider"
+  shot "own-rider-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page rider" "menu own-rider"
   shot "room-$s" $size "${CARL[@]}" -- "$RICH" "workshop open" "workshop room"
   shot "try-on-$s" $size "${BEA[@]}" -- "$RICH" "workshop.dress try-on"
   shot "list-damaged-$s" $size "${BEA[@]}" -- "$RICH" "workshop.damage front_wheel 40" \

@@ -697,6 +697,7 @@ mod tests {
         let mut lines = Vec::new();
         for page in pages::Page::TABS.into_iter().chain([
             pages::Page::Rider(0),
+            pages::Page::OwnRider,
             pages::Page::Bike(0),
             pages::Page::RidingAids,
             pages::Page::Folders,

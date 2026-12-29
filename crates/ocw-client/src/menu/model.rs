@@ -72,6 +72,9 @@ pub enum Action {
     /// Open the menu at this page (over the top page): an app's question
     /// (Strava's waiting recordings, spec §2.8.1) or a test run's view.
     OpenSub(sub::Page),
+    /// Open this page over the workshop: it stands alone, and Back or Close
+    /// leads to the workshop again, in the start room too.
+    OverWorkshop(sub::Page),
     /// Show this page alone, without the top page under it: the app's own
     /// pages of the start room and the end card (spec 3.2.8,
     /// [`Page::alone`]).
@@ -1129,6 +1132,8 @@ struct Level {
     focus: usize,
     /// Page of a paged list (0 = the first [`PAGE_ROWS`] rows).
     scroll: usize,
+    /// Opened over the workshop ([`Action::OverWorkshop`]).
+    over: bool,
 }
 
 /// An item of a page as shown.
@@ -1380,6 +1385,12 @@ impl Menu {
 
     pub fn is_open(&self) -> bool {
         !self.stack.is_empty()
+    }
+
+    /// Whether the menu lies over the workshop, which stays as it is
+    /// ([`Action::OverWorkshop`]).
+    pub fn over_workshop(&self) -> bool {
+        self.stack.first().is_some_and(|l| l.over)
     }
 
     /// Whether a page is open that the rider opened: not the start room's
@@ -1660,6 +1671,9 @@ impl Menu {
     /// Replaces the current tab page (Settings sub pages, Workshop) with
     /// the previous / next one.
     fn switch_tab(&mut self, dir: isize) {
+        if self.over_workshop() {
+            return;
+        }
         let Some(Page::Sub(p)) = self.page() else {
             return;
         };
@@ -1698,6 +1712,7 @@ impl Menu {
             page,
             focus,
             scroll: 0,
+            over: false,
         });
     }
 
@@ -1795,8 +1810,9 @@ impl Menu {
             return Effect::Command(super::room::TO_ROOM.into());
         }
         let list = self.page() == Some(Page::Room);
+        let over = self.over_workshop();
         self.clear();
-        if self.room_list.is_some() {
+        if self.room_list.is_some() && !over {
             // The room's list stays: closing a page leads to it, and
             // leaving the list itself opens *More*.
             self.push(Page::Room);
@@ -1898,8 +1914,9 @@ impl Menu {
     /// Closes the menu for a line that shows something itself. In the start
     /// room the list stays under it, but not beside the workshop.
     fn close_for(&mut self, line: &str) {
+        let over = self.over_workshop();
         self.clear();
-        if self.room_list.is_some() && !line.starts_with("workshop") {
+        if self.room_list.is_some() && !over && !line.starts_with("workshop") {
             self.push(Page::Room);
         }
     }
@@ -2375,6 +2392,15 @@ impl Menu {
             }
             return Effect::Closed;
         }
+        if let Action::OverWorkshop(p) = action {
+            let opened = !self.is_open();
+            self.clear();
+            self.push(Page::Sub(p));
+            if let Some(l) = self.stack.first_mut() {
+                l.over = true;
+            }
+            return if opened { Effect::Opened } else { Effect::None };
+        }
         if let Action::OpenSub(p) = action {
             // Not a page this platform lacks (`menu strava` in the
             // browser).
@@ -2415,6 +2441,7 @@ impl Menu {
             | Action::Hide(_)
             | Action::AskEndHosted(_)
             | Action::JoinPlanned(_)
+            | Action::OverWorkshop(_)
             | Action::OpenSub(_) => Effect::None,
             Action::Fine(d) => self.apply_generic(if d < 0 { Action::Left } else { Action::Right }),
             // A grid: the arrows move the focus in two directions.

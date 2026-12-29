@@ -1061,3 +1061,84 @@ fn every_look_of_the_simple_workshop_is_put_on_by_its_line() {
     }
     assert!(tried > 200, "{tried}");
 }
+
+/// *Rider* → *Name, height, weight* on the page: the rider's own page and
+/// back to the tab; the new name and its garage are in the storage. Signed
+/// in, the change goes to the account.
+#[test]
+fn the_riders_own_page_changes_the_page_s_or_the_accounts_rider() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Workshop);
+    frames(&mut app, 60);
+    let press = |app: &mut App, t| {
+        app.world_mut()
+            .resource_mut::<ocw_render::workshop::WorkshopPointer>()
+            .0
+            .push(ocw_render::workshop::WorkshopPointerEvent::Page(t));
+        frames(app, 30);
+    };
+    use ocw_render::workshop_page::Target;
+    press(&mut app, Target::Tab(2));
+    let own = app
+        .world()
+        .resource::<ocw_render::workshop::WorkshopView>()
+        .page
+        .as_ref()
+        .unwrap()
+        .list
+        .iter()
+        .position(|r| r.name == "Name, height, weight")
+        .expect("the row");
+    press(&mut app, Target::Row(own));
+    let s = state_of(&app);
+    let first = s["menu"]["items"][0].as_str().unwrap_or_default();
+    assert!(first.starts_with("Name:"), "the rider's own page: {s}");
+    let out = run(&mut app, "riders.own --rename \"Bea Climber\" --height 168");
+    assert!(out.contains("Bea Climber"), "{out}");
+    run(&mut app, "menu back");
+    frames(&mut app, 30);
+    let s = state_of(&app);
+    assert_eq!(s["menu"]["open"], false, "{s}");
+    assert_eq!(s["page"]["tab"], "Rider", "{s}");
+    assert_eq!(s["wallet"]["balance"], 1000, "{s}");
+    let mut again = app_on(&storage, Open::Workshop);
+    frames(&mut again, 10);
+    let t = state_of(&again);
+    assert_eq!(t["rider"]["name"], "Bea Climber");
+    assert_eq!(t["riders"], serde_json::json!(["Bea Climber"]));
+
+    // The account's rider: up to the account, the page's stays as it was.
+    let ada = ocw_client::riders::Rider {
+        name: "Ada Rider".into(),
+        ..Default::default()
+    };
+    sign_in(&mut app, "acc-ada", "Ada Rider");
+    frames(&mut app, 3);
+    resync(&mut app);
+    app.world()
+        .resource::<WebWorkshop>()
+        .lock()
+        .rider_arrived(Some(ocw_account_api::rider::RiderDoc {
+            name: ada.name.clone(),
+            rider: serde_json::to_value(&ada).unwrap(),
+            revision: 1,
+            updated_at: 5,
+        }));
+    frames(&mut app, 10);
+    assert_eq!(state_of(&app)["rider"]["name"], "Ada Rider");
+    run(&mut app, "riders.own --weight 61");
+    let mut put = None;
+    for _ in 0..300 {
+        app.update();
+        put = (app.world().resource::<WebWorkshop>().lock().rider_put).take();
+        if put.is_some() {
+            break;
+        }
+    }
+    let put = put.expect("the change goes to the account");
+    let rider: ocw_client::riders::Rider = serde_json::from_value(put.rider).unwrap();
+    assert_eq!((rider.name.as_str(), rider.weight_kg), ("Ada Rider", 61.0));
+    let p = app.world().resource::<ocw_ui::profiles::RiderProfiles>();
+    assert_eq!(p.riders.riders.len(), 1);
+    assert_eq!(p.riders.riders[0].name, "Bea Climber");
+}

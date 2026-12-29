@@ -170,6 +170,8 @@ pub fn hint(page: Page, list_pages: usize, depth: usize) -> String {
         match page {
             Page::Sub(p) if p.is_ride_page() && list_pages > 1 => "Left/Right page   ",
             Page::Sub(p) if p.is_ride_page() => "",
+            // (Over the workshop: no tabs beside it.)
+            Page::Sub(pages::Page::OwnRider) => "Left/Right change   ",
             Page::Sub(_) => "Left/Right change   Q/E, LB/RB tab   ",
             _ => "",
         },

@@ -885,7 +885,7 @@ fn draw_page(
     mut st: ResMut<PagePointer>,
     mut last: Local<Option<(PageView, Vec2, f32)>>,
 ) {
-    let Some(p) = &view.page else {
+    let Some(p) = view.page.as_ref().filter(|_| !view.under_menu) else {
         if last.take().is_some() {
             old.iter().for_each(|e| commands.entity(e).despawn());
             st.page.clear();
@@ -2237,6 +2237,25 @@ mod tests {
                     "{size}, {n} rows: {r:?} in {place:?}"
                 );
             }
+        }
+    }
+
+    /// A page of the menu over the panel: it does not show through and takes
+    /// no tap, and is back afterwards.
+    #[test]
+    fn the_panel_hides_under_a_page_of_the_menu() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            let p = long_page();
+            show(&mut app, &p);
+            let tab = at(&mut app, Target::Tab(1)).center();
+            app.world_mut().resource_mut::<WorkshopView>().under_menu = true;
+            frames(&mut app, 4);
+            assert_eq!(placed(&mut app), [], "{size}");
+            assert_eq!(tap(&mut app, tab), [], "{size}");
+            app.world_mut().resource_mut::<WorkshopView>().under_menu = false;
+            frames(&mut app, 4);
+            assert_eq!(at(&mut app, Target::Tab(1)).center(), tab, "{size}");
         }
     }
 

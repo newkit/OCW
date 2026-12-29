@@ -247,6 +247,7 @@ impl Workshop {
     /// Opens `tab`'s list.
     pub fn open_tab(&mut self, tab: Tab) {
         self.leave_page();
+        self.unturn();
         self.caption = None;
         let said = self.page.take().and_then(|o| o.said);
         self.tab = tab;
@@ -395,7 +396,7 @@ impl Workshop {
     }
 
     /// What the camera shows beside the panel.
-    fn shot(&self, ctx: &Ctx) -> Shot {
+    pub(super) fn shot(&self, ctx: &Ctx) -> Shot {
         use RowId as R;
         let Some(o) = &self.page else {
             return Shot::Bike;
@@ -813,6 +814,13 @@ impl Workshop {
         })
     }
 
+    /// Presses what goes by `name` ([`Self::target_named`]), if it is there.
+    pub(super) fn press_named(&mut self, name: &str, ctx: &Ctx) {
+        if let Some(t) = self.target_named(ctx, name) {
+            self.press(t, ctx);
+        }
+    }
+
     // --- What a press does ----------------------------------------------
 
     /// The panel's share of an input: `false`, it is the scene's.
@@ -972,6 +980,7 @@ impl Workshop {
         }
         if let Some(row) = o.row {
             self.leave_page();
+            self.unturn();
             let at = self.here(ctx, None, false).and_then(|h| {
                 let tab = tab_of(row);
                 order::rows(&h, tab).iter().position(|r| r.id == row)

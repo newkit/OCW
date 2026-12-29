@@ -165,6 +165,7 @@ mod tests {
             Audio,
             Riders,
             Rider(0),
+            OwnRider,
             Workshop,
             Bike(0),
             WorldHome,
@@ -298,30 +299,31 @@ mod tests {
         .collect::<Vec<_>>();
         for p in &all {
             match p {
-                Controls | Trainer | Strava | Display | Audio | Riders | Rider(_) | Workshop
-                | Bike(_) | WorldHome | Worlds | World(_) | WorldRoutes(_) | WorldParts(_)
-                | WorldInfo | WorldSun | WorldSources | WorldSource(_) | Weather | Routes
-                | Rides | GpxImport | GpxPreview | Workouts | Voice | VoiceDevices
-                | VoiceParticipants | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice
-                | EchoTest | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir
-                | WeatherReal | RidingAids | Bots | Folders | FilesMove | FilesMigrate
-                | Graphics | ViewDistance | WorldDetail | Photographer | Performance | Vr
-                | NaviScreens | NaviList | NaviScreen(_) | NaviFields(_) | NaviPick(..)
-                | NaviPickGroup(..) | NaviReset | RiderList | UnicornControls | UnicornFlight
-                | TouchHand | Bindings | BindGroup(_) | BindReset | Accessibility | Camera
-                | Hud | History | HistoryRides | HistoryRide(_) | HistoryClimbs(_)
-                | HistoryRideFile(_) | HistoryWeeks | HistoryMonths | HistoryBests
-                | HistoryWaiting | StravaWaiting | EventRules | Account | TrustedKeys
-                | TrustedKey(_) | Join | HostWorld | HostRoute | HostTime | HostWeather
-                | HostOptions | HostSummary | HostLink | HostGpx | Devices | Steering
-                | DeviceSearch | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
-                | CalendarDates(_) | Season | Character | CharacterBody | CharacterFace
-                | CharacterHair | CharacterHairAge | CharacterFacialHair | CharacterMakeup
-                | CharacterPick(_) | Traffic | TrafficMore | HeartRate | HeartRateScan
-                | HeartRateSensor(_) | Regions | RegionLevel(_) | RegionReady | RegionDownloads
-                | RegionDownload(_) | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo
-                | OfflineArea | OpenRooms | OpenRoom(_) | PlannedRides | PlannedDays
-                | PlannedDay(_) | PlannedRide(_) | PlacesMore | PlaceCard | PlaceRoutes => {}
+                Controls | Trainer | Strava | Display | Audio | Riders | Rider(_) | OwnRider
+                | Workshop | Bike(_) | WorldHome | Worlds | World(_) | WorldRoutes(_)
+                | WorldParts(_) | WorldInfo | WorldSun | WorldSources | WorldSource(_)
+                | Weather | Routes | Rides | GpxImport | GpxPreview | Workouts | Voice
+                | VoiceDevices | VoiceParticipants | VoiceRider(_) | VoiceBlocked | VoiceSelect
+                | AudioVoice | EchoTest | TimeMachine | WeatherPresets | WeatherCustom
+                | WeatherAir | WeatherReal | RidingAids | Bots | Folders | FilesMove
+                | FilesMigrate | Graphics | ViewDistance | WorldDetail | Photographer
+                | Performance | Vr | NaviScreens | NaviList | NaviScreen(_) | NaviFields(_)
+                | NaviPick(..) | NaviPickGroup(..) | NaviReset | RiderList | UnicornControls
+                | UnicornFlight | TouchHand | Bindings | BindGroup(_) | BindReset
+                | Accessibility | Camera | Hud | History | HistoryRides | HistoryRide(_)
+                | HistoryClimbs(_) | HistoryRideFile(_) | HistoryWeeks | HistoryMonths
+                | HistoryBests | HistoryWaiting | StravaWaiting | EventRules | Account
+                | TrustedKeys | TrustedKey(_) | Join | HostWorld | HostRoute | HostTime
+                | HostWeather | HostOptions | HostSummary | HostLink | HostGpx | Devices
+                | Steering | DeviceSearch | Device(_) | Bridge | Ant | AntDriver | AntAccess
+                | Calendar(_) | CalendarDates(_) | Season | Character | CharacterBody
+                | CharacterFace | CharacterHair | CharacterHairAge | CharacterFacialHair
+                | CharacterMakeup | CharacterPick(_) | Traffic | TrafficMore | HeartRate
+                | HeartRateScan | HeartRateSensor(_) | Regions | RegionLevel(_) | RegionReady
+                | RegionDownloads | RegionDownload(_) | PlacesFeatured | PlacesRecent
+                | PlacesNear | PlaceInfo | OfflineArea | OpenRooms | OpenRoom(_) | PlannedRides
+                | PlannedDays | PlannedDay(_) | PlannedRide(_) | PlacesMore | PlaceCard
+                | PlaceRoutes => {}
             }
         }
         all
