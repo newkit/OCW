@@ -287,6 +287,112 @@ fn signed_in_a_purchase_and_a_kit_change_reach_the_account() {
     assert_eq!(t["wallet"]["balance"], 1000);
 }
 
+/// A key pressed and let go, as the window sends it.
+fn tap(app: &mut App, key: KeyCode) {
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(key);
+    app.update();
+    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+    keys.clear();
+    keys.release(key);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+    app.update();
+}
+
+/// Regression (signed in, pressing on paid twice): while the account has not
+/// answered a purchase, the same keys again – the tile, *Buy* – send no second
+/// one, and no question is left open that the next press after the answer
+/// would pay for.
+#[test]
+fn signed_in_pressing_on_never_pays_twice() {
+    use ocw_render::workshop::{
+        PickerView, WorkshopPointer, WorkshopPointerEvent as E, WorkshopView,
+    };
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    sign_in(&mut app, "acc-ada", "Ada Rider");
+    frames(&mut app, 3);
+    resync(&mut app);
+    frames(&mut app, 5);
+    let ws = app.world().resource::<WebWorkshop>().clone();
+    run(&mut app, "workshop.dress face glasses");
+    frames(&mut app, 60);
+    resync(&mut app);
+    frames(&mut app, 3);
+    ws.lock().held = Some(Vec::new());
+    let picker = |app: &App| -> PickerView {
+        let view = app.world().resource::<WorkshopView>();
+        view.picker.clone().expect("the glasses' tiles")
+    };
+    let buys = |app: &App| {
+        picker(app)
+            .dialog
+            .is_some_and(|d| d.title.starts_with("Buy "))
+    };
+    let bought = || {
+        let sent = ws.lock().sent.clone();
+        sent.iter()
+            .filter(|a| matches!(a, Action::BuyPart { .. }))
+            .count()
+    };
+    // The first tile that costs something, with the arrows.
+    let ask = |app: &mut App| {
+        for _ in 0..picker(app).rows.len() {
+            tap(app, KeyCode::Enter);
+            if buys(app) {
+                return true;
+            }
+            tap(app, KeyCode::ArrowRight);
+        }
+        false
+    };
+    assert!(ask(&mut app), "no tile to buy");
+    // *Buy* and at once the tile again, before the wait shows.
+    let tile = picker(&app).focus;
+    app.world_mut()
+        .resource_mut::<WorkshopPointer>()
+        .0
+        .extend([E::Button(0), E::RowClick(tile)]);
+    frames(&mut app, 3);
+    assert_eq!(bought(), 1);
+    assert!(
+        !buys(&app),
+        "the question is open while the account answers"
+    );
+    // Pressing on: the tile and *Buy*, with the mouse and the keys.
+    for e in [E::RowClick(tile), E::Button(0), E::RowClick(tile)] {
+        app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
+        frames(&mut app, 3);
+    }
+    tap(&mut app, KeyCode::Enter);
+    assert_eq!(bought(), 1, "paid twice before the answer");
+    // The account answers: bought, once.
+    let id = {
+        let mut i = ws.lock();
+        i.held.take().expect("held")[0]
+    };
+    let answer = ocw_account_api::workshop::ActionAnswer {
+        message: "Bought the glasses".into(),
+        hearts: 3560,
+        garage: AccountGarage::starter("Ada Rider"),
+        item: None,
+        bike: None,
+        paid: 40,
+        refund: 0,
+        fitted: vec![],
+    };
+    ws.lock().answered(id, Ok(answer), 6);
+    frames(&mut app, 3);
+    assert!(!buys(&app), "a question from before the answer is open");
+    // Answered: the shop is open again.
+    assert!(ask(&mut app), "nothing to buy after the answer");
+}
+
 /// The menu (Esc, or the scene left): the workshop app's own pages; the
 /// Riders page and its commands work here (the browser app has none) and
 /// choosing a rider applies at once.

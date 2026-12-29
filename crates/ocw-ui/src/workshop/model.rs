@@ -87,6 +87,8 @@ pub struct Ctx<'a> {
     pub cat: &'a Catalogue,
     pub garage: &'a Garage,
     pub balance: i64,
+    /// A purchase, sale or repair is on its way to the account.
+    pub waiting: bool,
     pub layout: &'a Layout,
     /// Window size (logical px).
     pub size: Vec2,
@@ -1391,6 +1393,14 @@ impl Workshop {
         if ctx.size.x > 0.0 && ctx.size.y > 0.0 {
             self.aspect = ctx.size.x / ctx.size.y;
         }
+        // No purchase question stays open while the account answers (one
+        // opened just before the wait): it would pay a second time.
+        if ctx.waiting
+            && let Some(p) = &mut self.picker
+            && p.dialog.as_ref().is_some_and(picker::Dialog::buys)
+        {
+            p.dialog = None;
+        }
         let mut out = Vec::new();
         let had_picker = self.picker.is_some();
         for a in acts {
@@ -2299,6 +2309,13 @@ impl Workshop {
         } else {
             picker::dialog(ctx.cat, ctx.garage, bike, p.slot, &row, ctx.balance)
         };
+        // Nothing else is bought until the account has answered: a second
+        // press would pay again for what is on its way.
+        if ctx.waiting && p.dialog.as_ref().is_some_and(picker::Dialog::buys) {
+            p.dialog = None;
+            self.caption = Some("Your account has not answered yet.".into());
+            return;
+        }
         if p.dialog.is_none() && matches!(row.kind, Kind::Shop | Kind::Frameset | Kind::Build(_)) {
             self.caption = Some("Not enough hearts yet: they are earned by riding.".into());
         }
@@ -2444,6 +2461,7 @@ pub(crate) mod tests {
                 cat: ocw_assets::shipped::catalogue(),
                 garage: self.wallet.get("Ann").unwrap(),
                 balance: self.wallet.balance("Ann"),
+                waiting: false,
                 layout: &self.layout,
                 size: Vec2::new(1920.0, 1080.0),
                 anchors: &self.anchors,
@@ -2473,6 +2491,7 @@ pub(crate) mod tests {
                 cat: ocw_assets::shipped::catalogue(),
                 garage: self.wallet.get("Ann").unwrap(),
                 balance: self.wallet.balance("Ann"),
+                waiting: false,
                 layout: &self.layout,
                 size: Vec2::new(1920.0, 1080.0),
                 anchors: &self.anchors,
@@ -2490,6 +2509,7 @@ pub(crate) mod tests {
                 cat: ocw_assets::shipped::catalogue(),
                 garage: self.wallet.get("Ann").unwrap(),
                 balance: self.wallet.balance("Ann"),
+                waiting: false,
                 layout: &self.layout,
                 size: Vec2::new(1920.0, 1080.0),
                 anchors: &self.anchors,
@@ -3969,6 +3989,7 @@ pub(crate) mod tests {
                 cat: ocw_assets::shipped::catalogue(),
                 garage: world.wallet.get("Ann").unwrap(),
                 balance: 500,
+                waiting: false,
                 layout: &world.layout,
                 size: Vec2::new(1920.0, 1080.0),
                 anchors: &world.anchors,
@@ -3988,6 +4009,7 @@ pub(crate) mod tests {
             cat: ocw_assets::shipped::catalogue(),
             garage: world.wallet.get("Ann").unwrap(),
             balance: 500,
+            waiting: false,
             layout: &world.layout,
             size: Vec2::new(1920.0, 1080.0),
             anchors: &world.anchors,
@@ -4052,6 +4074,7 @@ pub(crate) mod tests {
             cat: ocw_assets::shipped::catalogue(),
             garage: world.wallet.get("Ann").unwrap(),
             balance: world.wallet.balance("Ann"),
+            waiting: false,
             layout: &world.layout,
             size: Vec2::new(1920.0, 1080.0),
             anchors: &world.anchors,
@@ -4642,6 +4665,7 @@ pub(crate) mod tests {
             cat: ocw_assets::shipped::catalogue(),
             garage: world.wallet.get("Ann").unwrap(),
             balance: world.wallet.balance("Ann"),
+            waiting: false,
             layout: &world.layout,
             size,
             anchors,

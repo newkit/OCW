@@ -140,6 +140,9 @@ pub struct WorkshopState {
     pub hold_flight: bool,
     /// Account actions sent and not answered: id → apply the bike after.
     pending: std::collections::BTreeMap<u64, bool>,
+    /// Those of them that pay or give back hearts: until they are answered
+    /// no other purchase is offered, and the same one is never sent twice.
+    paying: std::collections::BTreeMap<u64, Action>,
     next_action: u64,
     /// The ride's damage for the account, sent when it answers (the
     /// newest replaces an unsent one).
@@ -182,6 +185,7 @@ impl WorkshopState {
             to_list: false,
             hold_flight: false,
             pending: std::collections::BTreeMap::new(),
+            paying: std::collections::BTreeMap::new(),
             next_action: 0,
             damage_report: None,
             quiet: std::collections::BTreeSet::new(),
@@ -1407,11 +1411,20 @@ fn via_account(
     if let Err(e) = ocw_account_api::offline::allowed(&action, view.online) {
         return Some(Err(e));
     }
+    if s.paying.values().any(|a| *a == action) {
+        return Some(Err(
+            "your account has not answered yet: not sent a second time".into(),
+        ));
+    }
+    let pays = action.moves_hearts();
     let id = {
         let mut s = world.resource_mut::<WorkshopState>();
         s.next_action += 1;
         let id = s.next_action;
         s.pending.insert(id, apply);
+        if pays {
+            s.paying.insert(id, action.clone());
+        }
         if let Some(a) = &mut s.wallet.account {
             a.pending += 1;
         }
@@ -1419,7 +1432,9 @@ fn via_account(
     };
     let sent = (host(world).send_action)(world, id, action);
     if !sent {
-        world.resource_mut::<WorkshopState>().pending.remove(&id);
+        let mut s = world.resource_mut::<WorkshopState>();
+        s.pending.remove(&id);
+        s.paying.remove(&id);
         return Some(Err("sign-in is not set up".into()));
     }
     Some(Ok(format!("{what}: sent to your account …")))
@@ -1532,6 +1547,7 @@ fn follow_account(world: &mut World) {
                 s.wallet = local;
             }
             s.pending.clear();
+            s.paying.clear();
             s.quiet.clear();
             s.damage_report = None;
             s.account_state = None;
@@ -1545,6 +1561,7 @@ fn follow_account(world: &mut World) {
         }
         for a in upd.answers {
             let after = s.pending.remove(&a.id).unwrap_or(false);
+            s.paying.remove(&a.id);
             if s.quiet.remove(&a.id) {
                 match a.result {
                     Ok(ans) => s.wallet.adopt_answer(&name, &ans),
@@ -2512,6 +2529,7 @@ fn workshop_input(
         return;
     };
     let balance = st.wallet.balance(&name);
+    let waiting = !st.paying.is_empty();
     let size = windows.single().map_or(Vec2::new(1280.0, 720.0), |w| {
         Vec2::new(w.width(), w.height())
     });
@@ -2535,6 +2553,7 @@ fn workshop_input(
         cat: cat(),
         garage: &g,
         balance,
+        waiting,
         layout: &layout,
         size,
         anchors: &anchors,
@@ -2663,6 +2682,7 @@ fn write_view(
         cat: cat(),
         garage: g,
         balance,
+        waiting: !state.paying.is_empty(),
         layout: &layout,
         size,
         anchors: &anchors,
