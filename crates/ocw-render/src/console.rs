@@ -866,7 +866,7 @@ fn register_builtin_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         User,
         Command::new("hud.details")
-            .about("Show or hide the HUD details: the devices' and trainer's line, the GPS line, the timestamp (debug; setting display.hud_details)")
+            .about("Show or hide the HUD details: a grid ride's road blocks, the timestamp, on a phone the GPS line (debug; setting display.hud_details)")
             .arg(Arg::new("on").value_parser(["on", "off"])),
         |world, m| {
             let mut show = world.resource_mut::<crate::hud::HudDetails>();
