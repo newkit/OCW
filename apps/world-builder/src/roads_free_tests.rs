@@ -660,6 +660,7 @@ fn a_built_package_has_no_ground_and_no_water_on_its_roads() {
         land_tiles: false,
         landuse_cells: ocw_worldgen::landuse::CELLS,
         no_areas: false,
+        water_detail: false,
         no_clean: false,
         bbox: None,
         origin: Some(origin),

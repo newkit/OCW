@@ -743,10 +743,22 @@ const BEVY_AMBIENT: &str = "bevy_pbr::render::pbr_ambient";
 /// Puts `pbr_ambient.wesl` in the place of Bevy's own, in the frame Bevy's
 /// arrives and before the renderer has seen it. (Not in the embedded files
 /// as the sky's shader: Bevy starts loading this one while its plugins are
-/// built, so which one is read would be a race.)
+/// built, so which one is read would be a race.) Every plugin whose shader
+/// reads it adds it – the riders' and bikes' material too, which the
+/// workshop app draws without the world's renderers –; once is enough.
+pub(crate) struct AmbientLightPlugin;
+
+impl Plugin for AmbientLightPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<SceneGlobals>()
+            .add_systems(PostUpdate, take_over.before(bevy::asset::AssetEventSystems));
+    }
+}
+
 pub(crate) fn replace_bevys_ambient_light(app: &mut App) {
-    app.init_resource::<SceneGlobals>()
-        .add_systems(PostUpdate, take_over.before(bevy::asset::AssetEventSystems));
+    if !app.is_plugin_added::<AmbientLightPlugin>() {
+        app.add_plugins(AmbientLightPlugin);
+    }
 }
 
 fn take_over(shaders: Option<ResMut<Assets<Shader>>>, mut done: Local<bool>) {

@@ -324,6 +324,7 @@ test-unit: ## Run all unit and integration tests (cargo test --workspace; and th
 	python3 scripts/test_two_pass.py
 	python3 scripts/test_ocw_kiosk_macos.py
 	python3 scripts/test_flash_detect.py
+	python3 scripts/test_workshop_scene_check.py
 	python3 scripts/test_hdr_shot.py
 	python3 scripts/test_colour_grade.py
 	python3 scripts/test_colour_fit.py
@@ -572,6 +573,10 @@ test-web-rejoin: web ## Headless Chromium (desktop and phone) rides on ocw-serve
 test-web-ant: web ## ANT+ over WebUSB without hardware (spec 14 Phase 17 A5): headless Chromium with a fake navigator.usb speaking the simulated stick's bytes – Add an ANT+ stick, the key typed and kept in the page's storage only (no request carries it), the search finds a strap and a power meter, both ride, unplug / replug, reload; no WebUSB (#nousb); then WebKit (make deps-webkit): the row explains why; into test-output/web-ant/
 	scripts/test-web-ant.py --out test-output/web-ant
 	scripts/test-web-ant.py --out test-output/web-ant --engine webkit
+
+.PHONY: test-web-ble-webkit
+test-web-ble-webkit: web ## WebKit with a simulated Safari extension, strap and trainer (make deps-webkit)
+	python3 scripts/test-web-ble-webkit.py --out test-output/web
 
 test-web-ble: web ## Headless Chromium with a fake Web Bluetooth FTMS trainer + HR strap: connect by click, power from the device, SIM / ERG writes, drop + reconnect, reload, no-Bluetooth fallback; screenshots into test-output/web/
 	scripts/test-web-ble.py --out test-output/web --mode fake

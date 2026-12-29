@@ -757,8 +757,7 @@ pub(crate) fn clear(
     let mut near = Near(c.near.0.clone());
     near.0.push(&roads);
     let p = Profile::new(&near, pkg.graph.as_deref());
-    let Some(m) = crate::package::build_tile_meshes_with(pkg, key, None, &Default::default(), pj)
-    else {
+    let Some(m) = crate::package::build_tile_for_clearance(pkg, key, pj) else {
         return;
     };
     let ground = TileGround::new(pkg, key, Some(&m.terrain));

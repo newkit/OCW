@@ -1022,6 +1022,10 @@ pub struct GearMaterialPlugin;
 impl Plugin for GearMaterialPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "gear.wesl");
+        // What `gear.wesl` reads beside Bevy's own; the workshop app has
+        // none of the world's renderers, which bring it too.
+        crate::hemisphere::replace_bevys_ambient_light(app);
+        crate::maps_library::add(app);
         app.add_plugins(MaterialPlugin::<GearMaterial>::default())
             .add_systems(PostUpdate, sync_gear_textures);
     }
@@ -1090,6 +1094,31 @@ mod tests {
     use super::*;
     use crate::riders::avatar_colours;
     use ocw_core::{KitDesign, Rgb, RiderId, RiderLook};
+
+    /// The riders' and bikes' plugin brings every shader library of ours
+    /// that its shader reads: the workshop app has none of the world's
+    /// renderers and drew neither bike nor rider (2026-12-29).
+    #[test]
+    fn the_material_brings_the_shader_libraries_it_reads() {
+        let src = include_str!("gear.wesl");
+        assert!(src.contains("pbr_ambient::sky_light("));
+        // (A new one has to be added by the plugin, and here.)
+        let ours: Vec<_> = src
+            .lines()
+            .filter(|l| l.starts_with("import ocw_render::"))
+            .collect();
+        assert_eq!(ours, ["import ocw_render::maps;"]);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Shader>()
+            .init_asset::<Mesh>()
+            .add_plugins(GearMaterialPlugin);
+        assert!(app.is_plugin_added::<crate::hemisphere::AmbientLightPlugin>());
+        assert!(app.is_plugin_added::<crate::maps_library::MapsLibraryPlugin>());
+        // The ride's renderers ask for them again.
+        crate::hemisphere::replace_bevys_ambient_light(&mut app);
+        crate::maps_library::add(&mut app);
+    }
 
     /// Every slot of the shipped models has its material kind, by node
     /// where the slot is shared (the saddle among the components, the

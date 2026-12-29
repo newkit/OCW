@@ -82,6 +82,7 @@ pub mod traffic;
 pub mod trees;
 pub mod tunnels;
 pub mod vegetation;
+pub mod water_detail;
 pub mod water_lines;
 pub mod woods;
 pub mod world_set;

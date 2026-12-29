@@ -70,6 +70,7 @@ pub mod light_grid;
 pub mod light_look;
 pub mod lod;
 pub mod lod_blend;
+mod maps_library;
 pub mod material_stream;
 pub mod materials;
 pub mod media;
@@ -687,7 +688,7 @@ impl Plugin for OcwRenderPlugins {
         // Q12), used by the far, terrain, road, house, water and
         // see-through materials: registered before any of them.
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
-        bevy::shader::load_shader_library!(app, "maps.wesl");
+        maps_library::add(app);
         bevy::shader::load_shader_library!(app, "structure.wesl");
         bevy::shader::load_shader_library!(app, "joinery.wesl");
         bevy::asset::embedded_asset!(app, "curved.wesl");
