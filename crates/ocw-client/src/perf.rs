@@ -1540,7 +1540,7 @@ pub fn summary_text(meta: &PerfMeta, opts: &SummaryOptions, s: &Summary) -> Stri
         let c: Vec<String> = s.causes.iter().map(|(k, v)| format!("{k} {v}")).collect();
         lines.push(format!("causes: {}", c.join(", ")));
     }
-    if let Some(r) = render_line(&s.render, false) {
+    if let Some(r) = render_line(&s.render) {
         lines.push(format!("render (p50): {r}"));
     }
     if let Some(g) = s.gpu_times.as_ref().filter(|g| g.status != "not asked") {
@@ -1575,17 +1575,28 @@ pub fn utc_stamp(unix_s: i64) -> String {
     )
 }
 
-/// The performance graph's text (11.4.2 Q6): the frame times, and the
-/// render counters' medians on a second line when they are taken.
-pub fn graph_line(s: &Summary) -> String {
-    let times = format!(
-        "p50 {:.1} ms  p99 {:.1}  1% low {:.0} fps  hitches {:.1}/min",
-        s.p50_ms, s.p99_ms, s.low1_fps, s.hitches_per_min
-    );
-    match render_line(&s.render, true) {
-        Some(r) => format!("{times}\n{r}"),
-        None => times,
-    }
+/// The performance graph's text, one kind of number a line, so the lines
+/// stay where they are while the numbers change and each fits the graph's
+/// width (`ocw_render::perf_graph::GRAPH_CHARS`): the frame times; the
+/// hitches; with the render counters ([`render_line`]) the triangles, the
+/// draws with the GPU memory, and the plants.
+pub fn graph_text(s: &Summary) -> String {
+    let c = render_parts(&s.render, true);
+    let draws: Vec<String> = [c.draws, c.gpu].into_iter().flatten().collect();
+    [
+        Some(format!(
+            "p50 {:.1} ms  p99 {:.1} ms  1% low {:.0} fps",
+            s.p50_ms, s.p99_ms, s.low1_fps
+        )),
+        Some(format!("hitches {:.1}/min", s.hitches_per_min)),
+        c.tris,
+        (!draws.is_empty()).then(|| draws.join("  ")),
+        c.plants,
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join("\n")
 }
 
 /// A count in short (`1.23 M`, `45.6 k`, `789`).
@@ -1599,36 +1610,54 @@ pub fn short_count(v: f64) -> String {
     }
 }
 
+/// The render counters' medians in words, by kind (`None`: not taken).
+#[derive(Default)]
+struct RenderParts {
+    tris: Option<String>,
+    draws: Option<String>,
+    plants: Option<String>,
+    meshes: Option<String>,
+    gpu: Option<String>,
+}
+
+/// `short`: the graph's compact form, without the draw calls.
+fn render_parts(r: &BTreeMap<String, CounterStat>, short: bool) -> RenderParts {
+    let p = |k: &str| r.get(k).map(|c| c.p50);
+    RenderParts {
+        tris: p("tris_main")
+            .zip(p("tris_shadow"))
+            .map(|(m, sh)| format!("tris {} / {} sh", short_count(m), short_count(sh))),
+        draws: p("draws_main").zip(p("draws_shadow")).map(|(m, sh)| {
+            let calls = match (p("calls_main"), p("calls_shadow")) {
+                (Some(cm), Some(cs)) if !short => format!(" ({cm:.0} / {cs:.0} calls)"),
+                _ => String::new(),
+            };
+            format!("draws {m:.0} / {sh:.0} sh{calls}")
+        }),
+        plants: p("plants_near").zip(p("plants_far")).map(|(n, f)| {
+            format!(
+                "plants {} near {} far {} close",
+                short_count(n),
+                short_count(f),
+                short_count(p("plants_close").unwrap_or(0.0))
+            )
+        }),
+        meshes: p("meshes_main")
+            .zip(p("meshes_shadow"))
+            .map(|(m, sh)| format!("meshes {m:.0} / {sh:.0} sh")),
+        gpu: p("gpu_mb").map(|g| format!("GPU {g:.0} MB")),
+    }
+}
+
 /// The render counters' medians in a line (`None`: none taken):
 /// triangles and draws of the main view / the shadow maps, the plants by
-/// level, the GPU memory. `short`: the graph's compact form.
-pub fn render_line(r: &BTreeMap<String, CounterStat>, short: bool) -> Option<String> {
-    let p = |k: &str| r.get(k).map(|c| c.p50);
-    let mut parts = Vec::new();
-    if let (Some(m), Some(sh)) = (p("tris_main"), p("tris_shadow")) {
-        parts.push(format!("tris {} / {} sh", short_count(m), short_count(sh)));
-    }
-    if let (Some(m), Some(sh)) = (p("draws_main"), p("draws_shadow")) {
-        let calls = match (p("calls_main"), p("calls_shadow")) {
-            (Some(cm), Some(cs)) if !short => format!(" ({cm:.0} / {cs:.0} calls)"),
-            _ => String::new(),
-        };
-        parts.push(format!("draws {m:.0} / {sh:.0} sh{calls}"));
-    }
-    if let (Some(n), Some(f)) = (p("plants_near"), p("plants_far")) {
-        parts.push(format!(
-            "plants {} near {} far {} close",
-            short_count(n),
-            short_count(f),
-            short_count(p("plants_close").unwrap_or(0.0))
-        ));
-    }
-    if !short && let (Some(m), Some(sh)) = (p("meshes_main"), p("meshes_shadow")) {
-        parts.push(format!("meshes {m:.0} / {sh:.0} sh"));
-    }
-    if let Some(g) = p("gpu_mb") {
-        parts.push(format!("GPU {:.0} MB", g));
-    }
+/// level, the meshes, the GPU memory.
+pub fn render_line(r: &BTreeMap<String, CounterStat>) -> Option<String> {
+    let c = render_parts(r, false);
+    let parts: Vec<String> = [c.tris, c.draws, c.plants, c.meshes, c.gpu]
+        .into_iter()
+        .flatten()
+        .collect();
     (!parts.is_empty()).then(|| parts.join("  "))
 }
 
