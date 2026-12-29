@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pictures of the workshop's pages (spec 14 Phase 4, 4T): a Bike page, Paint,
 # Jersey, Glasses, Hair, the box with its button, Undo, a part of another
-# bike, too few hearts, signed out and the phone's list, at 1280x720 and on
+# bike, too few hearts, two damaged wheels, signed out and the phone's list, at 1280x720 and on
 # an upright phone (390x844); on a Linux build machine with a graphics card,
 # headless (parts cost hearts there: `--workshop-as wallet`), with fresh
 # empty folders, made-up riders with looks and bikes of
@@ -75,6 +75,8 @@ for s in wide phone; do
   shot "sell-$s" $size "${CARL[@]}" -- "$RICH" "workshop.buy tyres.road.performance" \
     "workshop.page tyres --choose tyres.road.performance --choose sell"
   shot "number-$s" $size "${CARL[@]}" -- "workshop.page jersey --choose value"
+  shot "repair-$s" $size "${CARL[@]}" -- "$RICH" "workshop.damage front_wheel 40" "workshop.damage rear_wheel 55" \
+    "workshop.page wheels"
   shot "my-bikes-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page my-bikes --more"
 done
 shot "jersey-side" 844x390 "${BEA[@]}" -- "$RICH" "workshop.page jersey"
