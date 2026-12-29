@@ -503,6 +503,21 @@ impl TunnelSections {
 }
 
 impl TunnelSections {
+    /// The stretches of tunnel edge `id` under the open sky (no gallery) as
+    /// drawn ([`Self::drawn_spans`]): a road like any other, whose edge can
+    /// give way to a wall beside it ([`crate::junction::ledge`]).
+    pub fn sky_spans(&self, id: u64) -> Vec<(f64, f64)> {
+        let secs = self.edges.get(&id).map_or(&[][..], |s| s);
+        let drawn = self.drawn_spans(id);
+        (secs.iter().filter(|s| s.kind == SectionKind::Open))
+            .flat_map(|s| {
+                (drawn.iter())
+                    .map(|d| (d.0.max(s.from), d.1.min(s.to)))
+                    .filter(|d| d.1 > d.0)
+            })
+            .collect()
+    }
+
     /// [`Self::surface_spans`] as drawn: beside a tube or a box they begin
     /// at its portal, [`COLLAR_M`] out of its stretch – the tube has its own
     /// floor up to there, and two surfaces at one height flicker.
@@ -521,6 +536,31 @@ impl TunnelSections {
         out.retain(|(a, b)| b > a);
         out
     }
+}
+
+/// The carriageway of tunnel edge `e` where it runs in a tube or a box, as
+/// rows of [left, right] edges: another road's verge ends there as at any
+/// road (it reached 0.2 m into the lane of the tunnel beside it, Santa Cruz
+/// de Tenerife, 2026-12-28).
+pub fn roofed_lanes(e: &crate::graph::Edge, sections: &[Section]) -> Vec<Vec<[[f32; 3]; 2]>> {
+    let half = e.width_m / 2.0;
+    (sections.iter().filter(|s| mouth::roofed(s.kind)))
+        .map(|s| {
+            let n = ((s.to - s.from) / STEP_M).ceil().max(1.0) as usize;
+            (0..=n)
+                .filter_map(|k| {
+                    let at = s.from + (s.to - s.from) * k as f64 / n as f64;
+                    let (p, d) = point_dir(&e.points, at);
+                    let y = e.height_at(at)?;
+                    Some(
+                        [-half, half].map(|l| {
+                            [(p[0] - d[1] * l) as f32, y as f32, (p[1] + d[0] * l) as f32]
+                        }),
+                    )
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// The road strips of the open and gallery stretches of every tunnel edge

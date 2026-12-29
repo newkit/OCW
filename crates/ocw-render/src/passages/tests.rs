@@ -464,11 +464,44 @@ fn a_wall_of_a_road_lying_on_the_lane_is_told_apart() {
             .collect()
     };
     assert_eq!(keys(&ways), [CLOSED]);
+    // A deck a little under a rider's height is low, a lower one closes the
+    // way (Andorra, 2026-12-28: 1.89 m over 0.2 m of its length).
+    for (up, key) in [(1.87, LOW), (1.8, CLOSED)] {
+        let deck = [Obstacle {
+            part: "bridge deck",
+            who: None,
+            tri: [at(-1.0, -1.5, up), at(1.0, -1.5, up), at(0.0, 1.5, up)],
+            surface: false,
+            joint: None,
+        }];
+        let b = sweep(p, &ways, &deck, &flat, std::slice::from_ref(&none));
+        let k: Vec<_> = b.iter().map(|b| b.key).collect();
+        assert_eq!(k, [key], "{up} m");
+    }
     let v = [at(-20.0, 3.4, 0.0), at(20.0, 3.4, 0.0)].map(|q| [f64::from(q.x), f64::from(q.z)]);
     let beside = Road::straight(&v, 0, 1, RoadClass::Service, 4.0, |_| LOWER_Y + 1.2);
     let g2 = graph(&v, vec![beside]);
     let on = LowerWays::new(&g2, &g2.adjacency(), None, all, [0], [0.0; 2], [1000.0; 2]);
     assert_eq!(keys(&on), [NO_GAP]);
+    // Lying on it by a step only, the wall right at that road's edge is its,
+    // one farther off is not.
+    let low = |off: f64| {
+        let v = v.map(|q| {
+            [
+                q[0] + f64::from(right.x) * off,
+                q[1] + f64::from(right.z) * off,
+            ]
+        });
+        let g = graph(
+            &v,
+            vec![Road::straight(&v, 0, 1, RoadClass::Service, 4.0, |_| {
+                LOWER_Y + 0.25
+            })],
+        );
+        LowerWays::new(&g, &g.adjacency(), None, all, [0], [0.0; 2], [1000.0; 2])
+    };
+    assert_eq!(keys(&low(0.2)), [NO_GAP]);
+    assert_eq!(keys(&low(0.6)), [CLOSED]);
 }
 
 /// Beside the opening's approach a road runs 1.5 m higher along the street:
@@ -492,6 +525,40 @@ fn a_verge_ends_at_the_lane_beside_it() {
     assert_eq!(t.reach(from(2.52, 1.5), right, 3.0, &ground), 3.0);
     assert_eq!(t.reach(from(3.5, 0.05), -right, 3.0, &ground), 3.0);
     assert_eq!(t.reach(from(3.5, 1.5), right, 3.0, &ground), 3.0);
+}
+
+/// A lane runs beside the street through the same opening, 1.3 m higher and
+/// overlapping it: neither way's wall stands on the other's lane (Tenerife,
+/// the garage of way 1243716303: the tunnel's wall stood in the lane that
+/// goes down beside it).
+#[test]
+fn an_openings_wall_does_not_stand_on_the_lane_beside() {
+    let mut pkg = world(&Shape::default());
+    let (dir, right) = along(&Shape::default());
+    let mut g = pkg.graph.as_deref().unwrap().clone();
+    let mid = Vec3::new(AT[0] as f32, LOWER_Y as f32, AT[1] as f32);
+    let at = |l: f32| {
+        let q = mid + dir * l + right * 3.4;
+        [f64::from(q.x), f64::from(q.z)]
+    };
+    let first = g.vertices.len() as u32;
+    g.vertices.extend([at(-30.0), at(30.0)]);
+    let mut lane = g.edges[ocw_world::passages::fixture::BEFORE].clone();
+    lane.id = ocw_world::graph::EdgeId(99);
+    lane.osm_way = 99;
+    lane.from = ocw_world::graph::VertexId(first);
+    lane.to = ocw_world::graph::VertexId(first + 1);
+    lane.points = vec![at(-30.0), at(30.0)];
+    lane.width_m = 3.5;
+    lane.profile = vec![LOWER_Y + 1.3; 13];
+    g.edges.push(lane);
+    pkg.graph = Some(std::sync::Arc::new(g));
+    let (r, n) = measure_passages(&pkg, None);
+    assert!(n >= 2, "{n} passages");
+    let walls: Vec<_> = (r.findings.iter())
+        .filter(|f| f.key == CLOSED && f.note.contains("opening's wall"))
+        .collect();
+    assert!(walls.is_empty(), "{walls:?}");
 }
 
 /// A square's edge over the street that a bridge's deck carries for a part

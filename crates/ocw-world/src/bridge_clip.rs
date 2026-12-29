@@ -158,11 +158,14 @@ impl ClipStats {
     }
 }
 
-/// The road spaces of the tiles the structures stand in.
+/// The road spaces of the tiles the structures stand in, the last asked for.
 struct Spaces<'a> {
     pkg: &'a WorldPackage,
     map: HashMap<TileKey, RoadSpace>,
 }
+
+/// So many tiles' spaces are kept at once.
+const SPACES: usize = 9;
 
 impl<'a> Spaces<'a> {
     fn new(pkg: &'a WorldPackage) -> Self {
@@ -182,6 +185,10 @@ impl<'a> Spaces<'a> {
     ) -> Option<SurfaceHit> {
         let key = TileKey::containing(p, f64::from(self.pkg.tile_size_m));
         let pkg = self.pkg;
+        // The bridges come tile by tile: older tiles are not asked again.
+        if self.map.len() >= SPACES && !self.map.contains_key(&key) {
+            self.map.clear();
+        }
         self.map
             .entry(key)
             .or_insert_with(|| RoadSpace::for_structures(pkg, key))
@@ -730,19 +737,47 @@ pub fn clip_bridges(pkg: &mut WorldPackage) -> ClipStats {
 /// stands on a road surface (see the module): what the build check
 /// fails on. Empty for a package [`clip_bridges`] ran on.
 pub fn structure_conflicts(pkg: &WorldPackage) -> Vec<StructureConflict> {
-    let mut out = Vec::new();
     let (Some(g), Some(bridges)) = (pkg.graph.as_deref(), pkg.bridges.as_ref()) else {
-        return out;
+        return Vec::new();
     };
-    let adj = g.adjacency();
-    let skips = Skips::new(g);
+    let (adj, skips) = (g.adjacency(), Skips::new(g));
+    let tiles: Vec<(&TileKey, &Vec<Bridge>)> = bridges.iter().collect();
+    #[cfg(target_arch = "wasm32")]
+    let workers = 1;
+    #[cfg(not(target_arch = "wasm32"))]
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let size = tiles.len().div_ceil(workers).max(1);
+    let of = |tiles: &[_]| conflicts_of(pkg, g, &adj, &skips, tiles);
+    if workers < 2 || tiles.len() < 2 {
+        return of(&tiles);
+    }
+    std::thread::scope(|s| {
+        let of = &of;
+        let all: Vec<_> = (tiles.chunks(size))
+            .map(|t| s.spawn(move || of(t)))
+            .collect();
+        all.into_iter()
+            .flat_map(|w| w.join().expect("structures worker"))
+            .collect()
+    })
+}
+
+/// [`structure_conflicts`] of the bridges of `tiles`.
+fn conflicts_of(
+    pkg: &WorldPackage,
+    g: &RoadGraph,
+    adj: &[Vec<usize>],
+    skips: &Skips,
+    tiles: &[(&TileKey, &Vec<Bridge>)],
+) -> Vec<StructureConflict> {
+    let mut out = Vec::new();
     let mut spaces = Spaces::new(pkg);
-    for (key, list) in bridges {
+    for &(key, list) in tiles {
         for (i, b) in list.iter().enumerate() {
             if b.points.len() < 2 {
                 continue;
             }
-            let Some((ei, keep)) = skips.of(g, &adj, b) else {
+            let Some((ei, keep)) = skips.of(g, adj, b) else {
                 continue;
             };
             let rail_skip = |e: u32| keep.contains(&e);

@@ -5,7 +5,7 @@
 //! package's strips alone, whose straight pieces leave the corners and the
 //! squares out.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ocw_world::WorldPackage;
 use ocw_world::graph::{Edge, VertexId};
@@ -20,22 +20,43 @@ use crate::junction_mesh::PackageJunctions;
 /// roads' (the drawn surface less the road lift). Not among them: the
 /// roads inside tunnels ([`Roofed`]).
 pub fn points(pkg: &WorldPackage, want: &(dyn Fn([f64; 3]) -> bool + Sync)) -> Vec<[f64; 3]> {
-    let l = in_and_out(pkg, &|p, roof| roof.is_none() && want(p));
+    let l = in_and_out(pkg, None, &|p, roof| roof.is_none() && want(p));
     l.into_iter().map(|(p, _)| p).collect()
 }
 
 /// Of the [`points`] one in each triangle of the terrain a tile's
 /// carriageways lie over: which ground is under a road (all of them were 53
-/// million on Tenerife, 2026-12-26: 5 GB).
-pub fn touched(pkg: &WorldPackage, want: &(dyn Fn([f64; 3]) -> bool + Sync)) -> Vec<[f64; 3]> {
+/// million on Tenerife, 2026-12-26: 5 GB). All tiles, or `tiles`.
+pub fn touched(
+    pkg: &WorldPackage,
+    tiles: Tiles,
+    want: &(dyn Fn([f64; 3]) -> bool + Sync),
+) -> Vec<[f64; 3]> {
     let sp = pkg.spacing_m();
-    let l = swept(pkg, &|_, _| {
+    let l = swept(pkg, tiles, &|_, _| {
         let mut had = HashSet::new();
         Box::new(move |p, roof| {
             let (x, z) = (p[0] / sp, p[2] / sp);
             let (fx, fz) = (x - x.floor(), z - z.floor());
             // (Whichever way a cell is split in two.)
             let at = (x.floor() as i64, z.floor() as i64, fx > fz, fx + fz > 1.0);
+            roof.is_none() && !had.contains(&at) && want(p) && had.insert(at)
+        })
+    });
+    l.into_iter().map(|(p, _)| p).collect()
+}
+
+/// Of the [`points`] one in each cube of `cell_m`, of all tiles or `tiles`.
+pub fn thinned(
+    pkg: &WorldPackage,
+    tiles: Tiles,
+    cell_m: f64,
+    want: &(dyn Fn([f64; 3]) -> bool + Sync),
+) -> Vec<[f64; 3]> {
+    let l = swept(pkg, tiles, &|_, _| {
+        let mut had = HashSet::new();
+        Box::new(move |p, roof| {
+            let at = p.map(|v| (v / cell_m).floor() as i64);
             roof.is_none() && !had.contains(&at) && want(p) && had.insert(at)
         })
     });
@@ -51,9 +72,9 @@ pub fn touched(pkg: &WorldPackage, want: &(dyn Fn([f64; 3]) -> bool + Sync)) -> 
 /// cut away or the hill over the roof (nothing there with `roofed` false:
 /// laying the ground again and again would eat into the hill). Of the many
 /// points close together only those the ground lies highest over: a whole
-/// island's took 4 GB (Tenerife, 2026-12-26).
-pub fn buried(pkg: &WorldPackage, under_m: f64, roofed: bool) -> Vec<[f64; 3]> {
-    let l = swept(pkg, &|key, pj| {
+/// island's took 4 GB (Tenerife, 2026-12-26). All tiles, or `tiles`.
+pub fn buried(pkg: &WorldPackage, tiles: Tiles, under_m: f64, roofed: bool) -> Vec<[f64; 3]> {
+    let l = swept(pkg, tiles, &|key, pj| {
         let mut cuts =
             super::clear::Cuts::of_tunnels(pkg, pj.map_or(&[], |j| j.passages.edges(key)));
         let mut worst: HashMap<[i32; 3], f64> = HashMap::new();
@@ -87,30 +108,37 @@ pub fn buried(pkg: &WorldPackage, under_m: f64, roofed: bool) -> Vec<[f64; 3]> {
 pub(super) type Wanted<'a> = Box<dyn FnMut([f64; 3], Option<SectionKind>) -> bool + 'a>;
 
 /// The points `want` takes, the roads inside tunnels too: each with the
-/// roof over it, if it has one.
+/// roof over it, if it has one. All tiles, or `tiles`.
 pub fn in_and_out(
     pkg: &WorldPackage,
+    tiles: Tiles,
     want: &(dyn Fn([f64; 3], Option<SectionKind>) -> bool + Sync),
 ) -> Vec<([f64; 3], Option<SectionKind>)> {
-    swept(pkg, &|_, _| Box::new(want))
+    swept(pkg, tiles, &|_, _| Box::new(want))
 }
 
 /// So many tiles are swept with one set of junctions. The set keeps all it
 /// has worked out, 3 MB a tile: 8 GB for the whole of Tenerife, whose build
 /// ran out of memory in the checks on the finished package (2026-12-26).
-pub(super) const BATCH_TILES: usize = 384;
+pub(crate) const BATCH_TILES: usize = 384;
+
+/// Only these tiles are swept (`None`: all): what stands on the road in the
+/// others has not changed since the last look.
+pub type Tiles<'a> = Option<&'a BTreeSet<TileKey>>;
 
 /// The points each tile's `wanted` takes.
 fn swept<'a>(
     pkg: &'a WorldPackage,
+    tiles: Tiles,
     wanted: &(dyn Fn(TileKey, Option<&PackageJunctions>) -> Wanted<'a> + Sync),
 ) -> Vec<([f64; 3], Option<SectionKind>)> {
-    swept_by(pkg, BATCH_TILES, wanted)
+    swept_by(pkg, tiles, BATCH_TILES, wanted)
 }
 
 /// [`swept`], `batch` tiles at a time.
 pub(super) fn swept_by<'a>(
     pkg: &'a WorldPackage,
+    tiles: Tiles,
     batch: usize,
     wanted: &(dyn Fn(TileKey, Option<&PackageJunctions>) -> Wanted<'a> + Sync),
 ) -> Vec<([f64; 3], Option<SectionKind>)> {
@@ -124,7 +152,9 @@ pub(super) fn swept_by<'a>(
             tunnels.entry(key).or_default().push(i as u32);
         }
     }
-    let keys: Vec<TileKey> = pkg.tiles.keys().copied().collect();
+    let keys: Vec<TileKey> = (pkg.tiles.keys().copied())
+        .filter(|k| tiles.is_none_or(|t| t.contains(k)))
+        .collect();
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut all = Vec::new();
     for keys in keys.chunks(batch.max(1)) {

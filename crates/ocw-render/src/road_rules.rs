@@ -60,6 +60,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use bevy::math::{Vec2, Vec3, Vec3Swizzles};
+#[cfg(not(target_arch = "wasm32"))]
+use ocw_world::junction::ledge::Stretch;
 use ocw_world::obstacles::ObstacleKind;
 use ocw_world::package::{RoadStrip, TileKey};
 use ocw_world::road_dress::CentreLine;
@@ -2176,20 +2178,36 @@ impl RuleReport {
 
 /// Runs `f` on every item on up to `workers` threads, results in order.
 #[cfg(not(target_arch = "wasm32"))]
-fn on_cores<T: Sync, R: Send>(items: &[T], workers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn on_cores<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     if items.len() < 2 || workers < 2 {
         return items.iter().map(f).collect();
     }
-    let chunk = items.len().div_ceil(workers);
-    std::thread::scope(|s| {
-        let hs: Vec<_> = items
-            .chunks(chunk)
-            .map(|c| s.spawn(|| c.iter().map(&f).collect::<Vec<R>>()))
+    // Each worker takes the next item: a town's tiles beside each other were
+    // one worker's before, and the others waited for it.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut all: Vec<(usize, R)> = std::thread::scope(|s| {
+        let work = || {
+            let mut out = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(x) = items.get(i) else { break };
+                out.push((i, f(x)));
+            }
+            out
+        };
+        let hs: Vec<_> = (0..workers.min(items.len()))
+            .map(|_| s.spawn(work))
             .collect();
         hs.into_iter()
             .flat_map(|h| h.join().expect("road rules worker"))
             .collect()
-    })
+    });
+    all.sort_unstable_by_key(|x| x.0);
+    all.into_iter().map(|x| x.1).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2218,7 +2236,7 @@ pub fn measure_package(
             .map(|h| h as f32)
     };
     let size = f64::from(pkg.tile_size_m);
-    let mut out = measure_with(pkg, tiles, &|c: &Ctx<'_>, _, f: &mut Vec<RuleFinding>| {
+    let mut out = measure_with(pkg, tiles, |c: &Ctx<'_>, _, f: &mut Vec<RuleFinding>| {
         let k = &c.key;
         let o = k.origin(size);
         overlaps(c, o, size, f);
@@ -2245,9 +2263,8 @@ pub fn measure_package(
 /// both apps draw it (all tiles, or `tiles`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn measure_walls(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -> RuleReport {
-    measure_with(pkg, tiles, &|c: &Ctx<'_>, _, f: &mut Vec<RuleFinding>| {
-        walls(c, f)
-    })
+    let mut l = measure_each(pkg, &[Sweep::walls(tiles)]);
+    l.pop().unwrap_or_default()
 }
 
 /// The faces that are not road – bridge decks as drawn (settled,
@@ -2256,6 +2273,16 @@ pub fn measure_walls(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -> R
 /// `world-builder walls-check`), measured on `pkg` as both apps draw it.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -> RuleReport {
+    let mut l = measure_each(pkg, &[concrete_sweep(pkg, tiles)]);
+    l.pop().unwrap_or_default()
+}
+
+/// [`measure_concrete`] as one of several sweeps.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn concrete_sweep<'a>(
+    pkg: &'a WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+) -> Sweep<'a> {
     let raw = std::env::var_os("OCW_CONCRETE_RAW_DECKS").is_some();
     // A bridge's edge (its id) as the graph's index.
     let edge_index: HashMap<u64, u32> = pkg
@@ -2269,7 +2296,7 @@ pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -
                 .collect()
         })
         .unwrap_or_default();
-    measure_with(pkg, tiles, &|c: &Ctx<'_>, pj, f: &mut Vec<RuleFinding>| {
+    Sweep::new(tiles, move |c: &Ctx<'_>, pj, f: &mut Vec<RuleFinding>| {
         let own = crate::bridges::own_bridges(pkg, c.key, None);
         let strips = crate::bridges::strips_around(pkg, c.key);
         let surfaces = match (pj, pkg.graph.as_deref()) {
@@ -2309,45 +2336,211 @@ pub fn measure_concrete(pkg: &WorldPackage, tiles: Option<&BTreeSet<TileKey>>) -
 pub(crate) type Detect<'a> =
     dyn Fn(&Ctx<'_>, Option<&PackageJunctions>, &mut Vec<RuleFinding>) + Sync + 'a;
 
-/// Meshes `pkg`'s tiles (all, or `tiles`) as both apps draw them, row by
-/// row on all cores, and runs `detect` on each tile with its neighbours.
+/// One detector of a common sweep ([`measure_each`]) and its tiles (`None`:
+/// all).
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn measure_with(
-    pkg: &WorldPackage,
-    tiles: Option<&BTreeSet<TileKey>>,
-    detect: &Detect<'_>,
-) -> RuleReport {
-    measure_by(pkg, tiles, drawn::BATCH_TILES, detect)
+pub struct Sweep<'a> {
+    tiles: Option<BTreeSet<TileKey>>,
+    detect: Box<Detect<'a>>,
 }
 
-/// [`measure_with`] with new junctions after every `batch` tiles (whole
-/// rows).
 #[cfg(not(target_arch = "wasm32"))]
-fn measure_by(
-    pkg: &WorldPackage,
-    tiles: Option<&BTreeSet<TileKey>>,
-    batch: usize,
-    detect: &Detect<'_>,
-) -> RuleReport {
-    use std::collections::BTreeMap;
-
-    let size = f64::from(pkg.tile_size_m);
-    let mut pj = PackageJunctions::new(pkg);
-    let mut swept = 0;
-    let mut rows: BTreeMap<i32, Vec<TileKey>> = BTreeMap::new();
-    for k in pkg.tiles.keys() {
-        if tiles.is_none_or(|t| t.contains(k)) {
-            rows.entry(k.z).or_default().push(*k);
+impl<'a> Sweep<'a> {
+    pub(crate) fn new(
+        tiles: Option<&BTreeSet<TileKey>>,
+        detect: impl Fn(&Ctx<'_>, Option<&PackageJunctions>, &mut Vec<RuleFinding>) + Sync + 'a,
+    ) -> Self {
+        Self {
+            tiles: tiles.cloned(),
+            detect: Box::new(detect),
         }
     }
-    for keys in rows.values_mut() {
-        keys.sort_by_key(|k| k.x);
+
+    /// The walls of the road dress on a road ([`measure_walls`]).
+    pub fn walls(tiles: Option<&BTreeSet<TileKey>>) -> Self {
+        Self::new(tiles, |c, _, f| walls(c, f))
     }
+
+    fn has(&self, k: &TileKey) -> bool {
+        self.tiles.as_ref().is_none_or(|t| t.contains(k))
+    }
+}
+
+/// What [`measure_all`] found.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+pub struct AllRules {
+    /// `passages::measure_passages` and `portal_rules::measure_portals`.
+    pub passages: (RuleReport, usize),
+    pub portals: (RuleReport, usize),
+    /// [`measure_walls`], [`measure_concrete`].
+    pub walls: RuleReport,
+    pub concrete: RuleReport,
+    /// [`clear::measure_clear`].
+    pub clear: RuleReport,
+    /// The roads beside higher ones, of the edges beginning in a tile
+    /// ([`JunctionSet::ledge_stretches`]).
+    ///
+    /// [`JunctionSet::ledge_stretches`]: ocw_world::junction::JunctionSet::ledge_stretches
+    pub beside: Vec<Stretch>,
+}
+
+/// The stretches of the roads beside higher ones, tile by tile: what they
+/// need of the junctions stays there, and for a whole region that is
+/// gigabytes (Black Forest north, 2026-12-27).
+#[cfg(not(target_arch = "wasm32"))]
+fn beside_sweep<'a>(
+    pkg: &'a WorldPackage,
+    out: &'a std::sync::Mutex<Vec<Stretch>>,
+) -> Option<Sweep<'a>> {
+    let g = pkg.graph.as_deref()?;
+    let size = f64::from(pkg.tile_size_m);
+    let mut edges: HashMap<TileKey, Vec<usize>> = HashMap::new();
+    for (i, e) in g.edges.iter().enumerate() {
+        if let Some(p) = e.points.first() {
+            edges
+                .entry(TileKey::containing(*p, size))
+                .or_default()
+                .push(i);
+        }
+    }
+    Some(Sweep::new(None, move |c, pj, _| {
+        let (Some(pj), Some(l)) = (pj, edges.get(&c.key)) else {
+            return;
+        };
+        let found: Vec<Stretch> = (l.iter())
+            .flat_map(|&ei| pj.set.ledge_stretches_of(g, ei))
+            .collect();
+        out.lock().expect("a sweep's worker").extend(found);
+    }))
+}
+
+/// The checks of `world-builder walls-check` in one sweep: the tiles are
+/// meshed once instead of once for each (Tenerife, 2026-12-27: the checks
+/// at the end of the build took 77 minutes).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn measure_all(pkg: &WorldPackage) -> AllRules {
+    sweep_log("begin");
+    let passages = crate::passages::PassageSweep::new(pkg, None);
+    sweep_log("passages found");
+    let portals = crate::portal_rules::portal_sweep(pkg, None);
+    let count = portals.as_ref().map_or(0, |p| p.1);
+    let beside = std::sync::Mutex::default();
+    let mut sweeps = vec![
+        Sweep::walls(None),
+        concrete_sweep(pkg, None),
+        clear::clear_sweep(pkg, None),
+    ];
+    let has_beside = beside_sweep(pkg, &beside).map(|s| sweeps.push(s)).is_some();
+    let has_portals = portals.is_some();
+    sweeps.extend(portals.map(|p| p.0));
+    let rest = passages.map(|(s, rest)| {
+        sweeps.push(s);
+        rest
+    });
+    sweep_log("prepared");
+    let mut l = measure_each(pkg, &sweeps);
+    sweep_log("swept");
+    let passages = rest.map_or_else(Default::default, |r| {
+        r.finish(pkg, None, l.pop().unwrap_or_default())
+    });
+    let portals = if has_portals {
+        (l.pop().unwrap_or_default(), count)
+    } else {
+        Default::default()
+    };
+    if has_beside {
+        l.pop();
+    }
+    let clear = clear::sorted(l.pop().unwrap_or_default());
+    let concrete = l.pop().unwrap_or_default();
+    AllRules {
+        passages,
+        portals,
+        walls: l.pop().unwrap_or_default(),
+        concrete,
+        clear,
+        beside: {
+            drop(sweeps);
+            let mut b = beside.into_inner().expect("a sweep's worker");
+            b.sort_by_key(|s| s.lower);
+            b
+        },
+    }
+}
+
+/// With `OCW_SWEEP_LOG` set: the time and the memory in use at each stage of
+/// a sweep (Linux), to find what a large package needs.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn sweep_log(what: &str) {
+    if std::env::var_os("OCW_SWEEP_LOG").is_none() {
+        return;
+    }
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let t = START.get_or_init(std::time::Instant::now).elapsed();
+    let mb = std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| s.split(' ').nth(1)?.parse::<u64>().ok())
+        .map_or(0, |pages| pages * 4096 / 1_000_000);
+    eprintln!("sweep {:.0} s, {mb} MB: {what}", t.as_secs_f64());
+}
+
+/// Meshes `pkg`'s tiles as both apps draw them, some rows at a time on all
+/// cores, and runs each of `sweeps` on its tiles with their neighbours.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn measure_each(pkg: &WorldPackage, sweeps: &[Sweep<'_>]) -> Vec<RuleReport> {
+    measure_by(pkg, drawn::BATCH_TILES, sweeps)
+}
+
+/// [`measure_each`] with one detector.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn measure_with<'a>(
+    pkg: &WorldPackage,
+    tiles: Option<&BTreeSet<TileKey>>,
+    detect: impl Fn(&Ctx<'_>, Option<&PackageJunctions>, &mut Vec<RuleFinding>) + Sync + 'a,
+) -> RuleReport {
+    let mut l = measure_each(pkg, &[Sweep::new(tiles, detect)]);
+    l.pop().unwrap_or_default()
+}
+
+/// So many tiles are meshed at once at least (whole rows), for each core.
+#[cfg(not(target_arch = "wasm32"))]
+const TILES_PER_CORE: usize = 4;
+/// … but no more than this and a row: they are all in memory (a machine with
+/// 32 cores had 220 of Black Forest north's, 5 GB).
+#[cfg(not(target_arch = "wasm32"))]
+const TILES_AT_ONCE: usize = 64;
+
+/// [`measure_each`] with new junctions after every `batch` tiles (whole
+/// rows).
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_by(pkg: &WorldPackage, batch: usize, sweeps: &[Sweep<'_>]) -> Vec<RuleReport> {
+    let size = f64::from(pkg.tile_size_m);
+    let mut keys: Vec<TileKey> = (pkg.tiles.keys().copied())
+        .filter(|k| sweeps.iter().any(|s| s.has(k)))
+        .collect();
+    keys.sort_by_key(|k| (k.z, k.x));
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());
-    let mut out = RuleReport::default();
+    let mut out: Vec<RuleReport> = sweeps.iter().map(|_| RuleReport::default()).collect();
     let mut meshed: HashMap<TileKey, TileRoads> = HashMap::new();
-    for (&z, keys) in &rows {
-        meshed.retain(|k, _| k.z >= z - 1);
+    let mut pj = PackageJunctions::new(pkg);
+    let mut swept = 0;
+    let mut from = 0;
+    let total = keys.len();
+    while from < keys.len() {
+        // Whole rows, enough of them for all cores.
+        let least = from
+            + (TILES_PER_CORE * workers)
+                .min(TILES_AT_ONCE)
+                .min(batch)
+                .max(1)
+            - 1;
+        let last = keys[least.min(keys.len() - 1)].z;
+        let to = from + keys[from..].partition_point(|k| k.z <= last);
+        let keys = &keys[from..to];
+        from = to;
+        meshed.retain(|k, _| k.z >= keys[0].z - 1);
+        sweep_log(&format!("row {} ({from} of {total} tiles)", keys[0].z));
         if swept >= batch {
             // (The old one goes first.)
             drop(pj.take());
@@ -2365,9 +2558,9 @@ fn measure_by(
         for (k, m) in on_cores(&need, workers, |k| (*k, tile_roads(pkg, pj.as_ref(), *k))) {
             meshed.insert(k, m);
         }
-        let probe = |k: &TileKey| -> (f64, Vec<RuleFinding>) {
+        let probe = |k: &TileKey| -> (f64, Vec<Vec<RuleFinding>>) {
             let Some(own) = meshed.get(k) else {
-                return (0.0, Vec::new());
+                return (0.0, sweeps.iter().map(|_| Vec::new()).collect());
             };
             let hood: Vec<&TileRoads> = around(*k).filter_map(|n| meshed.get(&n)).collect();
             let joints = Joints::new(hood.iter().flat_map(|t| t.strips.iter()));
@@ -2383,8 +2576,15 @@ fn measure_by(
                 keep: &keep,
                 key: *k,
             };
-            let mut f = Vec::new();
-            detect(&c, pj.as_ref(), &mut f);
+            let found = (sweeps.iter())
+                .map(|s| {
+                    let mut f = Vec::new();
+                    if s.has(k) {
+                        (s.detect)(&c, pj.as_ref(), &mut f);
+                    }
+                    f
+                })
+                .collect();
             let km = own
                 .strips
                 .iter()
@@ -2397,13 +2597,17 @@ fn measure_by(
                 })
                 .sum::<f64>()
                 / 1000.0;
-            (km, f)
+            (km, found)
         };
-        for (km, f) in on_cores(keys, workers, probe) {
-            out.km += km;
-            out.findings.extend(f);
+        for (k, (km, found)) in keys.iter().zip(on_cores(keys, workers, probe)) {
+            for ((s, r), f) in sweeps.iter().zip(&mut out).zip(found) {
+                if s.has(k) {
+                    r.km += km;
+                    r.tiles += 1;
+                    r.findings.extend(f);
+                }
+            }
         }
-        out.tiles += keys.len();
     }
     out
 }
