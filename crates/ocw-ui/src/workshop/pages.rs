@@ -31,6 +31,8 @@ use super::picker::{CharSlot, Free, MirrorSlot};
 
 /// A value stepped or typed is kept once it rests this long (s).
 pub const REST_S: f32 = 0.6;
+/// A digit typed on the keyboard waits this long for the next one (s).
+pub const TYPED_REST_S: f32 = 3.0;
 
 /// A question in the box.
 #[derive(Debug, Clone, PartialEq)]
@@ -1282,7 +1284,7 @@ impl Workshop {
             _ => (ctx.look.design.number, false),
         };
         // Time for the next digit; with the keys open until OK.
-        let wait = if o.keys { f32::INFINITY } else { 2.0 * REST_S };
+        let wait = if o.keys { f32::INFINITY } else { TYPED_REST_S };
         let Some((_, g, _)) = self.group(group, ctx) else {
             return;
         };

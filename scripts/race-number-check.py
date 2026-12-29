@@ -132,10 +132,10 @@ def main():
                 pg.evaluate("(n) => new Promise(r => { const f = () => n-- > 0 ? requestAnimationFrame(f) : r(); f(); })", n)
 
             def key(k):
-                pg.keyboard.down(k)
-                frames(2)
-                pg.keyboard.up(k)
-                frames(4)
+                # (A typed number is kept once it rests for 3 s, which is a
+                # few frames here.)
+                pg.keyboard.press(k)
+                frames(1)
 
             def console(line, settle=800):
                 pg.evaluate("(l) => window.ocw.console(l)", line)
