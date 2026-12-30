@@ -18,6 +18,7 @@ import ocw_render::world_globals::{world, season_snow};
 import ocw_render::wet;
 import ocw_render::lod_blend;
 import ocw_render::maps;
+import ocw_render::ground_noise::{vnoise, bank, snow_patch};
 
 struct TunnelCut {
     // x: number of pieces; y: wall height; z: crown height (m).
@@ -176,24 +177,6 @@ fn tunnel_cut_inside(p: vec3<f32>) -> bool {
         }
     }
     return false;
-}
-
-fn hash2(p: vec2<f32>) -> f32 {
-    var q = fract(p * vec2<f32>(0.1031, 0.1030));
-    q = q + dot(q, q.yx + 33.33);
-    return fract((q.x + q.y) * q.x);
-}
-
-// Value noise, 0 … 1.
-fn vnoise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = hash2(i);
-    let b = hash2(i + vec2<f32>(1.0, 0.0));
-    let c = hash2(i + vec2<f32>(0.0, 1.0));
-    let d = hash2(i + vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
 // --- Seasons (spec §14 Phase 9, S8; CPU twins in `season.rs`) ---
@@ -577,23 +560,11 @@ fn fragment(
     var submerged = 0.0;
     if shore > 0.28 && dist < 110.0 {
         let near = 1.0 - smoothstep(35.0, 110.0, dist);
-        let variation = vnoise(pw * 1.25);
-        let rotated = vec2<f32>(pw.x * 0.8 - pw.y * 0.6, pw.x * 0.6 + pw.y * 0.8);
-        let band = shore + (variation - 0.5) * 0.36;
+        let soil = bank(pw, max(length(pdx.xz), length(pdy.xz)));
+        let band = shore + (soil.variation - 0.5) * 0.36;
         let damp = smoothstep(0.50, 0.92, band) * near;
-        let footprint = max(length(pdx.xz), length(pdy.xz));
-        let grain = 1.0 - smoothstep(0.015, 0.065, footprint);
-        var gravel = 0.5;
-        if grain > 0.0 {
-            let marks = vnoise(rotated * 9.0);
-            let fine = 1.0 - smoothstep(0.008, 0.030, footprint);
-            let fleck = mix(marks, vnoise(pw * 28.0), 0.52 * fine);
-            gravel = mix(gravel, smoothstep(0.14, 0.88, fleck), grain);
-        }
-        let stones = mix(vec3<f32>(0.026, 0.020, 0.017), vec3<f32>(0.143, 0.126, 0.098), gravel);
-        let earth = mix(vec3<f32>(0.040, 0.042, 0.015), stones, smoothstep(0.15, 0.75, variation));
         let colour = pbr_input.material.base_color.rgb;
-        pbr_input.material.base_color = vec4<f32>(mix(colour, earth, 0.92 * damp), 1.0);
+        pbr_input.material.base_color = vec4<f32>(mix(colour, soil.colour, 0.92 * damp), 1.0);
         roughness = mix(roughness, 0.53, damp);
         submerged = smoothstep(1.0, 1.15, shore) * near;
     }
@@ -608,7 +579,6 @@ fn fragment(
     var reflectance = sheen.x;
     let snow = max(wx.z, season_snow(in.world_position.y)) * (1.0 - submerged);
     if wx.x > 0.0 || snow > 0.0 {
-        let gp = pp;
         let up = normalize(in.world_normal).y;
         var c = pbr_input.material.base_color.rgb;
         // Towards the far level, which the rain does not darken, the ground
@@ -621,9 +591,7 @@ fn fragment(
         roughness = mix(roughness, sheen.w, wx.x);
         reflectance = mix(sheen.x, sheen.z, wx.x);
         if snow > 0.0 {
-            let patchy = vnoise(gp.xz / 6.0) * 0.6 + vnoise(gp.xz / 1.7) * 0.4;
-            let lo = 1.0 - snow * 1.15;
-            let s = smoothstep(0.62, 0.86, up) * smoothstep(lo, lo + 0.25, patchy + 0.1);
+            let s = smoothstep(0.62, 0.86, up) * snow_patch(pw, snow);
             c = mix(c, vec3<f32>(0.86, 0.89, 0.93), s);
             let cold = mix(look.sheen[SNOW].xy, look.sheen[SNOW].zw, wx.x);
             reflectance = mix(reflectance, cold.x, s);
