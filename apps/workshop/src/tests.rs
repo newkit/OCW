@@ -403,8 +403,12 @@ fn signed_in_pressing_on_never_pays_twice() {
 /// Choose another pair of wheels, sell the spare pair or repair the one
 /// damaged wheel using the same buttons as the rider.
 fn press(app: &mut App, button: &str) -> bool {
-    use ocw_render::workshop_page::{BlockView, Target, Tone};
-    let spare = ocw_assets::shipped::catalogue()
+    use ocw_render::workshop_page::{BlockView, Target};
+    // Keep selecting the same part even when the previous attempt left
+    // it marked as tried on instead of showing the price.
+    let catalogue = ocw_assets::shipped::catalogue();
+    let buy = catalogue.get("wheels.road-alloy.mid").unwrap().short_name();
+    let spare = catalogue
         .get("wheels.road-alloy.entry")
         .unwrap()
         .short_name();
@@ -416,7 +420,7 @@ fn press(app: &mut App, button: &str) -> bool {
         BlockView::Pictures { group, cards, .. } => cards
             .into_iter()
             .find(|c| match button {
-                "Buy" => c.tone == Tone::Price,
+                "Buy" => c.name == buy,
                 "Sell" => c.name == spare,
                 _ => false,
             })
@@ -480,6 +484,10 @@ fn at_the_wheels(button: &str) -> (App, WebWorkshop, AccountWorkshop) {
     } else {
         "my-bikes"
     };
+    // As on the glasses page, let the initial sign-in finish before
+    // opening the part page. Opening the garage refreshes it once more.
+    ws.lock().synced_ok(state.clone(), 5);
+    frames(&mut app, 5);
     run(&mut app, &format!("workshop.page {page}"));
     frames(&mut app, 60);
     ws.lock().synced_ok(state.clone(), 5);
@@ -495,7 +503,14 @@ fn at_the_wheels(button: &str) -> (App, WebWorkshop, AccountWorkshop) {
 fn signed_in_a_lost_answer_never_pays_twice() {
     for button in ["Buy", "Sell", "Repair"] {
         let (mut app, ws, before) = at_the_wheels(button);
-        assert!(press(&mut app, button), "nothing to press: {button}");
+        let press_button = |app: &mut App| {
+            assert!(
+                press(app, button),
+                "nothing to press: {button} on {}",
+                state_of(app)["page"]
+            );
+        };
+        press_button(&mut app);
         for _ in 0..600 {
             app.update();
             if !ws.lock().acting {
@@ -513,7 +528,7 @@ fn signed_in_a_lost_answer_never_pays_twice() {
         assert_eq!(ws.lock().keys.len(), 3, "{button}: sent while offline");
         ws.lock().synced_ok(before.clone(), 7);
         frames(&mut app, 3);
-        assert!(press(&mut app, button));
+        press_button(&mut app);
         let (keys, sent) = {
             let i = ws.lock();
             (i.keys.clone(), i.sent.clone())
@@ -527,7 +542,7 @@ fn signed_in_a_lost_answer_never_pays_twice() {
         ws.lock()
             .acted("acc-ada", &key, Err((false, "closed".into())), 8);
         frames(&mut app, 3);
-        assert!(press(&mut app, button));
+        press_button(&mut app);
         let answer = ocw_account_api::workshop::ActionAnswer {
             message: "Done".into(),
             hearts: 3500,
@@ -542,7 +557,7 @@ fn signed_in_a_lost_answer_never_pays_twice() {
         ws.lock().acted("acc-ada", &key, Ok(answer), 9);
         frames(&mut app, 3);
         assert_eq!(state_of(&app)["wallet"]["balance"], 3500, "{button}");
-        assert!(press(&mut app, button));
+        press_button(&mut app);
         let keys = ws.lock().keys.clone();
         assert_eq!(keys.len(), 6, "{button}");
         assert!(
