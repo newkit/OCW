@@ -22,6 +22,7 @@
 //! Pure and wasm-safe: no clock, no I/O; callers pass the time.
 
 pub mod offline;
+pub mod once;
 pub mod plausibility;
 // The rider's portrait (spec 9.2.1 P1 – P4).
 pub mod portrait;

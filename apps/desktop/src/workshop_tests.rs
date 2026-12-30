@@ -2097,6 +2097,200 @@ fn signed_in_the_workshop_is_the_accounts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Regression (paid twice): the answer to a repair, a purchase or a sale is
+/// lost on the way. The app asks again with the same key, and after it gave
+/// up so does the same button: booked once. Pressed on purpose afterwards,
+/// it is another one.
+#[test]
+fn signed_in_a_lost_answer_never_pays_twice() {
+    use ocw_account_api::workshop::Reason;
+    use ocw_test_issuer::Fault::{AnswerLost, Refused, RequestLost};
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("ocw-ws-lost-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    fn browser(url: &str) -> Result<(), String> {
+        let url = url.to_owned();
+        std::thread::spawn(move || {
+            let _ = ocw_test_issuer::TestBrowser::new().open(&url);
+        });
+        Ok(())
+    }
+    let mut app = app();
+    app.init_resource::<ocw_ui::menu::AccountMenu>()
+        .add_plugins(crate::account::AccountPlugin {
+            issuer: Some(dev.issuer.clone()),
+            file: Some(dir.join("account.json")),
+            open_url: Some(browser),
+            data_dir: Some(dir.clone()),
+        });
+    let wait = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
+        for _ in 0..600 {
+            app.update();
+            if done(app) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("timed out waiting for {what}");
+    };
+    // (online, nothing on its way)
+    let idle = |a: &App| {
+        let s = a.world().resource::<WorkshopState>();
+        s.wallet.account.as_ref().is_some_and(|v| v.online) && !s.waiting()
+    };
+    // The workshop left and opened again fetches the garage. (The app
+    // starts in it.)
+    let fetch = |app: &mut App| {
+        run(app, "workshop close");
+        wait(app, "the workshop left", &|a| !view(a).open);
+        // (Leaving it opens the menu.)
+        frames(app, 5);
+        run(app, "menu close");
+        run(app, "workshop open");
+        wait(app, "the garage", &idle);
+    };
+    let to_the_wheels = |app: &mut App| {
+        tap(app, KeyCode::Enter);
+        frames(app, 45);
+        let wheels = ocw_assets::bikes::HOTSPOT_SLOTS
+            .iter()
+            .position(|s| *s == "wheels")
+            .unwrap();
+        for _ in ocw_assets::bikes::HOTSPOT_SLOTS {
+            if scene(app).hotspot == wheels {
+                break;
+            }
+            tap(app, KeyCode::KeyE);
+        }
+        let w = scene(app);
+        assert_eq!(w.hotspot, wheels, "the wheels, from {:?}", w.view());
+        tap(app, KeyCode::Enter);
+        frames(app, 45);
+    };
+    let press = |app: &mut App, button: &str| {
+        let click = |app: &mut App, e| {
+            app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
+            frames(app, 3);
+        };
+        let cat = ocw_assets::shipped::catalogue();
+        let entry = &cat.get("wheels.road-alloy.entry").unwrap().name;
+        for row in 0..view(app).picker.expect("the wheels' tiles").rows.len() {
+            click(app, WorkshopPointerEvent::RowClick(row));
+            let Some(d) = view(app).picker.and_then(|p| p.dialog) else {
+                continue;
+            };
+            if let Some(i) = d.buttons.iter().position(|b| b.starts_with(button))
+                && (button != "Buy" || d.title.contains(entry.as_str()))
+            {
+                click(app, WorkshopPointerEvent::Button(i));
+                return;
+            }
+            tap(app, KeyCode::Escape);
+        }
+        panic!("no button {button}");
+    };
+    let booked = |r: Reason| dev.with_garage(|_, l| l.iter().filter(|e| e.reason == r).count());
+    let hearts_left = || dev.with_garage(|_, l| l.iter().map(|e| e.delta).sum::<i64>());
+    let damaged = |a: &App| {
+        let s = a.world().resource::<WorkshopState>();
+        !s.wallet
+            .get("Rider")
+            .unwrap()
+            .active_bike()
+            .damaged()
+            .is_empty()
+    };
+    let lines = |a: &App, what: &str| {
+        let log = a.world().resource::<ConsoleState>().log();
+        log.iter().filter(|l| l.contains(what)).count()
+    };
+    let gave_up = "workshop: No answer from your account";
+    // The road bike on the stand, its front wheel broken by a ride.
+    let damage = || {
+        dev.with_garage(|g, _| {
+            let road = g.bikes.iter().find(|b| b.profile == "road").unwrap();
+            g.active = road.id.clone();
+            let b = g.bike_mut(&g.active.clone()).unwrap();
+            b.condition.insert("front_wheel".into(), 600);
+        });
+    };
+    run(&mut app, "account signin google");
+    wait(&mut app, "the account's workshop", &idle);
+    for (button, reason) in [
+        ("Repair", Reason::Repair),
+        ("Buy", Reason::Purchase),
+        ("Sell", Reason::Sale),
+    ] {
+        let ready = |app: &mut App| {
+            if reason == Reason::Repair {
+                damage();
+            }
+            fetch(app);
+            if reason == Reason::Repair {
+                wait(app, "the damage", &damaged);
+            }
+            to_the_wheels(app);
+        };
+        // Booked, the answer lost: the app asks again by itself.
+        ready(&mut app);
+        let before = hearts_left();
+        dev.workshop_keys();
+        dev.workshop_faults([AnswerLost]);
+        press(&mut app, button);
+        wait(&mut app, "the answer", &|a| idle(a) && balance(a) != before);
+        let keys = dev.workshop_keys();
+        assert!(keys.len() == 2 && keys[0] == keys[1], "{button}: {keys:?}");
+        assert_eq!(booked(reason), 1, "{button}: booked twice");
+        assert_eq!(balance(&app), hearts_left(), "{button}");
+        // Another one on purpose, and nothing arrives: the app gives up,
+        // the garage shows nothing done, the rider presses again.
+        ready(&mut app);
+        let before = hearts_left();
+        dev.workshop_faults([RequestLost, RequestLost, RequestLost]);
+        press(&mut app, button);
+        let had = lines(&app, gave_up);
+        wait(&mut app, "giving up", &|a| {
+            idle(a) && lines(a, gave_up) > had
+        });
+        assert_eq!((booked(reason), hearts_left()), (1, before), "{button}");
+        fetch(&mut app);
+        to_the_wheels(&mut app);
+        press(&mut app, button);
+        wait(&mut app, "the second one", &|a| {
+            idle(a) && balance(a) != before
+        });
+        let again = dev.workshop_keys();
+        assert!(
+            again.len() == 4 && again.iter().all(|k| *k == again[0]),
+            "{button}: {again:?}"
+        );
+        assert_ne!(again[0], keys[0], "{button}: another one, another key");
+        assert_eq!(booked(reason), 2, "{button}");
+        assert_eq!(balance(&app), hearts_left(), "{button}");
+    }
+    // Refused: the next try is a new one.
+    fetch(&mut app);
+    to_the_wheels(&mut app);
+    let before = hearts_left();
+    dev.workshop_faults([Refused("The workshop is closed.".into())]);
+    press(&mut app, "Buy");
+    wait(&mut app, "the refusal", &|a| {
+        idle(a) && lines(a, "The workshop is closed.") > 0
+    });
+    assert_eq!((booked(Reason::Purchase), hearts_left()), (2, before));
+    fetch(&mut app);
+    to_the_wheels(&mut app);
+    press(&mut app, "Buy");
+    wait(&mut app, "the purchase", &|a| {
+        idle(a) && balance(a) != before
+    });
+    let keys = dev.workshop_keys();
+    assert!(keys.len() == 2 && keys[0] != keys[1], "{keys:?}");
+    assert_eq!(booked(Reason::Purchase), 3);
+    run(&mut app, "account signout");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Opens the dressing room's tab named `slot` (any section) by clicks.
 fn open_slot(app: &mut App, slot: &str) {
     let n = view(app).tabs.expect("the tabs").sections.len();

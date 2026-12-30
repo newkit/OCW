@@ -77,7 +77,9 @@ impl AuthClient {
             device_client_id: ocw_auth::CLIENT_KIOSK.to_owned(),
             agent: ureq::Agent::config_builder()
                 .http_status_as_error(false)
-                .timeout_global(Some(Duration::from_secs(20)))
+                .timeout_global(Some(Duration::from_secs(
+                    ocw_account_api::once::ANSWER_S.into(),
+                )))
                 .build()
                 .into(),
             discovery: None,
