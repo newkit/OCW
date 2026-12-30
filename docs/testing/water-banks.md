@@ -35,9 +35,11 @@ The near ground textures and distant colour map must lose the coarse
 stripe under a stream while retaining real water areas. Check two
 equally narrow lines on one tile. One runs through a wider mapped
 riverbed and one crosses a meadow. The meadow should show through up
-to the stream bank. The river should keep its full bed and the pond
-on the same tile should keep its water level. The [GPU test](water-current.md)
-also checks the rendered join.
+to the stream bank. The river should keep its full bed, even where
+its line follows a diagonal or runs close to one bank. Look for a
+stripe of meadow in the middle or along one side of the water.
+The pond on the same tile should keep its water level. The
+[GPU test](water-current.md) also checks the rendered join.
 
 ## Local desktop ride
 

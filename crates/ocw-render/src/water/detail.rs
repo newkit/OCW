@@ -92,7 +92,11 @@ pub(crate) fn bank_colours(
         }
     }
     if let Some(lines) = lines
-        && lines.iter().any(|l| l.width_m < 8.)
+        && let Some(width_m) = lines
+            .iter()
+            .map(|l| l.width_m)
+            .filter(|&w| w < 8.)
+            .reduce(f32::max)
     {
         // A narrow line can also run through a much wider mapped
         // river (the Gran Valira). Keep the riverbed wherever water
@@ -107,19 +111,38 @@ pub(crate) fn bank_colours(
                 marked.push((c, r));
             }
         });
+        // A diagonal can have the line's own cells on all four sides.
+        // On an asymmetric bed only one side of the line touches the
+        // wider water. Find these contacts before protecting the rest of
+        // the cross-section, so the protection never spreads downstream.
         let beyond = |c: u32, r: u32| {
             let i = (r * cells + c) as usize;
             lu.classes[i] == LandClass::Water && !ribbon[i]
         };
-        for (c, r) in marked {
+        let mut contacts = Vec::new();
+        for &(c, r) in &marked {
             if (c > 0 && beyond(c - 1, r))
                 || (c + 1 < cells && beyond(c + 1, r))
                 || (r > 0 && beyond(c, r - 1))
                 || (r + 1 < cells && beyond(c, r + 1))
             {
-                continue;
+                contacts.push((c, r));
             }
-            restore(c, r, false);
+        }
+        // Even a very thin line can cover two cells (see stream_cells).
+        let width = (width_m * cells as f32 / pkg.tile_size_m).ceil().max(2.) as u32;
+        let d = (width - 1).min(cells - 1);
+        for (c, r) in contacts {
+            let left = c.saturating_sub(d);
+            let right = (c + d).min(cells - 1);
+            for z in r.saturating_sub(d)..=(r + d).min(cells - 1) {
+                ribbon[(z * cells + left) as usize..=(z * cells + right) as usize].fill(false);
+            }
+        }
+        for (c, r) in marked {
+            if ribbon[(r * cells + c) as usize] {
+                restore(c, r, false);
+            }
         }
     }
     dry

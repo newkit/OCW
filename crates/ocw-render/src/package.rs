@@ -4658,6 +4658,51 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_line_inside_a_diagonal_or_offset_river_keeps_the_whole_bed() {
+        use ocw_world::water_lines::{WaterLine, WaterLines};
+        let key = TileKey { x: 0, z: 0 };
+        for diagonal in [false, true] {
+            let mut p = landuse_package();
+            // The line either hugs the east bank or follows a diagonal.
+            // In both cases its middle can be two cells from the first
+            // water cell outside the line's own rasterised width.
+            let line = WaterLine {
+                width_m: 2.,
+                points: [5., 95.]
+                    .map(|z| [if diagonal { z } else { 50. }, 1., z, 2.])
+                    .into(),
+            };
+            p.look.water_lines = Some(WaterLines::from_lines(&[line], 100.));
+            let lu = p.landuse.as_mut().unwrap().tiles.get_mut(&key).unwrap();
+            lu.water.clear();
+            lu.classes.fill(LandClass::Meadow);
+            for r in 1..19 {
+                for c in 1_usize..19 {
+                    let bed = if diagonal {
+                        c.abs_diff(r) <= 2
+                    } else {
+                        (7..=10).contains(&c)
+                    };
+                    if bed {
+                        lu.classes[r * 20 + c] = LandClass::Water;
+                    }
+                }
+            }
+            let (lu, cells) = tile_landuse(&p, key).unwrap();
+            let banks = crate::water::detail::bank_colours(&p, key, None, lu, cells);
+            let classes = &banks.as_ref().unwrap_or(lu).classes;
+            for r in 4..16 {
+                let c = if diagonal { r } else { 10 };
+                assert_eq!(
+                    classes[r * 20 + c],
+                    LandClass::Water,
+                    "row {r}, diagonal {diagonal}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn detailed_water_and_its_bed_replace_both_fallbacks_together() {
         use ocw_world::water_detail::{Cell, Face, Surface, Vertex, WaterTile};
         use ocw_world::water_lines::{WaterLine, WaterLines};
