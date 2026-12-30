@@ -944,7 +944,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 71] = [
+const KEYS: [&str; 72] = [
     "clear.detail",
     "clear.tunnel.other",
     "plants.on_road",
