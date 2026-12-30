@@ -45,7 +45,10 @@ the build findings and the reported counts of ponds, runs, spans,
 unsolved inputs and rejected candidates. The line `water detail:` gives
 the kilometres with a bed and those left plain by reason, and
 `build.water-detail.tsv` lists every stretch left plain with its way,
-reason, length and place. Byte counts in the builder
+reason, length and place. It also counts the breaks under 25 m inside a
+stream by reason, the breaks that keep the stream's colour (up to 40 m,
+also over a tile border) and the ponds left plain because they would stand
+more than 1 m above the ground. Byte counts in the builder
 report are before compression. Compare the sizes of the actual tiles too.
 
 To check the old reader, cut both intermediate results with an unmodified
