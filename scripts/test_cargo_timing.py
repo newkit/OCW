@@ -45,6 +45,9 @@ class Shim(unittest.TestCase):
     def cargo(self, *args, **env):
         e = dict(os.environ, PATH=f"{SHIM_DIR}:{self.tmp.name}/bin:{os.environ['PATH']}", FAKE_LOG=str(self.log))
         e.pop("OCW_TIMINGS", None)
+        # The fake writes under work/target. The shim also unlinks a
+        # previous report there, so never let it use the caller's target.
+        e.pop("CARGO_TARGET_DIR", None)
         e.update(env)
         return subprocess.run(["cargo", *args], cwd=self.work, env=e, capture_output=True, text=True)
 
