@@ -30,13 +30,16 @@ fn centre(p: [f32; 4]) -> [f64; 2] {
     [p[0], p[2]].map(f64::from)
 }
 
+/// A mapped course without a fit, and why.
+type Unfitted = (Vec<[f64; 2]>, Exception);
+
 pub(super) struct Sources {
     reaches: Vec<Reach>,
     ways: BTreeMap<Key, Option<i64>>,
     // Spatial index of fitted sections of each way.
     sections: BTreeMap<(i64, i32, i32), Vec<(usize, usize)>>,
     /// The mapped course of the reaches without a fit, by way.
-    unsolved: BTreeMap<i64, Vec<(Vec<[f64; 2]>, Exception)>>,
+    unsolved: BTreeMap<i64, Vec<Unfitted>>,
 }
 
 fn bucket([x, z]: [f64; 2]) -> (i32, i32) {
