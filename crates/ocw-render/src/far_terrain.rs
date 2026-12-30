@@ -324,20 +324,26 @@ pub fn far_tile_arrays(pkg: &WorldPackage, tile: &Tile, look: &TileLook, keep: K
     let o = tile.key.origin(size);
     let h =
         |i: usize, k: usize| tile.heights[(k * stride).min(n - 1) * n + (i * stride).min(n - 1)];
-    let landuse = tile_landuse(pkg, tile.key);
+    // (A pond that dried up is land here too.)
+    let landuse = tile_landuse(pkg, tile.key).map(|(lu, n)| {
+        (
+            ocw_world::looks::ground_map::ground_classes(pkg, tile, lu, n),
+            n,
+        )
+    });
     let forest = ocw_world::trees::tile_forest(pkg, tile.key);
     // The tile's seasonal satellite map, as on the near tiles' colour maps
     // (spec 14 Phase 8 T3; v6.58: the far ground looks like what is there).
     let satellite = crate::package::SatelliteMap::of_tile(pkg, tile.key, &look.season_weights);
     let point = |i: usize, k: usize, a: usize, b: usize| -> Option<FarPoint> {
-        let (lu, cells) = landuse?;
+        let (classes, cells) = landuse.as_ref()?;
         // The 4 × 4 points over the far cell.
-        let (cells, cs) = (cells as usize, size / f64::from(cells));
+        let (cells, cs) = (*cells as usize, size / f64::from(*cells));
         let x = (i as f64 + (a as f64 + 0.5) / 4.0 - 0.5) * s;
         let z = (k as f64 + (b as f64 + 0.5) / 4.0 - 0.5) * s;
         let c = ((x / cs).floor().max(0.0) as usize).min(cells - 1);
         let r = ((z / cs).floor().max(0.0) as usize).min(cells - 1);
-        let class = lu.classes[r * cells + c];
+        let class = classes[r * cells + c];
         // The measured forest (spec §14 Phase 8 T3).
         let measured = forest.and_then(|(f, n)| f.at(tile.key, size, n, o[0] + x, o[1] + z));
         let (u, v) = ((x / size).clamp(0.0, 1.0), (z / size).clamp(0.0, 1.0));
@@ -1730,7 +1736,7 @@ mod tests {
         let mut p = package(1);
         let key = TileKey { x: 0, z: 0 };
         let cells = 200usize;
-        let classes = (0..cells * cells)
+        let classes: Vec<_> = (0..cells * cells)
             .map(|j| {
                 if j % cells < 100 {
                     LandClass::Forest
@@ -1745,10 +1751,15 @@ mod tests {
                 key,
                 LandUseTile {
                     classes,
-                    water: vec![(5, 0.0)],
+                    water: (0..101 * 101u32)
+                        .filter(|j| j % 101 >= 50)
+                        .map(|j| (j, 0.0))
+                        .collect(),
                 },
             )]),
         });
+        // (Under the water: dry cells are land, `ground_classes`.)
+        p.tiles.get_mut(&key).unwrap().heights.fill(-2.0);
         assert!(has_sea(&p));
         let m = far_tile_arrays(&p, &p.tiles[&key], &TileLook::default(), None);
         let water = linear(land_colour(LandClass::Water));

@@ -417,6 +417,53 @@ pub struct PackageTunnel {
     /// The package draws the open and gallery stretches' road as strips
     /// (stored sections, `ocw_world::tunnels::surface_strips`).
     pub roads_drawn: bool,
+    /// The clear rooms of the ways beside it, that nothing of it stands in
+    /// ([`crate::tunnel_clear`]).
+    pub rooms: crate::tunnel_clear::Rooms,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Draws every tunnel as if it were alone, as before 2026-12-29: what the
+    /// gates have to find.
+    pub(crate) static AS_IF_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The corner between two samples of an axis where the road turns more than
+/// 20 and at most 120 degrees between them, its cross-section along the
+/// middle of the turn.
+fn corner(
+    a: &ocw_world::tunnels::AxisSample,
+    b: &ocw_world::tunnels::AxisSample,
+    at: &crate::tunnel_mesh::AxisPoint,
+) -> Option<crate::tunnel_mesh::AxisPoint> {
+    let (u, v) = (a.dir, b.dir);
+    let cos = u[0] * v[0] + u[1] * v[1];
+    if !(-0.5..0.94).contains(&cos) {
+        return None;
+    }
+    // Where the line on from `a` meets the line back from `b`.
+    let sin = u[0] * v[1] - u[1] * v[0];
+    let d = [b.p[0] - a.p[0], b.p[1] - a.p[1]];
+    let on = (d[0] * v[1] - d[1] * v[0]) / sin;
+    let back = (d[1] * u[0] - d[0] * u[1]) / sin;
+    let len = b.s - a.s;
+    if on < 0.05 || back < 0.05 || (on + back - len).abs() > 0.05 {
+        return None;
+    }
+    let right = |d: [f64; 2]| Vec2::new(-d[1] as f32, d[0] as f32);
+    let mid = (right(u) + right(v)).normalize_or_zero();
+    let y = (a.road_y + (b.road_y - a.road_y) * on / len) as f32;
+    Some(crate::tunnel_mesh::AxisPoint {
+        s: a.s + on,
+        pos: Vec3::new(
+            (a.p[0] + u[0] * on) as f32,
+            y + crate::ROAD_SURFACE_LIFT_M,
+            (a.p[1] + u[1] * on) as f32,
+        ),
+        right: mid / mid.dot(right(u)),
+        ..*at
+    })
 }
 
 /// Whether a tunnel's ends (its axis' first and last sample) are mouths;
@@ -442,6 +489,18 @@ impl PackageTunnel {
     pub fn of(
         pkg: &ocw_world::WorldPackage,
         g: &ocw_world::graph::RoadGraph,
+        i: u32,
+        next: [Option<ocw_world::tunnels::mouth::Next>; 2],
+    ) -> Option<Self> {
+        let nearby = crate::tunnel_clear::Nearby::new(pkg, g, &[(i, next)].into());
+        Self::beside(pkg, g, &nearby, i, next)
+    }
+
+    /// [`Self::of`] for one of many: with what lies beside all of them.
+    pub fn beside(
+        pkg: &ocw_world::WorldPackage,
+        g: &ocw_world::graph::RoadGraph,
+        nearby: &crate::tunnel_clear::Nearby<'_>,
         i: u32,
         next: [Option<ocw_world::tunnels::mouth::Next>; 2],
     ) -> Option<Self> {
@@ -488,6 +547,7 @@ impl PackageTunnel {
             width: e.width_m,
             lanes: tn::lamp_lanes(e.class, e.width_m, tagged),
             roads_drawn: stored.is_some_and(|t| t.edges.contains_key(&e.id.0)),
+            rooms: crate::tunnel_clear::rooms(nearby, i, next),
         })
     }
 
@@ -506,6 +566,7 @@ impl PackageTunnel {
             x.0 = f.apply(x.0);
         }
         self.joins = self.joins.map(|d| d.map(|d| f.turn(d)));
+        self.rooms = self.rooms.framed(f);
         self
     }
 
@@ -536,10 +597,65 @@ impl PackageTunnel {
                 p.right = mid / cos;
             }
         }
+        // At a sharp corner the lining goes round it with a mitre: from one
+        // sample to the next its outer wall cut across the lane (Andorra,
+        // way 308706383).
+        for i in (1..self.samples.len()).rev() {
+            if let Some(corner) = corner(&self.samples[i - 1], &self.samples[i], &axis[i - 1]) {
+                axis.insert(i, corner);
+            }
+        }
         axis
     }
 
+    /// Its meshes, cut out of the clear rooms of the ways beside it: a
+    /// tunnel that splits is one cave, and no frame stands on the lane of
+    /// the other one.
     pub fn meshes(&self, seed: u64) -> crate::tunnel_mesh::TunnelMeshes {
+        use crate::tunnel_clear::{Cutter, HUNG_M, Keep};
+        let mut out = self.whole_meshes(seed);
+        if self.rooms.is_empty() {
+            return out;
+        }
+        #[cfg(test)]
+        if AS_IF_ALONE.get() {
+            return out;
+        }
+        let own = self.carriageway();
+        let lanes = self.rooms.roads();
+        let strips = Cutter::new(&self.rooms.own, 0.0);
+        let (cut, hung) = (self.rooms.cutter(0.0), self.rooms.cutter(HUNG_M));
+        for m in [&mut out.tube, &mut out.lit] {
+            cut.cut_mesh(m, Some(&strips), &|t| match own.is_floor(t) {
+                true => Keep::Floor {
+                    lanes: &lanes,
+                    own: &own.over,
+                    strips: &strips,
+                },
+                false => Keep::Nothing,
+            });
+        }
+        // The holes that roads close over it cut into its roof.
+        let lids = self.rooms.lids(&self.samples, &self.sections);
+        if !lids.is_empty() {
+            let mut m = crate::tunnel_mesh::concrete_faces(&lids);
+            own.clear.cut_mesh(&mut m, None, &|_| Keep::Nothing);
+            cut.cut_mesh(&mut m, None, &|_| Keep::Nothing);
+            out.lit.append(m);
+        }
+        for m in [&mut out.fittings, &mut out.glow] {
+            hung.cut_mesh(m, None, &|_| Keep::Nothing);
+        }
+        out
+    }
+
+    /// The road its floor carries.
+    pub(crate) fn carriageway(&self) -> crate::tunnel_clear::OwnRoad {
+        crate::tunnel_clear::OwnRoad::of(self)
+    }
+
+    /// Its meshes as if it were alone.
+    pub(crate) fn whole_meshes(&self, seed: u64) -> crate::tunnel_mesh::TunnelMeshes {
         crate::tunnel_mesh::tunnel_meshes_at(
             &self.axis(),
             &self.sections,
@@ -831,8 +947,10 @@ fn package_tunnels_near(
             continue;
         }
         let mut junctions = None;
-        for (ei, next) in ocw_world::tunnels::mouth::goes_on(g, &near) {
-            let Some(t) = PackageTunnel::of(pkg, g, ei, next) else {
+        let near = ocw_world::tunnels::mouth::goes_on(g, &near);
+        let nearby = crate::tunnel_clear::Nearby::new(pkg, g, &near);
+        for (ei, next) in near {
+            let Some(t) = PackageTunnel::beside(pkg, g, &nearby, ei, next) else {
                 continue;
             };
             // Roads crossing over its open stretches: with stored sections

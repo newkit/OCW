@@ -1843,7 +1843,7 @@ pub(crate) fn push_up(m: &mut MeshArrays, t: [u32; 3]) {
 /// A patch's painted islands (spec 4.8.10 R11, W2c (2)): islands narrower
 /// than a metre are paved over (`Patch::painted`) and drawn as an overlay
 /// on the surface – a solid edge line along their outline and diagonal
-/// hatching inside, no kerb and no fill.
+/// hatching inside, no kerb and no fill ([`paint_island`]).
 pub fn painted_islands(m: &mut MeshArrays, p: &Patch, ctx: &RoadContext<'_>) {
     if p.painted.is_empty() {
         return;
@@ -1853,52 +1853,96 @@ pub fn painted_islands(m: &mut MeshArrays, p: &Patch, ctx: &RoadContext<'_>) {
     let c = [p.centre[0], p.centre[2]];
     let at = |q: [f64; 2]| {
         let h = p.height_at(q).unwrap_or_else(|| p.field(q));
-        Vec3::new(q[0] as f32, h as f32 + lift, q[1] as f32)
+        Some(Vec3::new(q[0] as f32, h as f32 + lift, q[1] as f32))
     };
-    for t in p.painted_triangles() {
-        let base = m.positions.len() as u32;
-        for q in t {
-            vertex(
-                m,
-                at(q),
-                colour,
-                1.0,
-                [(q[0] - c[0]) as f32, (q[1] - c[1]) as f32],
-                [code_b(0, Kind::Crossing, 0), HATCH_CODE],
-            );
-        }
-        push_up(m, [base, base + 1, base + 2]);
-    }
-    // The edge line: solid paint (a disc's code at its centre, radius 1).
     for l in &p.painted {
-        let n = l.len();
-        for k in 0..n {
-            let (a, b) = (l[k], l[(k + 1) % n]);
-            let d = [b[0] - a[0], b[1] - a[1]];
-            let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
-            if len < 1e-4 {
-                continue;
+        paint_island(m, l, c, colour, &at);
+    }
+}
+
+/// A gap between two carriageways narrower than this on average is no island
+/// but where they do not quite touch (m): it is paved and nothing is painted
+/// on it. Its edge lines, wider than the gap and a chain of short pieces with
+/// it, were a torn white line between the carriageways (Andorra la Vella,
+/// Avinguda de Tarragona, 2026-12-28).
+pub const PAINTED_LEAST_M: f64 = 0.5;
+
+/// The mean width of a closed line: its area over half its length (m).
+fn mean_width(ring: &[[f64; 2]]) -> f64 {
+    let n = ring.len();
+    let (mut a, mut l) = (0.0, 0.0);
+    for k in 0..n {
+        let (p, q) = (ring[k], ring[(k + 1) % n]);
+        a += p[0] * q[1] - q[0] * p[1];
+        l += (q[0] - p[0]).hypot(q[1] - p[1]);
+    }
+    a.abs() / l.max(1e-9)
+}
+
+/// Paints one island (`ring`) of a junction surface or place on its surface
+/// (`at`): the hatching, and a solid line along its edge that stays inside
+/// it where it is narrow. `c`: the surface's centre, the hatching's origin.
+pub(crate) fn paint_island(
+    m: &mut MeshArrays,
+    ring: &[[f64; 2]],
+    c: [f64; 2],
+    colour: [f32; 3],
+    at: &dyn Fn([f64; 2]) -> Option<Vec3>,
+) {
+    if ring.len() < 3 || mean_width(ring) < PAINTED_LEAST_M {
+        return;
+    }
+    // (The union's rings are counterclockwise; a stored one may not be.)
+    let area: f64 = (0..ring.len())
+        .map(|k| (ring[k], ring[(k + 1) % ring.len()]))
+        .map(|(p, q)| p[0] * q[1] - q[0] * p[1])
+        .sum();
+    let mut l = ring.to_vec();
+    if area < 0.0 {
+        l.reverse();
+    }
+    let tris = ocw_world::junction::place::painted_triangles(&l);
+    let mut put = |poly: &[[f64; 2]], hatch: bool| {
+        let Some(ps) = poly.iter().map(|&q| at(q)).collect::<Option<Vec<Vec3>>>() else {
+            return;
+        };
+        let base = m.positions.len() as u32;
+        for (q, p) in poly.iter().zip(ps) {
+            let (uv, code) = match hatch {
+                true => ([(q[0] - c[0]) as f32, (q[1] - c[1]) as f32], HATCH_CODE),
+                // Solid paint: a disc's code at its centre.
+                false => ([0.0, 0.0], MINI_DISC_CODE),
+            };
+            let code = [code_b(0, Kind::Crossing, 0), code];
+            vertex(m, p, colour, 1.0, uv, code);
+        }
+        for k in 1..poly.len() as u32 - 1 {
+            push_up(m, [base, base + k, base + k + 1]);
+        }
+    };
+    for t in &tris {
+        put(t, true);
+    }
+    let v = |q: [f64; 2]| bevy::math::DVec2::from(q);
+    for k in 0..l.len() {
+        let (a, b) = (v(l[k]), v(l[(k + 1) % l.len()]));
+        let len = a.distance(b);
+        if len < 1e-4 {
+            continue;
+        }
+        // Counterclockwise: the island lies on the left.
+        let inward = (b - a).perp() / len * ISLAND_LINE_M;
+        let line = [a, b, b + inward, a + inward];
+        for t in &tris {
+            // (`one_surface::common` walks its loop the other way round.)
+            let mut t = t.map(v);
+            if (t[1] - t[0]).perp_dot(t[2] - t[0]) > 0.0 {
+                t.swap(1, 2);
             }
-            // Counter-clockwise: the island lies on the left.
-            let inward = [-d[1] / len * ISLAND_LINE_M, d[0] / len * ISLAND_LINE_M];
-            let base = m.positions.len() as u32;
-            for q in [
-                a,
-                b,
-                [b[0] + inward[0], b[1] + inward[1]],
-                [a[0] + inward[0], a[1] + inward[1]],
-            ] {
-                vertex(
-                    m,
-                    at(q),
-                    colour,
-                    1.0,
-                    [0.0, 0.0],
-                    [code_b(0, Kind::Crossing, 0), MINI_DISC_CODE],
-                );
+            if let Some(q) = crate::one_surface::common(&line, &t) {
+                let q: Vec<[f64; 2]> = q.into_iter().map(|q| q.to_array()).collect();
+                put(&q, false);
             }
-            push_up(m, [base, base + 1, base + 2]);
-            push_up(m, [base, base + 2, base + 3]);
         }
     }
 }
