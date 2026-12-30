@@ -125,7 +125,11 @@ impl Open {
     pub fn commands(self) -> &'static [&'static str] {
         match self {
             Self::Workshop => &["workshop.ride_window off", "workshop open"],
-            Self::Mirror => &["workshop.ride_window off", "workshop.dress character"],
+            Self::Mirror => &[
+                "workshop.ride_window off",
+                "workshop open",
+                "workshop mirror",
+            ],
         }
     }
 }
@@ -291,7 +295,15 @@ impl Plugin for WorkshopAppPlugin {
         )
         .add_systems(
             Update,
-            (page_console, back_to_the_menu, leave_to_return, open_page),
+            (
+                // (Before the lines run: between the menu's own and its
+                // turn no other line can slip in.)
+                (page_console, back_to_the_menu)
+                    .chain()
+                    .before(ocw_render::console::RunConsoleLines),
+                leave_to_return,
+                open_page,
+            ),
         )
         .add_systems(Last, publish);
     }
@@ -346,7 +358,9 @@ fn back_to_the_menu(
     }
     let shown =
         workshop.is_some_and(|w| w.scene.is_some()) || menu.is_some_and(|m| m.menu.is_open());
-    if shown {
+    // (A line that waits may open the scene in this very frame: the menu
+    // would lie over it.)
+    if shown || !console.is_idle() {
         *frames = 0;
         return;
     }
@@ -386,8 +400,8 @@ pub fn state_json() -> String {
     STATE_JSON.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
-/// The app's state: the scene (open, which view, the dressing room's tab,
-/// the hotspots on the window), the rider and its look, the wallet
+/// The app's state: the scene (open, which view, the
+/// parts of the bike or the rider on the window), the rider and its look, the wallet
 /// (balance, account or local, the bikes, the worn kit), the account, the
 /// menu and the console's last lines – for the browser test and the page.
 pub fn state(world: &World) -> serde_json::Value {
@@ -402,24 +416,15 @@ pub fn state(world: &World) -> serde_json::Value {
         "open": ws.is_some_and(|s| s.scene.is_some()),
         "view": ws.and_then(|s| s.scene.as_ref()).map(|s| format!("{:?}", s.view())),
         "connecting": ws.is_some_and(|s| s.connecting),
-        "tabs": view.and_then(|v| v.tabs.as_ref()).map(|t| serde_json::json!({
-            "section": t.sections.get(t.section),
-            "slot": t.slots.get(t.slot),
-            "open": t.open,
-        })),
-        "hotspots": view.map(|v| v.hotspots.iter().map(|h| serde_json::json!({
-            "label": h.label,
-            "at": h.screen.map(|p| [p.x, p.y]),
+        "parts": view.map(|v| v.parts.iter().map(|p| serde_json::json!({
+            "label": p.label,
+            "at": p.screen.map(|p| [p.x, p.y]),
         })).collect::<Vec<_>>()),
-        // The open picker's rows and what a press can hit now (name →
+        // The open page of the panel (4T); what a press can hit now (name →
         // left, top, width, height in window logical px).
-        "picker": view.and_then(|v| v.picker.as_ref()).map(|p| serde_json::json!({
-            "title": p.title,
-            "rows": p.rows.iter().map(|r| [&r.left, &r.right]).collect::<Vec<_>>(),
-            "focus": p.focus,
-        })),
+        "page": view.and_then(ocw_ui::workshop::page_json),
         "targets": world
-            .get_resource::<ocw_render::workshop::WorkshopMarkersDrawn>()
+            .get_resource::<ocw_render::workshop::WorkshopDrawn>()
             .map(|d| d.targets.iter().cloned().collect::<std::collections::BTreeMap<_, _>>()),
         "shown_number": view
             .and_then(|v| v.rider.as_ref())

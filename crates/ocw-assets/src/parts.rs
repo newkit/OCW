@@ -273,6 +273,8 @@ pub struct Part {
     pub tier: Tier,
     /// Generic English name, no brand.
     pub name: String,
+    /// The name under the workshop's small pictures ([`Part::short_name`]).
+    pub short: Option<String>,
     /// `ceil(median EUR)` of the sources; 0 for base parts.
     pub hearts: u32,
     /// Typical weight (pairs for wheels, tyres, pedals).
@@ -314,6 +316,12 @@ impl Part {
     pub fn is_base(&self) -> bool {
         self.tier == Tier::Base
     }
+
+    /// "Thermal" for "Long-sleeve thermal jersey": where the page says
+    /// already what it is (spec 14 Phase 4, 4T).
+    pub fn short_name(&self) -> &str {
+        self.short.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Deserialize)]
@@ -323,6 +331,7 @@ struct RawPart {
     slot: String,
     tier: String,
     name: String,
+    short: Option<String>,
     hearts: u32,
     weight_g: u32,
     fits: Vec<String>,
@@ -432,6 +441,7 @@ impl Catalogue {
                 slot,
                 tier,
                 name: r.name,
+                short: r.short,
                 hearts: r.hearts,
                 weight_g: r.weight_g,
                 fits,
@@ -1458,6 +1468,31 @@ mod tests {
                 "{}: {n:?} twice",
                 p.id
             );
+        }
+    }
+
+    /// The short names fit under a small picture, and no two parts a bike
+    /// can have in one slot are called the same.
+    #[test]
+    fn the_short_names_are_short_and_differ() {
+        let cat = Catalogue::parse(crate::shipped::PARTS).expect("parts.toml");
+        for p in cat.parts.iter().filter(|p| !cat.is_included(&p.id)) {
+            // (The rest stay behind another choice: the free glasses, the
+            // fixed lenses, the gears' own crank, cassette and chain.)
+            if let Some(s) = &p.short {
+                assert!((2..=17).contains(&s.chars().count()), "{}: {s:?}", p.id);
+            }
+            for q in cat.parts.iter().filter(|q| q.id != p.id) {
+                let together =
+                    q.slot == p.slot && q.profile == p.profile && q.fits.iter().any(|b| p.fits(*b));
+                assert!(
+                    !together || q.short_name() != p.short_name(),
+                    "{} and {}: {:?}",
+                    p.id,
+                    q.id,
+                    p.short_name()
+                );
+            }
         }
     }
 

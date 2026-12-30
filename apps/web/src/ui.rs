@@ -712,8 +712,8 @@ fn publish_console(
 
 /// The workshop's scene as JSON for the page (`window.ocw.workshop()`; 4C
 /// *Dressing room*, v7.96 – the browser tests tap the body with it): open,
-/// the dressing room's tab and slot, the hotspots (label, focused, CSS px),
-/// the picker's title and rows, the rider's jersey and pattern, the hint.
+/// the parts of the bike or the rider that a press opens (label, CSS px), the
+/// open page and what it shows, the rider's jersey and pattern.
 static WORKSHOP_JSON: Mutex<String> = Mutex::new(String::new());
 
 pub fn workshop_json() -> String {
@@ -723,23 +723,13 @@ pub fn workshop_json() -> String {
 pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
     serde_json::json!({
         "open": v.open,
-        "tabs": v.tabs.as_ref().map(|t| serde_json::json!({
-            "section": t.sections.get(t.section),
-            "slot": t.slots.get(t.slot),
-            "open": t.open,
-            "sections": t.sections,
-            "slots": t.slots,
-        })),
-        "hotspots": v.hotspots.iter().map(|h| serde_json::json!({
-            "label": h.label,
-            "focused": h.focused,
-            "at": h.screen.map(|p| [p.x, p.y]),
+        "parts": v.parts.iter().map(|p| serde_json::json!({
+            "label": p.label,
+            "at": p.screen.map(|p| [p.x, p.y]),
         })).collect::<Vec<_>>(),
-        "own_back": v.own_back,
         // The bikes on the wall and the stand (the user, 2026-12-05: all
         // of them from the first frame).
         "bikes": v.bikes.iter().map(|b| b.profile.id()).collect::<Vec<_>>(),
-        "arrival": v.arrival.as_ref().map(|(n, _)| n.clone()),
         "eye_dist": v.eye.distance(v.target),
         "moving": v.moving,
         "last_tap": ocw_ui::workshop::last_tap().map(|(a, s)| [a.x, a.y, s.x, s.y]),
@@ -750,12 +740,8 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
         "rider_yaw": v.rider.as_ref().map(|r| r.yaw),
         "eye": [v.eye.x, v.eye.y, v.eye.z],
         "target": [v.target.x, v.target.y, v.target.z],
-        "picker": v.picker.as_ref().map(|p| serde_json::json!({
-            "title": p.title,
-            "rows": p.rows.iter().map(|r| r.left.clone()).collect::<Vec<_>>(),
-            "focus": p.focus,
-            "dialog": p.dialog.is_some(),
-        })),
+        // The open page of the panel (4T), and what a press can hit now.
+        "page": ocw_ui::workshop::page_json(v),
         "rider": v.rider.as_ref().map(|r| serde_json::json!({
             "jersey": r.look.jersey.to_string(),
             "pattern": r.look.pattern.id(),
@@ -766,11 +752,7 @@ pub fn workshop_view_json(v: &ocw_render::workshop::WorkshopView) -> String {
         })),
         "status": v.status,
         "hearts": v.hearts,
-        "hint": v.hint,
-        "to_workshop": v.to_workshop,
-        "to_dressing": v.to_dressing,
         "go_ride": v.go_ride,
-        "touch": v.touch,
     })
     .to_string()
 }
@@ -813,7 +795,7 @@ fn publish_picture_light(
 
 fn publish_workshop(
     view: Option<Res<ocw_render::workshop::WorkshopView>>,
-    drawn: Option<Res<ocw_render::workshop::WorkshopMarkersDrawn>>,
+    drawn: Option<Res<ocw_render::workshop::WorkshopDrawn>>,
     cover: Option<Res<ocw_ui::start_cover::StartCover>>,
     session: Option<Res<crate::plugin::Session>>,
     mut compiled: Local<u64>,
@@ -843,14 +825,6 @@ fn publish_workshop(
         let mut v: serde_json::Value =
             serde_json::from_str(&workshop_view_json(&view)).unwrap_or_default();
         if let Some(d) = &drawn {
-            // Where the dots were laid out and where their anchors project
-            // (window CSS px): the tests check the dot sits on its part.
-            v["drawn"] = serde_json::json!(
-                d.drawn
-                    .iter()
-                    .map(|(i, p)| serde_json::json!({"i": i, "at": [p.x, p.y]}))
-                    .collect::<Vec<_>>()
-            );
             v["targets"] = serde_json::json!(
                 d.targets
                     .iter()
@@ -863,16 +837,11 @@ fn publish_workshop(
                     .map(|(n, p)| serde_json::json!({"name": n, "at": [p.x, p.y]}))
             );
             v["back_shown"] = serde_json::json!(d.targets.iter().any(|(n, _)| n == "back"));
-            // The body markers' bones as rendered (the skeleton after the
-            // transform propagation): the tests check each dot on its bone.
+            // The bones of the rider's parts as rendered (the skeleton after
+            // the transform propagation): the tests check each part on its
+            // bone.
             v["bones"] = serde_json::json!(
                 d.bones
-                    .iter()
-                    .map(|p| p.map(|p| [p.x, p.y]))
-                    .collect::<Vec<_>>()
-            );
-            v["projected"] = serde_json::json!(
-                d.projected
                     .iter()
                     .map(|p| p.map(|p| [p.x, p.y]))
                     .collect::<Vec<_>>()

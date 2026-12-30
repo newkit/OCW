@@ -1,6 +1,6 @@
-"""Whether the workshop app really shows something (spec 14 Phase 4, 4Q;
-spec 11.4): used by scripts/test-workshop-web.py on its pictures and the
-page's log.
+"""Whether the workshop's page really shows something (spec 14 Phase 4, 4T;
+spec 11.4): used by scripts/test-workshop-web.py and
+scripts/race-number-check.py on their pictures and the page's log.
 
 A page whose shaders failed still answers every press: on 2026-12-29 the
 browser tests passed with no bike, no rider and no small picture on the
@@ -14,7 +14,7 @@ SHADER_ERRORS = ("failed to process shader", "has no declaration", "Shader compi
 # A small picture is empty when its grey values stay this close together
 # (standard deviation; the cards' plain ground has 0 - 2, a tyre 12).
 EMPTY_DEVIATION = 4.0
-# A card with a picture is at least this high (a text row is not).
+# A card with a picture is at least this high (a colour square is not).
 CARD_MIN_H = 60
 # A grey value that changed, not the compression's noise.
 CHANGED = 14
@@ -42,22 +42,16 @@ def deviation(gray, box):
     return (sum((x - mean) ** 2 for x in v) / len(v)) ** 0.5
 
 
-def cards(targets, panel):
-    """The tiles with a small picture among what a press can hit (name ->
-    left, top, width, height) that lie wholly in the list's `panel` (a
-    swiped row's tiles reach past it, cut off)."""
-    x0, y0, x1, y1 = panel[0], panel[1], panel[0] + panel[2], panel[1] + panel[3]
-    return {n: r for n, r in (targets or {}).items()
-            if n.startswith("row:") and r[3] >= CARD_MIN_H
-            and r[0] >= x0 and r[1] >= y0 and r[0] + r[2] <= x1 and r[1] + r[3] <= y1}
+def cards(targets):
+    """The cards among the page's targets (name -> left, top, width, height)."""
+    return {n: r for n, r in (targets or {}).items() if n.startswith("choice:") and r[3] >= CARD_MIN_H}
 
 
-def empty_cards(gray, targets, panel):
+def empty_cards(gray, targets):
     """The cards whose small picture shows nothing. Looked at is the
-    picture's middle, above the name: by the tile's width, since a picture
-    is at least half as high as wide and the text below has any length."""
-    return sorted(n for n, (x, y, w, h) in cards(targets, panel).items()
-                  if deviation(gray, (x + 0.2 * w, y + 0.08 * w, 0.6 * w, 0.34 * w)) < EMPTY_DEVIATION)
+    picture's middle, above the name."""
+    return sorted(n for n, (x, y, w, h) in cards(targets).items()
+                  if deviation(gray, (x + 0.2 * w, y + 0.1 * h, 0.6 * w, 0.4 * h)) < EMPTY_DEVIATION)
 
 
 def changed(a, b, box):

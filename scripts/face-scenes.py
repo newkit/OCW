@@ -3,7 +3,7 @@
 Phase 4, 4N Faces): nine made-up riders - skin tones, ages, base bodies,
 every beard and moustache, no glasses / sport sunglasses / round glasses -
 each from the front, three-quarter and from the side, six of them with
-the helmet off in the character editor, and a group at riding distance.
+the helmet off in the workshop, and a group at riding distance.
 The same looks render before and after a change of the faces."""
 
 R = [
@@ -77,10 +77,10 @@ for k, n, kg, cm, bike, pw, ch, kit, text in R[:6]:
     print(f'''
 [[scene]]
 name = "face-{k}-bare"
-description = "Faces (4N): {n}, the helmet off in the character editor's face close-up - {text}"
+description = "Faces (4N): {n}, the helmet off on the workshop's page - {text}"
 args = ["--route", "hills", "--bots", "0"]
 riders = "{riders(n, kg, cm, bike)}"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", "2.4=workshop.page face"]
 shot = 9
 pick = false''')
 k, n, kg, cm, bike, pw, ch, kit, text = R[1]

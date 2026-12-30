@@ -21,6 +21,7 @@ use ocw_render::RideView;
 use ocw_render::console::{ConsoleState, Permission};
 use ocw_render::menu::InputContext;
 use ocw_render::workshop::{WorkshopPointer, WorkshopPointerEvent, WorkshopView};
+use ocw_render::workshop_page::{BlockView, BoxView, Look, PageView, Target, Tone};
 use ocw_ui::workshop::input::Act;
 use ocw_ui::workshop::model::Workshop;
 
@@ -134,6 +135,152 @@ fn balance(app: &App) -> i64 {
         .balance("Rider")
 }
 
+/// The open panel.
+fn page(app: &App) -> PageView {
+    view(app).page.expect("the panel is open")
+}
+
+/// The open page's title.
+fn title(app: &App) -> Option<String> {
+    view(app).page.and_then(|p| p.title)
+}
+
+/// The box under the page.
+fn the_box(app: &App) -> BoxView {
+    page(app).buy.expect("a box")
+}
+
+/// Presses `t` with the pointer, as the panel reports it.
+fn press(app: &mut App, t: Target) {
+    point(app, &[WorkshopPointerEvent::Page(t)]);
+}
+
+fn hover(app: &mut App, t: Option<Target>) {
+    point(app, &[WorkshopPointerEvent::PageHover(t)]);
+}
+
+/// The choice whose name starts with `name` (a colour square: `#…`) on the
+/// sheet that shows, and the word under it.
+fn card(p: &PageView, name: &str) -> Option<(Target, String, Tone)> {
+    p.blocks.iter().find_map(|b| {
+        let (group, cards, squares) = match b {
+            BlockView::Pictures { group, cards, .. } => (*group, cards, None),
+            BlockView::Colours {
+                group,
+                items,
+                squares,
+                ..
+            } => (*group, items, Some(squares)),
+            _ => return None,
+        };
+        let c = cards.iter().find(|c| c.name.starts_with(name));
+        let c = c.map(|c| (c.at, c.word.clone(), c.tone));
+        let q = squares.into_iter().flatten();
+        let mut q = q.filter(|q| q.colour.to_string() == name);
+        c.or_else(|| {
+            q.next().map(|q| {
+                (
+                    q.at,
+                    String::new(),
+                    if q.on { Tone::On } else { Tone::Plain },
+                )
+            })
+        })
+        .map(|(at, word, tone)| (Target::Choice { group, at }, word, tone))
+    })
+}
+
+/// The choice `name`: leafs through the sheets to it.
+fn find(app: &mut App, name: &str) -> (Target, String, Tone) {
+    for _ in 0..12 {
+        let p = page(app);
+        if let Some(c) = card(&p, name) {
+            return c;
+        }
+        let more = p.blocks.iter().filter_map(|b| match b {
+            BlockView::Pictures {
+                group,
+                sheet: (_, of),
+                ..
+            } if *of > 1 => Some(*group),
+            _ => None,
+        });
+        for group in more.collect::<Vec<_>>() {
+            press(app, Target::Sheet { group, by: 1 });
+        }
+    }
+    panic!("no {name:?} on {:#?}", page(app).targets());
+}
+
+/// The value whose title is `title`: its target and what it says.
+fn value(app: &App, title: &str) -> (Target, String) {
+    let find = |b: &BlockView| match b {
+        BlockView::Value {
+            group,
+            title: t,
+            value,
+            ..
+        } if t == title => Some((Target::Value(*group), value.clone())),
+        _ => None,
+    };
+    let p = page(app);
+    p.blocks
+        .iter()
+        .find_map(find)
+        .unwrap_or_else(|| panic!("no {title:?} on {:#?}", p.targets()))
+}
+
+/// Steps a value by `by` with its − and +.
+fn step(app: &mut App, title: &str, by: i32) {
+    let (Target::Value(group), _) = value(app, title) else {
+        unreachable!()
+    };
+    for _ in 0..by.abs() {
+        press(
+            app,
+            Target::Step {
+                group,
+                by: by.signum(),
+            },
+        );
+    }
+}
+
+/// The rows of the open tab's list, by name.
+fn row(app: &App, name: &str) -> Target {
+    let rows = page(app).list;
+    let i = rows.iter().position(|r| r.name == name);
+    Target::Row(i.unwrap_or_else(|| panic!("no {name:?} in {rows:#?}")))
+}
+
+/// Taps `key` until the marker is on `t`.
+fn go_to(app: &mut App, key: KeyCode, t: Target) {
+    for _ in 0..24 {
+        if view(app).page_focus.map(|f| f.0) == Some(t) {
+            return;
+        }
+        tap(app, key);
+    }
+    panic!("{t:?} not reached: {:?}", view(app).page_focus);
+}
+
+fn open_page(app: &mut App, name: &str) {
+    run(app, &format!("workshop.page {name}"));
+    frames(app, 45);
+}
+
+/// The other way back: Esc until the workshop is left.
+fn leave(app: &mut App) {
+    for _ in 0..6 {
+        if !view(app).open {
+            break;
+        }
+        tap(app, KeyCode::Escape);
+    }
+    assert!(!view(app).open);
+    frames(app, 10);
+}
+
 /// Opens the menu and chooses Workshop (Resume, Ride, World, Workshop).
 fn open_from_menu(app: &mut App) {
     tap(app, KeyCode::Escape);
@@ -152,7 +299,7 @@ fn a_new_rider_rides_the_folding_bike_with_1000_hearts() {
     let mut app = app_with(ocw_client::riders::Rider::default());
     open_from_menu(&mut app);
     let v = view(&app);
-    assert_eq!(v.hearts, "1,000 ♥ · local test wallet");
+    assert_eq!(page(&app).hearts, "1,000 ♥");
     assert_eq!(v.bikes.len(), 7);
     {
         let s = app.world().resource::<WorkshopState>();
@@ -170,10 +317,11 @@ fn the_menu_opens_the_scene_and_leaving_returns_to_it() {
     let v = view(&app);
     assert!(v.open, "the scene is open");
     assert_eq!(v.bikes.len(), 7, "the seven starter bikes");
-    assert_eq!(
-        v.hearts, "1,000 ♥ · local test wallet",
-        "signed out: marked local"
-    );
+    // At the bike's list, the bike beside it.
+    let p = page(&app);
+    assert_eq!((p.tabs.1, &p.title), (0, &None));
+    assert_eq!(p.hearts, "1,000 ♥");
+    assert!(v.rider.is_none());
     assert!(!app.world().resource::<ocw_render::menu::MenuView>().open);
     assert_eq!(
         *app.world().resource::<InputContext>(),
@@ -182,23 +330,43 @@ fn the_menu_opens_the_scene_and_leaving_returns_to_it() {
     // The ride goes on under it in autodrive.
     let c = &app.world().resource::<ClientState>().0;
     assert!(c.autodrive() && c.steering_held());
-    // Esc in the overview leaves to the menu's top page; the ride's
+    // Esc in the list leaves to the menu's top page; the ride's
     // steering comes back.
     tap(&mut app, KeyCode::Escape);
     frames(&mut app, 3);
     assert!(!view(&app).open);
     let menu = app.world().resource::<ocw_render::menu::MenuView>().clone();
     assert!(menu.open && menu.title == "Open Cycling World", "{menu:?}");
+    // Next time it opens at the tab left last.
+    run(&mut app, "menu close");
+    run(&mut app, "workshop.page rider");
+    leave(&mut app);
+    run(&mut app, "menu close");
+    run(&mut app, "workshop open");
+    assert_eq!(page(&app).tabs.1, 2, "the Rider's list");
+    assert!(view(&app).rider.is_some());
 }
 
+/// *Room* with the keys: from the first row up to the tabs, → to *Room*,
+/// Enter; the arrows to a bike of the wall, Enter puts it onto the stand;
+/// Esc from the room is the panel; leaving applies the bike.
 #[test]
-fn keyboard_cycles_swaps_and_leaving_applies_the_bike() {
+fn a_bike_of_the_wall_with_the_keyboard() {
     let mut app = app();
     run(&mut app, "workshop open");
-    assert!(view(&app).open);
-    // The arrows move the focus over the room's items (the user,
-    // 2026-12-01): to the first hung bike; Enter flies to it on the wall,
-    // Enter again puts it onto the stand.
+    go_to(&mut app, KeyCode::ArrowUp, Target::Tab(0));
+    go_to(&mut app, KeyCode::ArrowRight, Target::Room);
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 50);
+    let v = view(&app);
+    assert_eq!(scene(&app).view(), camera::View::Overview);
+    assert!(v.page.is_none() && v.back, "the room, with a way back");
+    assert_eq!(v.hearts, "1,000 ♥", "only the number, as on the panel");
+    tap(&mut app, KeyCode::Escape);
+    frames(&mut app, 45);
+    assert_eq!(page(&app).tabs.1, 0, "the panel again");
+    run(&mut app, "workshop room");
+    frames(&mut app, 50);
     use KeyCode::{ArrowLeft as L, ArrowRight as R, ArrowUp as U};
     for k in [R, R, R, R, L, L, L, L, L, L, L, U, R, R, R, R] {
         if scene(&app).room_sel == Some(ocw_ui::workshop::model::RoomItem::Bike(1)) {
@@ -206,20 +374,13 @@ fn keyboard_cycles_swaps_and_leaving_applies_the_bike() {
         }
         tap(&mut app, k);
     }
-    assert_eq!(scene(&app).focus, 1);
     assert_eq!(view(&app).focus, Some(1));
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 50);
-    assert_eq!(
-        scene(&app).view(),
-        camera::View::Wall(1),
-        "flown to the wall"
-    );
     tap(&mut app, KeyCode::Enter);
     assert!(view(&app).swap.is_some(), "the swap plays");
     frames(&mut app, 80);
     let s = scene(&app);
     assert_eq!(s.stand, 1);
+    assert_eq!(page(&app).tabs.1, 0, "its parts");
     let id = s.bikes[1].clone();
     let st = app.world().resource::<WorkshopState>();
     assert_eq!(st.wallet.get("Rider").unwrap().active, id);
@@ -232,33 +393,33 @@ fn keyboard_cycles_swaps_and_leaving_applies_the_bike() {
     assert_eq!(c.profile().bike.id(), id, "applied on leaving");
 }
 
+/// The tabs and the list with the keyboard: E / Q the tabs, ↓ and Enter a
+/// row's page, Esc the list with the marker on that row.
 #[test]
-fn the_stand_hotspots_and_the_picker_with_the_keyboard() {
+fn the_tabs_and_the_list_with_the_keyboard() {
     let mut app = app();
-    run(&mut app, "hearts.grant 1000");
-    assert_eq!(balance(&app), START + 1000);
     run(&mut app, "workshop open");
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 40);
-    let v = view(&app);
-    assert_eq!(v.hotspots.len(), ocw_assets::bikes::HOTSPOT_SLOTS.len());
-    assert_eq!(v.hotspots.iter().filter(|h| h.focused).count(), 1);
-    // E / Q step through the slots.
-    let before = scene(&app).hotspot;
-    tap(&mut app, KeyCode::KeyE);
-    assert_eq!(scene(&app).hotspot, before + 1);
-    tap(&mut app, KeyCode::KeyQ);
-    assert_eq!(scene(&app).hotspot, before);
-    // Enter opens the picker of the focused slot.
+    assert_eq!(page(&app).tabs.0, ["Bike", "Clothes", "Rider"]);
+    for (key, tab) in [
+        (KeyCode::KeyE, 1),
+        (KeyCode::KeyE, 2),
+        (KeyCode::KeyE, 0),
+        (KeyCode::KeyQ, 2),
+        (KeyCode::KeyQ, 1),
+        (KeyCode::KeyQ, 0),
+    ] {
+        tap(&mut app, key);
+        assert_eq!(page(&app).tabs.1, tab);
+        assert_eq!(view(&app).rider.is_some(), tab > 0);
+    }
+    let wheels = row(&app, "Wheels & tyres");
+    go_to(&mut app, KeyCode::ArrowDown, wheels);
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 45);
-    let p = view(&app).picker.expect("picker");
-    // A part slot's picker shows tiles: the fitted part first.
-    assert!(p.tiles.is_some());
-    assert!(p.rows[0].right.contains("equipped"), "{:?}", p.rows[0]);
-    assert!(!p.detail.is_empty());
+    assert_eq!(title(&app).as_deref(), Some("Wheels & tyres"));
     tap(&mut app, KeyCode::Escape);
-    assert!(view(&app).picker.is_none());
+    assert_eq!(title(&app), None, "the list");
+    assert_eq!(view(&app).page_focus, Some((wheels, true)));
 }
 
 #[test]
@@ -311,48 +472,81 @@ fn touch(app: &mut App, phase: TouchPhase, id: u64, at: Vec2) {
     app.update();
 }
 
+/// Fingers on the scene beside the panel: a tap on a wheel opens its page, a
+/// drag turns the bike and opens nothing, two fingers go back a step; no
+/// marker shows for them. *Room*, a tap on a bike of the wall, its ‹ Back.
 #[test]
-fn touch_swipes_through_the_bikes_and_two_fingers_go_back() {
+fn fingers_beside_the_panel_and_in_the_room() {
     let mut app = app();
     run(&mut app, "workshop open");
-    // A fast swipe to the left: the next bike.
+    frames(&mut app, 5);
+    let tap_at = |app: &mut App, at: Vec2| {
+        touch(app, TouchPhase::Started, 1, at);
+        touch(app, TouchPhase::Ended, 1, at);
+        frames(app, 45);
+    };
+    let two = |app: &mut App| {
+        let at = [Vec2::new(900.0, 600.0), Vec2::new(1000.0, 600.0)];
+        touch(app, TouchPhase::Started, 2, at[0]);
+        touch(app, TouchPhase::Started, 3, at[1]);
+        touch(app, TouchPhase::Ended, 2, at[0]);
+        touch(app, TouchPhase::Ended, 3, at[1]);
+        frames(app, 45);
+    };
+    let part = |app: &App, name: &str| {
+        let v = view(app);
+        let p = v.parts.iter().find(|p| p.label == name);
+        p.and_then(|p| p.screen)
+            .unwrap_or_else(|| panic!("{:?}", v.parts))
+    };
+    let wheels = part(&app, "Wheels");
+    tap_at(&mut app, wheels);
+    assert_eq!(title(&app).as_deref(), Some("Wheels & tyres"));
+    assert!(!view(&app).page_focus.unwrap().1, "no ring for a finger");
+    two(&mut app);
+    assert_eq!(title(&app), None, "the list");
+    // A fast drag over the bike.
+    let turned = scene(&app).orbit.yaw;
     let y = 400.0;
     touch(&mut app, TouchPhase::Started, 1, Vec2::new(900.0, y));
     touch(&mut app, TouchPhase::Moved, 1, Vec2::new(700.0, y));
     touch(&mut app, TouchPhase::Moved, 1, Vec2::new(500.0, y));
     touch(&mut app, TouchPhase::Ended, 1, Vec2::new(480.0, y));
-    assert_eq!(scene(&app).focus, 1);
-    assert!(view(&app).touch, "touch hints and the Back button");
-    assert!(
-        view(&app).hint.contains("Tap: go there"),
-        "{}",
-        view(&app).hint
-    );
-    // A two-finger tap: back (from the wall to the overview).
-    touch(&mut app, TouchPhase::Started, 2, Vec2::new(300.0, y));
-    touch(&mut app, TouchPhase::Started, 3, Vec2::new(400.0, y));
-    touch(&mut app, TouchPhase::Ended, 2, Vec2::new(300.0, y));
-    touch(&mut app, TouchPhase::Ended, 3, Vec2::new(400.0, y));
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    // The on-screen Back button leaves.
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Back);
-    frames(&mut app, 3);
-    assert!(!view(&app).open);
+    let s = scene(&app);
+    assert!((s.orbit.yaw - turned).abs() > 0.2, "turned");
+    assert_eq!((s.stand, title(&app)), (0, None), "and nothing else");
+    // The room: a bike of the wall onto the stand.
+    press(&mut app, Target::Room);
+    frames(&mut app, 50);
+    let (item, at) = {
+        let world = app.world();
+        let layout = ocw_assets::workshop::layout(7);
+        let pose = scene(&app).pose(&layout);
+        let hook = layout.hooks[3].bike.0;
+        let _ = world;
+        (3, pose.to_screen(Vec2::new(1280.0, 720.0), hook).unwrap())
+    };
+    tap_at(&mut app, at);
+    frames(&mut app, 60);
+    assert_eq!(scene(&app).stand, item);
+    press(&mut app, Target::Room);
+    frames(&mut app, 50);
+    assert!(view(&app).back);
+    point(&mut app, &[WorkshopPointerEvent::Back]);
+    assert_eq!(page(&app).tabs.1, 0, "‹ Back: the panel");
+    two(&mut app);
+    assert!(!view(&app).open, "back from the list leaves");
 }
 
-/// Spec 14 Phase 4, 4G *A row that swipes* (11.4.3 T4, through the app's
-/// input): while a finger is on the picker's swiped tile row, its swipe is
-/// the row's – the scene does not swipe through the bikes (nor turn the
-/// rider); without the row the same swipe does.
+/// 4T (11.4.3 T4, through the app's input): while a finger is on the open
+/// panel, its drag is the panel's – the bike behind it does not turn;
+/// beside it the same drag turns it.
 #[test]
-fn a_swipe_on_the_tile_row_is_not_the_scenes() {
-    use ocw_render::workshop_strip::TileStripState;
+fn a_drag_on_the_panel_is_not_the_scenes() {
+    use ocw_render::workshop_page::PagePointer;
     let mut app = app();
     run(&mut app, "workshop open");
-    let swipe = |app: &mut App| {
+    let drag = |app: &mut App| {
         let y = 400.0;
         touch(app, TouchPhase::Started, 1, Vec2::new(900.0, y));
         touch(app, TouchPhase::Moved, 1, Vec2::new(700.0, y));
@@ -360,13 +554,13 @@ fn a_swipe_on_the_tile_row_is_not_the_scenes() {
         touch(app, TouchPhase::Ended, 1, Vec2::new(480.0, y));
         frames(app, 30);
     };
-    assert_eq!(scene(&app).focus, 0);
-    app.insert_resource(TileStripState::owning());
-    swipe(&mut app);
-    assert_eq!(scene(&app).focus, 0, "the row's swipe");
-    app.world_mut().remove_resource::<TileStripState>();
-    swipe(&mut app);
-    assert_eq!(scene(&app).focus, 1, "the scene's swipe");
+    let before = scene(&app).orbit.yaw;
+    app.insert_resource(PagePointer::owning());
+    drag(&mut app);
+    assert_eq!(scene(&app).orbit.yaw, before, "the panel's drag");
+    app.world_mut().remove_resource::<PagePointer>();
+    drag(&mut app);
+    assert_ne!(scene(&app).orbit.yaw, before, "the scene's drag");
 }
 
 #[test]
@@ -388,39 +582,39 @@ fn the_gamepad_reaches_every_screen() {
         app.update();
     };
     use ocw_ui::workshop::model::RoomItem;
-    // The focus starts on the stand bike; the D-pad moves it over the
-    // room's items (the user, 2026-12-01), A flies there, B back.
-    frames(&mut app, 2);
-    assert_eq!(
-        scene(&app).room_sel,
-        Some(RoomItem::Bike(scene(&app).stand))
-    );
+    let mark = |app: &App| view(app).page_focus.map(|f| f.0);
+    // LB / RB the tabs, the D-pad the rows, A a row's page, B back.
+    press(&mut app, GamepadButton::RightTrigger);
+    assert_eq!(page(&app).tabs.1, 1, "Clothes");
+    press(&mut app, GamepadButton::LeftTrigger);
+    assert_eq!(page(&app).tabs.1, 0, "Bike");
+    press(&mut app, GamepadButton::DPadDown);
+    assert_eq!(mark(&app), Some(Target::Row(1)));
+    press(&mut app, GamepadButton::South);
+    frames(&mut app, 45);
+    assert_eq!(title(&app).as_deref(), Some(&*page(&app).list[1].name));
+    press(&mut app, GamepadButton::East);
+    assert_eq!((title(&app), mark(&app)), (None, Some(Target::Row(1))));
+    // Up to the tabs, right to *Room*, A.
+    for _ in 0..2 {
+        press(&mut app, GamepadButton::DPadUp);
+    }
+    for _ in 0..3 {
+        press(&mut app, GamepadButton::DPadRight);
+    }
+    assert_eq!(mark(&app), Some(Target::Room));
+    press(&mut app, GamepadButton::South);
+    frames(&mut app, 50);
+    assert_eq!(scene(&app).view(), camera::View::Overview);
+    let own = RoomItem::Bike(scene(&app).stand);
+    assert_eq!(scene(&app).room_sel, Some(own));
     press(&mut app, GamepadButton::DPadRight);
-    assert_ne!(
-        scene(&app).room_sel,
-        Some(RoomItem::Bike(scene(&app).stand)),
-        "moved"
-    );
-    assert!(view(&app).hint.contains("Ⓐ"), "{}", view(&app).hint);
+    assert_ne!(scene(&app).room_sel, Some(own), "moved");
+    // The mirror: the clothes.
     choose(&mut app, RoomItem::Mirror);
     press(&mut app, GamepadButton::South);
     frames(&mut app, 50);
-    assert_eq!(scene(&app).view(), camera::View::Mirror);
-    press(&mut app, GamepadButton::East);
-    frames(&mut app, 50);
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    // A: the stand; RB: next slot; A: the picker; Y pins; B, B, B leave.
-    press(&mut app, GamepadButton::South);
-    frames(&mut app, 40);
-    assert_eq!(scene(&app).view(), camera::View::Stand);
-    press(&mut app, GamepadButton::RightTrigger);
-    assert_eq!(scene(&app).hotspot, 1);
-    press(&mut app, GamepadButton::South);
-    assert!(scene(&app).picker.is_some());
-    press(&mut app, GamepadButton::North);
-    assert!(scene(&app).picker.as_ref().unwrap().pinned.is_some());
-    press(&mut app, GamepadButton::East);
-    press(&mut app, GamepadButton::East);
+    assert_eq!(page(&app).tabs.1, 1);
     press(&mut app, GamepadButton::East);
     frames(&mut app, 3);
     assert!(!view(&app).open);
@@ -436,156 +630,79 @@ fn choose(app: &mut App, item: ocw_ui::workshop::model::RoomItem) {
         .room_sel = Some(item);
 }
 
-/// Into the character editor: the mirror chosen, Enter flies there,
-/// Enter again dresses the rider.
+/// The list of the clothes, the camera at the rider.
 fn to_mirror(app: &mut App) {
     run(app, "workshop open");
-    choose(app, ocw_ui::workshop::model::RoomItem::Mirror);
-    tap(app, KeyCode::Enter);
-    frames(app, 50);
-    assert_eq!(scene(app).view(), camera::View::Mirror);
-    tap(app, KeyCode::Enter);
+    tap(app, KeyCode::KeyE);
     frames(app, 40);
-    assert_eq!(
-        scene(app).view(),
-        camera::View::Dress {
-            front: false,
-            face: false,
-            part: None,
-        }
-    );
+    assert_eq!(page(app).tabs.1, 1, "Clothes");
+    assert_eq!(scene(app).view(), camera::View::List(camera::Shot::Body));
 }
 
-/// From the dressing room to the workshop (the user's iPhone, 2026-12-02:
-/// "i cannot switch to the workshop from there, how should that work?",
-/// "add a clickable arrow on the left side that says < workshop"): the
-/// "‹ Workshop" at the left edge shows, the arrows reach it and Enter
-/// flies to the room; its tap / click does the same; Esc goes back to the
-/// room too. The body markers sit on the turned rider's bones.
+/// What a press on the rider opens is where their bones are, also turned
+/// (the user's iPhone, 2026-12-02: "when the torso is rotated, the blue
+/// dots stay in their place").
 #[test]
-fn the_dressing_room_goes_back_to_the_workshop() {
+fn the_riders_parts_turn_with_the_rider() {
     let mut app = app();
     to_mirror(&mut app);
-    frames(&mut app, 5);
-    assert_eq!(view(&app).to_workshop, Some(false), "‹ Workshop shown");
-    assert!(
-        view(&app).hint.contains("Esc: workshop"),
-        "{}",
-        view(&app).hint
-    );
-    // The arrows reach it (it is the leftmost item).
-    for _ in 0..16 {
-        if scene(&app).to_workshop_focus {
-            break;
-        }
-        tap(&mut app, KeyCode::ArrowLeft);
-    }
-    assert!(scene(&app).to_workshop_focus, "the arrows reach ‹ Workshop");
-    assert_eq!(view(&app).to_workshop, Some(true));
-    assert!(view(&app).hotspots.iter().all(|h| !h.focused));
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 60);
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    assert_eq!(view(&app).to_workshop, None);
-    // A tap or a click on it: the room as well.
-    to_mirror(&mut app);
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::ToWorkshop);
-    frames(&mut app, 60);
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    assert!(view(&app).open, "still in the workshop");
-    // Esc: the room (one step), not out of the workshop.
-    to_mirror(&mut app);
-    tap(&mut app, KeyCode::Escape);
-    frames(&mut app, 60);
-    assert_eq!(scene(&app).view(), camera::View::Overview);
-    assert!(view(&app).open);
-    // The markers follow the turned rider (the user's iPhone, 2026-12-02:
-    // "when the torso is rotated, the blue dots stay in their place").
-    to_mirror(&mut app);
-    // (The gloves' button: on the hand.)
-    let rest = view(&app).hotspots[9].pos;
-    app.world_mut()
-        .resource_mut::<WorkshopState>()
-        .scene
-        .as_mut()
-        .expect("open")
-        .dress
-        .yaw = 2.0;
+    // (The gloves: on the hand.)
+    let rest = view(&app).parts[9].pos;
+    run(&mut app, "workshop orbit 115");
     frames(&mut app, 2);
     let v = view(&app);
     let t = app.world().resource::<Time>().elapsed_secs();
     let layout = ocw_assets::workshop::layout(scene(&app).bikes.len());
-    let character = v.rider.as_ref().expect("the rider").look.character;
-    let want = ocw_render::workshop::standing_rider_spots(&layout, &character, 2.0, t);
-    for (h, w) in v.hotspots.iter().zip(want) {
-        assert!(h.pos.distance(w) < 1e-3, "{} {} {}", h.label, h.pos, w);
+    let rider = v.rider.as_ref().expect("the rider");
+    let want =
+        ocw_render::workshop::standing_rider_spots(&layout, &rider.look.character, rider.yaw, t);
+    assert_eq!(v.parts.len(), want.len());
+    for (p, w) in v.parts.iter().zip(want) {
+        assert!(p.pos.distance(w) < 1e-3, "{} {} {}", p.label, p.pos, w);
     }
-    assert!(
-        v.hotspots[9].pos.distance(rest) > 0.05,
-        "the hands' marker turned with the rider"
-    );
+    assert!(v.parts[9].pos.distance(rest) > 0.05, "the hand turned");
 }
 
-/// From the bike stand to the dressing room (the user's iPhone,
-/// 2026-12-02: "similar to the workshop switch arrow, make one for the
-/// dressing room to go there from the bike stand"): "Dressing room ›" at
-/// the right edge shows at the stand, the arrows reach it as the
-/// rightmost item and Enter flies into the dressing room; its tap / click
-/// does the same; not shown in the dressing room or over a picker.
+/// The old room's names on the console, in scripts and in web links open
+/// what is there now: the clothes for the mirror and the dressing room, *My
+/// bikes* for the bench and the "+" hook, the bike for the stand.
 #[test]
-fn the_stand_goes_to_the_dressing_room() {
+fn the_old_names_open_the_new_places() {
     let mut app = app();
     run(&mut app, "workshop open");
-    frames(&mut app, 5);
-    run(&mut app, "workshop station 3");
-    frames(&mut app, 60);
-    assert_eq!(scene(&app).view(), camera::View::Stand);
-    assert_eq!(view(&app).to_dressing, Some(false), "Dressing room › shown");
-    for _ in 0..16 {
-        if scene(&app).to_dressing_focus {
-            break;
-        }
-        tap(&mut app, KeyCode::ArrowRight);
+    for (line, tab, page_title) in [
+        ("workshop mirror", 1, None),
+        ("workshop station 3", 0, None),
+        ("workshop dressing", 1, None),
+        ("workshop bench", 0, Some("My bikes")),
+        ("workshop station 5", 1, None),
+        ("workshop plus", 0, Some("My bikes")),
+        ("workshop station 4", 0, Some("My bikes")),
+        ("workshop.dress torso", 1, Some("Jersey")),
+    ] {
+        run(&mut app, line);
+        frames(&mut app, 45);
+        let p = page(&app);
+        assert_eq!((p.tabs.1, p.title.as_deref()), (tab, page_title), "{line}");
     }
-    assert!(scene(&app).to_dressing_focus, "the arrows reach it");
-    assert_eq!(view(&app).to_dressing, Some(true), "its focus frame");
-    assert!(view(&app).hotspots.iter().all(|h| !h.focused));
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 60);
-    assert!(
-        matches!(scene(&app).view(), camera::View::Dress { .. }),
-        "{:?}",
-        scene(&app).view()
-    );
-    assert_eq!(view(&app).to_dressing, None, "not in the dressing room");
-    assert!(view(&app).to_workshop.is_some(), "‹ Workshop there instead");
-    // A tap or a click on it from the stand: the dressing room as well.
-    run(&mut app, "workshop station 3");
-    frames(&mut app, 60);
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::ToDressing);
-    frames(&mut app, 60);
-    assert!(matches!(scene(&app).view(), camera::View::Dress { .. }));
-    assert!(view(&app).open, "still in the workshop");
-    // Over the stand's picker it hides.
-    run(&mut app, "workshop station 3");
-    frames(&mut app, 60);
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 30);
-    if scene(&app).picker.is_some() {
-        assert_eq!(view(&app).to_dressing, None, "not over a picker");
+    for line in ["workshop station 1", "workshop station 2", "workshop room"] {
+        run(&mut app, "workshop back");
+        run(&mut app, line);
+        frames(&mut app, 45);
+        assert_eq!(scene(&app).view(), camera::View::Overview, "{line}");
     }
+    run(&mut app, "workshop.dress try-on");
+    frames(&mut app, 45);
+    assert_eq!(scene(&app).view(), camera::View::TryOn);
+    run(&mut app, "workshop close");
+    assert!(!view(&app).open);
 }
 
 /// The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05: 'Add a new
 /// button on the garage door "Go Ride! 🚴🏻"'; spec 4C *Go Ride*): opened
-/// from the menu, its click, the arrows with Enter and the pad's D-pad
-/// with A each leave the workshop into the ride – the menu stays closed,
+/// from the menu, the list's *Go Ride!* and in the room the door's – its
+/// click, the arrows with Enter and the pad's D-pad with A – each leave the
+/// workshop into the ride – the menu stays closed,
 /// the steering comes back.
 #[test]
 fn go_ride_leaves_the_workshop_into_the_ride() {
@@ -601,8 +718,24 @@ fn go_ride_leaves_the_workshop_into_the_ride() {
         let c = &app.world().resource::<ClientState>().0;
         assert!(!c.steering_held(), "the steering is back");
     };
-    // Its click (the button's pointer event).
+    // The list's: pressed, and with the keys.
     open_from_menu(&mut app);
+    frames(&mut app, 60);
+    assert_eq!(view(&app).go_ride, None, "the door's is the room's");
+    press(&mut app, Target::GoRide);
+    frames(&mut app, 5);
+    riding(&app);
+    open_from_menu(&mut app);
+    go_to(&mut app, KeyCode::ArrowDown, Target::GoRide);
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 5);
+    riding(&app);
+    // The door's click (the button's pointer event).
+    let open_room = |app: &mut App| {
+        open_from_menu(app);
+        run(app, "workshop room");
+    };
+    open_room(&mut app);
     frames(&mut app, 60);
     assert_eq!(view(&app).go_ride, Some(false), "Go Ride! shown");
     app.world_mut()
@@ -612,7 +745,7 @@ fn go_ride_leaves_the_workshop_into_the_ride() {
     frames(&mut app, 5);
     riding(&app);
     // The keys: Up onto it (its focus frame), Enter.
-    open_from_menu(&mut app);
+    open_room(&mut app);
     frames(&mut app, 60);
     for _ in 0..12 {
         if scene(&app).go_ride_focus {
@@ -626,10 +759,10 @@ fn go_ride_leaves_the_workshop_into_the_ride() {
     frames(&mut app, 5);
     riding(&app);
     // The pad: D-pad Up onto it, A.
-    open_from_menu(&mut app);
+    open_room(&mut app);
     frames(&mut app, 60);
     let pad = app.world_mut().spawn(Gamepad::default()).id();
-    let press = |app: &mut App, b: GamepadButton| {
+    let button = |app: &mut App, b: GamepadButton| {
         app.world_mut()
             .get_mut::<Gamepad>(pad)
             .unwrap()
@@ -645,154 +778,136 @@ fn go_ride_leaves_the_workshop_into_the_ride() {
         if scene(&app).go_ride_focus {
             break;
         }
-        press(&mut app, GamepadButton::DPadUp);
+        button(&mut app, GamepadButton::DPadUp);
     }
     assert!(scene(&app).go_ride_focus, "the D-pad reaches it");
-    press(&mut app, GamepadButton::South);
+    button(&mut app, GamepadButton::South);
     frames(&mut app, 5);
     riding(&app);
-    // Not in the dressing room.
-    run(&mut app, "workshop open");
-    frames(&mut app, 30);
-    run(&mut app, "workshop dressing");
-    frames(&mut app, 60);
-    assert_eq!(view(&app).go_ride, None, "not in the dressing room");
 }
 
-/// The dressing room with the keyboard (spec 4C, W4; the tabs, v7.96):
-/// the rider's thirteen buttons (one per category), the tabs on the left (the Character tab and
-/// the body's regions) with the torso's open first, E / Q through its
-/// slots, Tab / Shift+Tab through the tabs (each opens its first slot),
-/// the helmet picker (owned / shop / locked), buying and wearing the TT
-/// helmet, the glasses and a mirror lens applied at once, *Try on the
-/// bike* and back; leaving sends the look and the kit.
+/// The clothes with the keyboard (spec 4C, 4T): the arrows over the list and
+/// the page, and what the marker is on shows on the rider; the TT helmet one heart short, then tried on and bought with X
+/// and no question, with an *Undo*; the glasses and a mirror lens put on at
+/// once; *On the bike* and back; leaving sends the look and the kit.
 #[test]
-fn the_character_corner_with_the_keyboard() {
+fn the_dressing_room_with_the_keyboard() {
     let mut app = app();
     to_mirror(&mut app);
     let v = view(&app);
-    let rider = v.rider.clone().expect("the rider at the mirror");
+    let rider = v.rider.clone().expect("the rider beside the list");
     assert!(!rider.on_stand && rider.kit.is_empty(), "the base kit");
     assert!(v.mirror, "the reflection");
-    assert_eq!(
-        v.hotspots.len(),
-        13,
-        "a button for every category: helmet, cap, hair, glasses, face, moustache, beard, jersey, body, gloves, shorts, socks, shoes"
-    );
-    let tabs = v.tabs.clone().expect("the dressing room's tabs");
-    assert_eq!(tabs.sections[0], "Character");
-    assert_eq!(tabs.sections[tabs.section], "Torso");
-    assert_eq!(tabs.slots[0], "Jersey & colour");
-    assert!(tabs.slots.iter().any(|s| s == "Jersey designs"));
-    assert_eq!(
-        scene(&app).dress.slot(),
-        picker::MirrorSlot::Kit(Slot::Jersey)
-    );
-    // E steps to the jersey designs, Q back to the jersey.
-    tap(&mut app, KeyCode::KeyE);
-    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::Pattern);
-    tap(&mut app, KeyCode::KeyQ);
-    // Down / up in screen space between the hotspots.
-    let torso = scene(&app).dress.hotspot;
-    tap(&mut app, KeyCode::ArrowUp);
-    assert_ne!(scene(&app).dress.hotspot, torso);
-    tap(&mut app, KeyCode::ArrowDown);
-    assert_eq!(scene(&app).dress.hotspot, torso);
-    // Shift+Tab twice: the head's tab, its helmet picker open at once.
-    // The TT helmet (500 ♥) is locked at 500 − 1 ♥.
+    assert_eq!(v.parts.len(), 13, "a press on every category");
+    // Down to the jersey, Enter: its page, the marker on the one that is
+    // worn. Esc: the list, the marker on the row.
+    let jersey = row(&app, "Jersey");
+    go_to(&mut app, KeyCode::ArrowDown, jersey);
+    tap(&mut app, KeyCode::Enter);
+    assert_eq!(title(&app).as_deref(), Some("Jersey"));
+    let on = card(&page(&app), "Club").map(|c| c.0);
+    assert_eq!(view(&app).page_focus.map(|f| f.0), on);
+    tap(&mut app, KeyCode::Escape);
+    assert_eq!(view(&app).page_focus, Some((jersey, true)));
+    // The TT helmet costs 500 ♥, the rider has 499.
     run(&mut app, &format!("hearts.grant {}", 499 - START));
-    for _ in 0..2 {
-        shift_tab(&mut app);
-    }
-    assert_eq!(
-        scene(&app).dress.section(),
-        picker::Section::Head,
-        "{:?}",
-        view(&app).tabs
-    );
+    let helmet = row(&app, "Helmet & cap");
+    go_to(&mut app, KeyCode::ArrowUp, helmet);
+    tap(&mut app, KeyCode::Enter);
     frames(&mut app, 40);
-    let p = view(&app).picker.expect("the helmet picker");
-    assert!(p.title.starts_with("Helmet"), "{}", p.title);
-    assert!(p.swatches.is_some(), "the helmet's colour row");
-    assert_eq!(p.rows[0].group.as_deref(), Some("Equipped"));
-    let tt = p
-        .rows
-        .iter()
-        .position(|r| r.left.starts_with("Time-trial helmet"))
-        .expect("the TT helmet in the shop");
-    assert!(
-        p.rows[tt].locked && p.rows[tt].right.contains("needs 1 ♥ more"),
-        "{:?}",
-        p.rows[tt]
-    );
-    run(&mut app, "hearts.grant 1");
-    // Focus it (the picker's tiles: → one tile, spec §14 Phase 4, 4N):
-    // the live preview wears it; the card shows its benefit.
-    for _ in 0..tt {
+    assert_eq!(title(&app).as_deref(), Some("Helmet & cap"));
+    let mut tt = None;
+    for _ in 0..24 {
+        let at = view(&app).page_focus.unwrap().0;
+        let c = card(&page(&app), "Time trial").filter(|c| c.0 == at);
+        if c.is_some() {
+            tt = c;
+            break;
+        }
         tap(&mut app, KeyCode::ArrowRight);
     }
-    let v = view(&app);
-    assert_eq!(v.rider.as_ref().unwrap().kit, vec!["helmet-tt".to_string()]);
-    let d = v.picker.unwrap().detail;
-    assert!(
-        d.iter()
-            .any(|l| l.contains("W @25") && l.contains("pays off above")),
-        "{d:?}"
-    );
-    // Buy: the dialog with Cancel focused; Up + Enter buys.
+    let (_, word, tone) =
+        tt.unwrap_or_else(|| panic!("→ goes to the TT helmet: {:#?}", page(&app)));
+    assert_eq!((word.as_str(), tone), ("500 ♥", Tone::Short));
+    // The marker on it already shows it on the rider, nothing is bought.
+    assert_eq!(view(&app).rider.unwrap().kit, ["helmet-tt"]);
+    assert!(page(&app).buy.is_none());
     tap(&mut app, KeyCode::Enter);
-    tap(&mut app, KeyCode::ArrowUp);
-    tap(&mut app, KeyCode::Enter);
+    let b = the_box(&app);
+    assert_eq!(b.name, "Time-trial helmet");
+    assert_eq!(b.buttons[0].label, "1 ♥ short");
+    assert!(b.compare.contains("faster on the flat"), "{b:?}");
+    tap(&mut app, KeyCode::KeyX);
+    assert_eq!(balance(&app), 499, "nothing bought");
+    run(&mut app, "hearts.grant 1");
+    assert_eq!(the_box(&app).buttons[0].label, "Buy and wear · 500 ♥");
+    tap(&mut app, KeyCode::KeyX);
     frames(&mut app, 3);
     assert_eq!(balance(&app), 0);
-    let st = app.world().resource::<WorkshopState>();
-    let g = st.wallet.get("Rider").unwrap();
-    assert_eq!(g.kit_on(cat(), Slot::Helmet).unwrap().id, "helmet.tt.top");
-    // Tab in the picker: the face's tab, the glasses (free).
-    tap(&mut app, KeyCode::Tab);
-    let p = view(&app).picker.unwrap();
-    assert!(p.title.starts_with("Glasses"), "{}", p.title);
-    assert_eq!(p.rows[0].right, "free");
-    // A free choice applies at once: round glasses (the next tile).
-    tap(&mut app, KeyCode::ArrowRight);
-    tap(&mut app, KeyCode::Enter);
+    let worn = |app: &App, s: Slot| {
+        let st = app.world().resource::<WorkshopState>();
+        let g = st.wallet.get("Rider").unwrap();
+        g.kit_on(cat(), s).unwrap().id.clone()
+    };
+    assert_eq!(worn(&app, Slot::Helmet), "helmet.tt.top");
+    assert_eq!(the_box(&app).buttons[0].label, "Undo");
+    // X again buys nothing and takes nothing back.
+    tap(&mut app, KeyCode::KeyX);
     frames(&mut app, 3);
-    let riding = &app.world().resource::<RiderProfiles>().riding;
-    assert_eq!(riding.character().glasses, 2);
-    // ↑ to the lenses, → to the blue mirror lens, Enter: sunglasses.
-    tap(&mut app, KeyCode::ArrowUp);
-    for _ in 0..6 {
-        tap(&mut app, KeyCode::ArrowRight);
+    assert_eq!(
+        (balance(&app), worn(&app, Slot::Helmet)),
+        (0, "helmet.tt.top".into())
+    );
+    // A free choice is on at once: round glasses.
+    open_page(&mut app, "glasses");
+    let (round, ..) = find(&mut app, "Round");
+    press(&mut app, round);
+    let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.clone();
+    assert_eq!(riding(&app).character().glasses, 2);
+    // Down to the lens colours, → to the blue mirror lens (shown), Enter.
+    let blue = ocw_core::character::lens_parse("mirror-blue").unwrap();
+    let blue = card(&page(&app), &blue.to_string())
+        .expect("the blue mirror lens")
+        .0;
+    let Target::Choice { group, at } = blue else {
+        unreachable!()
+    };
+    for _ in 0..12 {
+        let key = match view(&app).page_focus.unwrap().0 {
+            Target::Choice { group: g, at: a } if g == group => match a.cmp(&at) {
+                std::cmp::Ordering::Less => KeyCode::ArrowRight,
+                std::cmp::Ordering::Equal => break,
+                std::cmp::Ordering::Greater => KeyCode::ArrowLeft,
+            },
+            _ => KeyCode::ArrowDown,
+        };
+        tap(&mut app, key);
     }
+    assert_eq!(view(&app).page_focus.map(|f| f.0), Some(blue));
     let shown = view(&app).rider.unwrap().look.character.lens;
     assert_eq!(
         shown,
         ocw_core::character::lens_parse("mirror-blue"),
         "live"
     );
+    assert_eq!(riding(&app).lens, None);
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 3);
-    let riding = &app.world().resource::<RiderProfiles>().riding;
-    assert_eq!(riding.lens.as_deref(), Some("mirror-blue"), "kept");
-    // Back, then *Try on the bike* (the last tab).
-    tap(&mut app, KeyCode::Escape);
-    while scene(&app).dress.slot() != picker::MirrorSlot::TryOn {
-        tap(&mut app, KeyCode::KeyE);
-    }
-    tap(&mut app, KeyCode::Enter);
+    assert_eq!(riding(&app).lens.as_deref(), Some("mirror-blue"), "kept");
+    // *On the bike* and back to the list.
+    run(&mut app, "workshop.page clothes");
+    press(&mut app, Target::OnBike);
     frames(&mut app, 40);
     assert_eq!(scene(&app).view(), camera::View::TryOn);
     assert!(view(&app).rider.unwrap().on_stand);
+    assert!(view(&app).page.is_none(), "nothing before the rider");
     tap(&mut app, KeyCode::Escape);
     frames(&mut app, 40);
     assert!(!view(&app).rider.unwrap().on_stand, "Back: standing again");
+    assert_eq!(page(&app).tabs.1, 1);
     // Leaving applies: the server rides with the TT helmet (Open, free
     // ride) and has the character with the lens.
-    for _ in 0..3 {
-        tap(&mut app, KeyCode::Escape);
-    }
-    frames(&mut app, 10);
-    assert!(!view(&app).open);
+    leave(&mut app);
     let c = &app.world().resource::<ClientState>().0;
     let me = c.rider_id().unwrap();
     assert!(c.rider_parts(me).contains(&"helmet.tt.top".to_string()));
@@ -804,11 +919,10 @@ fn the_character_corner_with_the_keyboard() {
 }
 
 /// The red fedora in the dressing room (spec 4C *Free kit items*): the
-/// head's helmet picker offers it free and unlocked at 0 ♥, focusing it
-/// puts it on the rider in the mirror, Wear takes it without a heart and
-/// keeps it in the wallet; leaving sends it with the kit – the server
-/// rides with it, the other riders' view draws it, and the physics stays
-/// the plain helmet's.
+/// helmet's page has it free at 0 ♥, under the pointer it is on the rider
+/// in the mirror, one press takes it without a heart and keeps it in the
+/// wallet; leaving sends it with the kit – the server rides with it, the
+/// other riders' view draws it, and the physics stays the plain helmet's.
 #[test]
 fn the_red_fedora_is_picked_free_and_worn() {
     let mut app = app();
@@ -819,35 +933,16 @@ fn the_red_fedora_is_picked_free_and_worn() {
     run(&mut app, &format!("hearts.grant {}", -START));
     assert_eq!(balance(&app), 0);
     to_mirror(&mut app);
-    for _ in 0..2 {
-        shift_tab(&mut app);
-    }
-    frames(&mut app, 40);
-    let p = view(&app).picker.expect("the helmet picker");
-    assert!(p.title.starts_with("Helmet"), "{}", p.title);
-    let k = p
-        .rows
-        .iter()
-        .position(|r| r.left.starts_with("Red fedora"))
-        .expect("the red fedora in the helmet picker");
-    assert!(
-        !p.rows[k].locked && p.rows[k].right == "free",
-        "{:?}",
-        p.rows[k]
-    );
-    for _ in 0..k {
-        tap(&mut app, KeyCode::ArrowRight);
-    }
-    let v = view(&app);
+    open_page(&mut app, "helmet");
+    let (fedora, word, _) = find(&mut app, "Red fedora");
+    assert_eq!(word, "free");
+    hover(&mut app, Some(fedora));
     assert_eq!(
-        v.rider.as_ref().unwrap().kit,
-        vec!["helmet-red-fedora".to_string()],
-        "the live preview"
+        view(&app).rider.unwrap().kit,
+        ["helmet-red-fedora"],
+        "shown"
     );
-    // Wear: the dialog with Cancel focused; Up + Enter takes it.
-    tap(&mut app, KeyCode::Enter);
-    tap(&mut app, KeyCode::ArrowUp);
-    tap(&mut app, KeyCode::Enter);
+    press(&mut app, fedora);
     frames(&mut app, 3);
     assert_eq!(balance(&app), 0, "free");
     {
@@ -858,16 +953,8 @@ fn the_red_fedora_is_picked_free_and_worn() {
             "helmet.red-fedora.entry"
         );
     }
-    assert_eq!(
-        view(&app).rider.unwrap().kit,
-        vec!["helmet-red-fedora".to_string()],
-        "worn"
-    );
-    for _ in 0..4 {
-        tap(&mut app, KeyCode::Escape);
-    }
-    frames(&mut app, 10);
-    assert!(!view(&app).open);
+    assert_eq!(view(&app).rider.unwrap().kit, ["helmet-red-fedora"], "worn");
+    leave(&mut app);
     let c = &app.world().resource::<ClientState>().0;
     let me = c.rider_id().unwrap();
     let parts = c.rider_parts(me);
@@ -884,71 +971,39 @@ fn the_red_fedora_is_picked_free_and_worn() {
 }
 
 /// The cycling glasses in the dressing room (spec 4C *Cycling glasses*):
-/// the glasses' picker goes on after the three free ones with the pairs
-/// that cost hearts – locked below their price, on the rider in the mirror
-/// when focused, bought with the dialog, worn and kept in the wallet; the
-/// frame takes its colour; the server and the other riders get the pair,
-/// older apps the free glasses closest to it; choosing free glasses takes
+/// the page has the free ones and the pairs that cost hearts – one heart
+/// short, tried on the bare head, bought and worn; the frame takes its
+/// colour; the server and the other riders get the pair; free glasses take
 /// the pair off again without losing it.
 #[test]
 fn the_cycling_glasses_are_bought_and_worn() {
     use ocw_core::glasses::PAIRS;
     let mut app = app();
-    let price = i64::from(cat().get("glasses.shield-full.top").unwrap().hearts);
-    run(&mut app, &format!("hearts.grant {}", price - 1 - START));
-    to_mirror(&mut app);
-    shift_tab(&mut app);
-    frames(&mut app, 40);
-    let glasses = |app: &App| view(app).picker.expect("the glasses' picker");
-    while !view(&app)
-        .picker
-        .is_some_and(|p| p.title.starts_with("Glasses"))
-    {
-        tap(&mut app, KeyCode::Tab);
-        frames(&mut app, 5);
-    }
-    let p = glasses(&app);
-    assert_eq!(p.rows.len(), 3 + PAIRS.len());
-    let k = p
-        .rows
-        .iter()
-        .position(|r| r.left.starts_with(PAIRS[6].name))
-        .expect("the full-frame shield");
-    assert!(
-        p.rows[k].locked && p.rows[k].right.contains("needs 1 ♥ more"),
-        "{:?}",
-        p.rows[k]
+    let part = cat().get("glasses.shield-full.top").unwrap();
+    run(
+        &mut app,
+        &format!("hearts.grant {}", i64::from(part.hearts) - 1 - START),
     );
-    run(&mut app, "hearts.grant 1");
-    for _ in p.focus..k {
-        tap(&mut app, KeyCode::ArrowRight);
-    }
-    let v = view(&app);
+    to_mirror(&mut app);
+    open_page(&mut app, "glasses");
+    let name = short("glasses.shield-full.top");
+    let (shield, _, tone) = find(&mut app, &name);
+    assert_eq!(tone, Tone::Short);
+    press(&mut app, shield);
+    assert_eq!(the_box(&app).buttons[0].label, "1 ♥ short");
     assert_eq!(
-        v.rider.as_ref().unwrap().kit,
-        vec![PAIRS[6].model, "helmet-off"],
+        view(&app).rider.unwrap().kit,
+        [PAIRS[6].model, "helmet-off"],
         "on the bare head"
     );
-    assert!(
-        v.picker
-            .unwrap()
-            .detail
-            .iter()
-            .any(|l| l.contains("Looks only"))
-    );
-    tap(&mut app, KeyCode::Enter);
-    tap(&mut app, KeyCode::ArrowUp);
-    tap(&mut app, KeyCode::Enter);
+    assert_eq!(the_box(&app).note, None, "a look: nothing about races");
+    run(&mut app, "hearts.grant 1");
+    press(&mut app, Target::Buy);
     frames(&mut app, 3);
     assert_eq!(balance(&app), 0, "paid");
-    let p = glasses(&app);
-    assert!(p.rows[k].chosen && !p.rows[1].chosen, "worn");
+    assert_eq!(find(&mut app, &name).2, Tone::On, "worn");
     run(&mut app, "character --glasses-frame #D8402A");
-    for _ in 0..4 {
-        tap(&mut app, KeyCode::Escape);
-    }
-    frames(&mut app, 10);
-    assert!(!view(&app).open);
+    leave(&mut app);
     let c = &app.world().resource::<ClientState>().0;
     let me = c.rider_id().unwrap();
     assert_eq!(
@@ -970,6 +1025,11 @@ fn the_cycling_glasses_are_bought_and_worn() {
         riding.character().glasses_frame,
         Some(ocw_core::Rgb(0xD8402A))
     );
+}
+
+/// A part's name under its picture.
+fn short(id: &str) -> String {
+    cat().get(id).unwrap().short.clone().expect("a short name")
 }
 
 /// The Christmas hat (spec 4C *Free kit items*): taken with the console
@@ -998,32 +1058,17 @@ fn the_christmas_hat_is_taken_free_and_worn() {
     );
 }
 
-/// Shift+Tab: the previous tab of the dressing room.
-fn shift_tab(app: &mut App) {
-    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-    keys.press(KeyCode::ShiftLeft);
-    keys.press(KeyCode::Tab);
-    app.update();
-    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-    keys.release(KeyCode::Tab);
-    keys.release(KeyCode::ShiftLeft);
-    keys.clear();
-    app.update();
-}
-
-/// The same dressing room with the gamepad (LB / RB the slots, LT / RT
-/// the tabs, A, B), the mouse (hover and click on the rider's body, also
-/// while a picker is open; the tabs) and touch (a tap on the body and on
-/// a tab): the torso opens the jerseys, the feet the socks with their
-/// colour, the face the glasses with their lenses, the Character tab the
-/// whole editor (spec 4C *Dressing room*, v7.96).
+/// The same pages with the gamepad (LB / RB the tabs, the pad, A, B), the
+/// mouse (a click on the rider's body, also while a page is open) and
+/// touch (a tap on the body): the socks with their colour, the jerseys, the
+/// newk.it kit, the eyes.
 #[test]
-fn the_character_corner_with_gamepad_mouse_and_touch() {
+fn the_dressing_room_with_gamepad_mouse_and_touch() {
     use bevy::input::gamepad::{Gamepad, GamepadButton};
     let mut app = app();
     to_mirror(&mut app);
     let pad = app.world_mut().spawn(Gamepad::default()).id();
-    let press = |app: &mut App, b: GamepadButton| {
+    let button = |app: &mut App, b: GamepadButton| {
         app.world_mut()
             .get_mut::<Gamepad>(pad)
             .unwrap()
@@ -1035,145 +1080,91 @@ fn the_character_corner_with_gamepad_mouse_and_touch() {
         g.digital_mut().clear();
         app.update();
     };
-    press(&mut app, GamepadButton::RightTrigger);
-    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::Pattern);
-    press(&mut app, GamepadButton::LeftTrigger);
-    assert_eq!(
-        scene(&app).dress.slot(),
-        picker::MirrorSlot::Kit(Slot::Jersey)
-    );
-    // RT: the next tab (the hands), its gloves open; B closes.
-    press(&mut app, GamepadButton::RightTrigger2);
-    assert_eq!(scene(&app).dress.section(), picker::Section::Hands);
-    frames(&mut app, 40);
-    assert!(view(&app).picker.unwrap().title.starts_with("Gloves"));
-    press(&mut app, GamepadButton::East);
-    assert!(scene(&app).picker.is_none());
-    // RB on to *Try on the bike* (past the legs and the feet), A.
-    for _ in 0..8 {
-        if scene(&app).dress.slot() == picker::MirrorSlot::TryOn {
+    // RB: the next tab, LB: back.
+    button(&mut app, GamepadButton::RightTrigger);
+    assert_eq!((page(&app).tabs.1, title(&app)), (2, None), "Rider");
+    button(&mut app, GamepadButton::LeftTrigger);
+    assert_eq!(page(&app).tabs.1, 1, "Clothes");
+    // Down to *Go Ride!* and *On the bike* beside it, A.
+    for _ in 0..20 {
+        if view(&app).page_focus.map(|f| f.0) == Some(Target::OnBike) {
             break;
         }
-        press(&mut app, GamepadButton::RightTrigger);
+        let at_feet = view(&app).page_focus.map(|f| f.0) == Some(Target::GoRide);
+        button(
+            &mut app,
+            if at_feet {
+                GamepadButton::DPadLeft
+            } else {
+                GamepadButton::DPadDown
+            },
+        );
     }
-    assert_eq!(scene(&app).dress.slot(), picker::MirrorSlot::TryOn);
-    press(&mut app, GamepadButton::South);
+    assert_eq!(view(&app).page_focus.map(|f| f.0), Some(Target::OnBike));
+    button(&mut app, GamepadButton::South);
     frames(&mut app, 40);
     assert_eq!(scene(&app).view(), camera::View::TryOn);
-    assert!(view(&app).hint.contains("Ⓑ"), "{}", view(&app).hint);
-    press(&mut app, GamepadButton::East);
-    frames(&mut app, 40);
-    assert_eq!(
-        scene(&app).view(),
-        camera::View::Dress {
-            front: false,
-            face: false,
-            part: None,
-        }
-    );
-    // The hotspots' screen positions (the 1280 × 720 default window).
-    let points = |app: &App| {
-        let st = app.world().resource::<WorkshopState>();
-        let s = st.scene.as_ref().unwrap();
-        let layout = ocw_assets::workshop::layout(s.bikes.len());
-        let pose = s.pose(&layout);
-        layout
-            .rider_hotspots(1.0)
-            .map(|p| pose.to_screen(Vec2::new(1280.0, 720.0), p))
+    assert!(view(&app).back, "a button for the way back");
+    button(&mut app, GamepadButton::East);
+    frames(&mut app, 60);
+    assert_eq!(page(&app).tabs.1, 1, "the list again");
+    let part = |app: &App, name: &str| {
+        let v = view(app);
+        let p = v.parts.iter().find(|p| p.label == name);
+        p.and_then(|p| p.screen)
+            .unwrap_or_else(|| panic!("{:?}", v.parts))
     };
-    // Touch: a tap on the socks' button opens the socks with their colour
-    // row.
-    let feet = points(&app)[11].expect("the socks in view");
+    // Touch: a tap on the socks opens the socks with their colours;
+    // a press on a square is the socks' colour, kept in the rider.
+    let feet = part(&app, "Socks");
     touch(&mut app, TouchPhase::Started, 7, feet);
     touch(&mut app, TouchPhase::Ended, 7, feet);
-    frames(&mut app, 2);
-    assert_eq!(
-        scene(&app).dress.slot(),
-        picker::MirrorSlot::Kit(Slot::Socks)
-    );
-    let p = view(&app).picker.expect("the socks picker");
-    assert!(p.title.starts_with("Socks"), "{}", p.title);
-    let row = p.swatches.expect("the socks' colour row");
-    assert!(row.label.contains("socks"), "{}", row.label);
-    // A tap on a swatch applies the socks' colour (kept in the rider).
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::SwatchClick(4));
-    frames(&mut app, 3);
-    let socks = app
-        .world()
-        .resource::<RiderProfiles>()
-        .riding
-        .look()
-        .design
-        .socks;
-    assert_eq!(socks, Some(ocw_core::bike::PALETTE[3]));
-    // The mouse: a click near the jersey's button while the socks are open – the
-    // jerseys with their colour row.
+    // (Longer than a double tap: `press` reports no place of its own.)
+    frames(&mut app, 25);
+    assert_eq!(title(&app).as_deref(), Some("Socks"));
+    let colour = ocw_core::bike::PALETTE[3];
+    let (square, ..) = find(&mut app, &colour.to_string());
+    press(&mut app, square);
+    let look = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
+    assert_eq!(look(&app).design.socks, Some(colour));
+    // The mouse: back to the whole rider, a click on the chest.
+    tap(&mut app, KeyCode::Escape);
     frames(&mut app, 40);
-    let torso = points(&app)[7].expect("the jersey in view");
+    let torso = part(&app, "Jersey");
     app.world_mut()
         .resource_mut::<WorkshopState>()
         .queued
         .push(Act::Activate(torso + Vec2::new(4.0, 6.0)));
-    frames(&mut app, 2);
-    assert_eq!(
-        scene(&app).dress.slot(),
-        picker::MirrorSlot::Kit(Slot::Jersey)
-    );
-    let p = view(&app).picker.expect("the jerseys");
-    assert!(p.swatches.is_some(), "the jersey's colour row");
-    // The tabs by touch or click: the torso's jersey designs, the newk.it
-    // kit applied (with the rider's name on it, its colours).
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Tab(1));
+    frames(&mut app, 25);
+    assert_eq!(title(&app).as_deref(), Some("Jersey"));
+    // The newk.it kit applied (with the rider's name on it, its colours).
+    let (newkit, ..) = find(&mut app, "newk.it");
+    press(&mut app, newkit);
+    assert_eq!(look(&app).pattern, ocw_core::KitPattern::Newkit);
+    // The Rider tab by a click; its eyes.
+    press(&mut app, Target::Tab(2));
+    frames(&mut app, 25);
+    let eyes = (page(&app).list.iter())
+        .position(|r| r.name.starts_with("Eyes"))
+        .unwrap();
+    press(&mut app, Target::Row(eyes));
     frames(&mut app, 45);
-    let p = view(&app).picker.expect("the jersey designs");
-    let newkit = p
-        .rows
-        .iter()
-        .position(|r| r.left.contains("newk.it"))
-        .expect("the newk.it kit");
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::RowClick(newkit));
-    frames(&mut app, 3);
-    let look = app.world().resource::<RiderProfiles>().riding.look();
-    assert_eq!(look.pattern, ocw_core::KitPattern::Newkit);
-    // The Character tab: the whole editor, its eye colours too.
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Section(0));
-    frames(&mut app, 2);
-    let tabs = view(&app).tabs.unwrap();
-    assert_eq!(tabs.sections[tabs.section], "Character");
-    let eyes = tabs.slots.iter().position(|s| s == "Eye colour").unwrap();
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Tab(eyes));
-    frames(&mut app, 45);
-    assert!(view(&app).picker.unwrap().title.starts_with("Eye colour"));
+    assert_eq!(title(&app), Some(page(&app).list[eyes].name.clone()));
 }
 
 /// Spec 4R, P1 (the user, 2026-12-13): a bike or body choice is only
-/// chosen by a press. The beard tiles of the Character tab, through the
+/// chosen by a press. The beards of the Rider tab, through the
 /// real input: the keyboard's arrows, the pointer's hover and its leaving,
 /// the gamepad's pad and A, the mouse click – a focus or a hover shows the
-/// preview on the rider (marked, with the hint) and saves nothing, leaving
-/// the tile puts the saved beard back, Enter / A / a click choose it.
+/// preview on the rider and saves nothing, leaving
+/// the picture puts the saved beard back, Enter / A / a click choose it.
 #[test]
 fn a_beard_is_chosen_only_by_a_press_with_every_device() {
     use bevy::input::gamepad::{Gamepad, GamepadButton};
     let mut app = app();
     to_mirror(&mut app);
     let pad = app.world_mut().spawn(Gamepad::default()).id();
-    let press = |app: &mut App, b: GamepadButton| {
+    let button = |app: &mut App, b: GamepadButton| {
         app.world_mut()
             .get_mut::<Gamepad>(pad)
             .unwrap()
@@ -1185,19 +1176,7 @@ fn a_beard_is_chosen_only_by_a_press_with_every_device() {
         g.digital_mut().clear();
         app.update();
     };
-    // The Character tab, its beard.
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Section(0));
-    frames(&mut app, 2);
-    let tabs = view(&app).tabs.unwrap();
-    let beard = tabs.slots.iter().position(|s| s == "Beard").unwrap();
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Tab(beard));
-    frames(&mut app, 45);
+    open_page(&mut app, "beard");
     let beard_now = |app: &App| {
         app.world()
             .resource::<RiderProfiles>()
@@ -1206,136 +1185,68 @@ fn a_beard_is_chosen_only_by_a_press_with_every_device() {
             .beard
     };
     let shown = |app: &App| view(app).rider.expect("the rider").look.character.beard;
-    let p = view(&app).picker.expect("the beard tiles");
-    assert!(p.title.starts_with("Beard"), "{}", p.title);
     let saved = beard_now(&app);
-    let home = p.focus;
-    assert!(
-        p.rows[home].chosen && !p.rows[home].previewed,
-        "✓ on the saved"
-    );
-    assert_eq!(p.subtitle, None, "no hint before a preview");
+    let at = |b: u8| match view(&app).page_focus.unwrap().0 {
+        Target::Choice { group, .. } => Target::Choice {
+            group,
+            at: b.into(),
+        },
+        t => panic!("{t:?}"),
+    };
+    // (Its own page: the beards, then the moustaches and the colour.)
+    let Target::Choice { group, .. } = at(0) else {
+        unreachable!()
+    };
+    let beard = |b: usize| Target::Choice { group, at: b };
+    let marked = |app: &App| match view(app).page_focus {
+        Some((Target::Choice { at, .. }, _)) => at,
+        f => panic!("{f:?}"),
+    };
+    let home = marked(&app);
+    assert_eq!(home, saved as usize, "the marker starts on what is on");
     // Keyboard: → previews the next beard on the rider, saves nothing.
     tap(&mut app, KeyCode::ArrowRight);
-    let p = view(&app).picker.unwrap();
-    assert_ne!(p.focus, home);
-    assert!(p.rows[p.focus].previewed && !p.rows[p.focus].chosen);
-    assert!(p.rows[home].chosen, "the saved one keeps its ✓");
-    assert_eq!(p.subtitle.as_deref(), Some(ocw_ui::workshop::CHOOSE_HINT));
-    assert_eq!(shown(&app) as usize, p.focus, "the rider shows the preview");
+    assert_eq!(marked(&app), home + 1);
+    assert_eq!(shown(&app) as usize, home + 1, "the rider shows it");
     assert_eq!(beard_now(&app), saved, "nothing saved by a focus");
-    // The pointer: over another tile, then away – the saved one is back.
-    let other = (home + 3) % p.rows.len();
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Row(other));
-    frames(&mut app, 2);
+    // The pointer: over another picture, then away – the saved one is back.
+    let other = home + 3;
+    hover(&mut app, Some(beard(other)));
     assert_eq!(shown(&app) as usize, other, "hover previews");
     assert_eq!(beard_now(&app), saved, "nothing saved by a hover");
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::RowLeave);
-    frames(&mut app, 3);
+    hover(&mut app, None);
     assert_eq!(
         shown(&app) as usize,
         other,
-        "not yet: the gap between tiles"
+        "not yet: the gap between pictures"
     );
     frames(&mut app, 12);
-    let p = view(&app).picker.unwrap();
-    assert_eq!(p.focus, home, "leaving puts the saved choice back");
-    assert_eq!(shown(&app), saved);
+    assert_eq!(shown(&app), saved, "leaving puts the saved choice back");
     assert_eq!(beard_now(&app), saved);
-    assert_eq!(p.subtitle, None);
     // A click chooses.
-    app.world_mut().resource_mut::<WorkshopPointer>().0.extend([
-        WorkshopPointerEvent::Row(other),
-        WorkshopPointerEvent::RowClick(other),
-    ]);
-    frames(&mut app, 3);
+    press(&mut app, beard(other));
     assert_eq!(beard_now(&app) as usize, other, "the click chose it");
-    let p = view(&app).picker.unwrap();
-    assert!(p.rows[other].chosen, "✓ moves to it once saved");
-    // The gamepad: the pad's right previews, A chooses.
-    press(&mut app, GamepadButton::DPadRight);
-    let next = view(&app).picker.unwrap().focus;
-    assert_ne!(next, other);
+    // The gamepad: the pad's left previews, A chooses.
+    button(&mut app, GamepadButton::DPadLeft);
+    assert_eq!(marked(&app), other - 1);
     assert_eq!(beard_now(&app) as usize, other, "the pad only previews");
-    assert_eq!(shown(&app) as usize, next);
-    press(&mut app, GamepadButton::South);
+    assert_eq!(shown(&app) as usize, other - 1);
+    button(&mut app, GamepadButton::South);
     frames(&mut app, 3);
-    assert_eq!(beard_now(&app) as usize, next, "A chose it");
+    assert_eq!(beard_now(&app) as usize, other - 1, "A chose it");
     // The keyboard: → and Enter.
     tap(&mut app, KeyCode::ArrowRight);
-    let after = view(&app).picker.unwrap().focus;
-    assert_eq!(beard_now(&app) as usize, next);
+    assert_eq!(beard_now(&app) as usize, other - 1);
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 3);
-    assert_eq!(beard_now(&app) as usize, after, "Enter chose it");
+    assert_eq!(beard_now(&app) as usize, other, "Enter chose it");
     // Back with a preview: the saved beard shows again.
-    tap(&mut app, KeyCode::ArrowRight);
-    assert_ne!(shown(&app) as usize, after);
+    tap(&mut app, KeyCode::ArrowLeft);
+    assert_ne!(shown(&app) as usize, other);
     tap(&mut app, KeyCode::Escape);
     frames(&mut app, 3);
-    assert_eq!(shown(&app) as usize, after, "Back restores");
-    assert_eq!(beard_now(&app) as usize, after);
-}
-
-/// Spec 4R, P1: the jersey designer in the app – a click on a row selects
-/// it and no longer steps its value, → previews (marked), Enter chooses.
-#[test]
-fn the_jersey_designer_needs_a_press_in_the_app() {
-    let mut app = app();
-    to_mirror(&mut app);
-    // The torso's tab: the second slot is the jersey designs; the
-    // designer's own page is the "Jersey designer" slot of the tab.
-    let tabs = view(&app).tabs.unwrap();
-    let designer = tabs
-        .slots
-        .iter()
-        .position(|s| s.contains("designer"))
-        .expect("the torso's jersey designer");
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Tab(designer));
-    frames(&mut app, 45);
-    let p = view(&app).picker.expect("the designer");
-    let number_of = |app: &App| {
-        app.world()
-            .resource::<RiderProfiles>()
-            .riding
-            .look()
-            .design
-            .number
-    };
-    let number = p
-        .rows
-        .iter()
-        .position(|r| r.left == "Race number")
-        .expect("the race number field");
-    let saved = number_of(&app);
-    // A click selects the row, its value stays.
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::RowClick(number));
-    frames(&mut app, 3);
-    let p = view(&app).picker.unwrap();
-    assert_eq!(p.focus, number);
-    assert!(!p.rows[number].previewed, "a click does not step");
-    // → previews the next number, marked; nothing saved.
-    tap(&mut app, KeyCode::ArrowRight);
-    let p = view(&app).picker.unwrap();
-    assert!(p.rows[number].previewed, "{:?}", p.rows[number]);
-    assert!(p.rows[number].right.contains("preview"));
-    assert_eq!(number_of(&app), saved);
-    // Enter chooses it.
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 3);
-    assert_eq!(number_of(&app), saved + 1, "Enter applied the design");
+    assert_eq!(shown(&app) as usize, other, "Back restores");
+    assert_eq!(beard_now(&app) as usize, other);
 }
 
 /// What the panel's observers push (a click, a tap), as they do.
@@ -1347,17 +1258,13 @@ fn point(app: &mut App, events: &[WorkshopPointerEvent]) {
     frames(app, 3);
 }
 
-/// The jersey designer opened; the race number's row.
-fn open_designer(app: &mut App) -> usize {
+/// The jersey's page opened; its race number.
+fn open_number(app: &mut App) -> Target {
     to_mirror(app);
-    open_slot(app, "Jersey designer");
-    view(app)
-        .picker
-        .expect("the designer")
-        .rows
-        .iter()
-        .position(|r| r.left == "Race number")
-        .expect("the race number field")
+    run(app, "workshop.dress torso jersey-designer");
+    frames(app, 45);
+    assert_eq!(title(app).as_deref(), Some("Jersey"));
+    value(app, "Race number").0
 }
 
 /// The saved race number.
@@ -1394,52 +1301,44 @@ fn number_on_the_server(app: &mut App) -> Option<u16> {
 /// Bug 2026-12-24 "start numbers cannot be changed": since 4R a click on a
 /// row of the jersey designer only selected it, and nothing else on the
 /// panel could change or choose a value – with a mouse or a finger no
-/// field could be changed at all. Now ‹ › step it, a press on the row (or
-/// its √) chooses the preview, and the race number has on-screen keys.
+/// field could be changed at all. Now − and + step it, a press on it opens
+/// on-screen keys.
 #[test]
 fn the_race_number_is_changed_with_the_pointer_alone() {
     use WorkshopPointerEvent as E;
     use ocw_render::workshop::NumberKey as K;
     let mut app = app();
-    let row = open_designer(&mut app);
-    // A press on the row opens the keys; 4 2 previews, OK chooses.
-    point(&mut app, &[E::Row(row), E::RowClick(row)]);
-    assert!(view(&app).picker.unwrap().keypad);
-    point(&mut app, &[E::Key(K::Digit(4))]);
-    // The pointer's way to the next key: off the row, over the gap.
-    point(&mut app, &[E::RowLeave]);
-    frames(&mut app, 15);
-    point(&mut app, &[E::Key(K::Digit(2))]);
-    assert_eq!((shown_number(&app), number(&app)), (42, 0), "a preview");
-    point(&mut app, &[E::Key(K::Ok)]);
-    assert_eq!((shown_number(&app), number(&app)), (42, 42), "chosen");
-    let p = view(&app).picker.unwrap();
-    assert!(!p.keypad && !p.rows[row].previewed);
-    assert!(view(&app).caption.unwrap().contains("Race number 42"));
-    // › previews; the pointer crosses other rows; √ (the row) chooses.
-    point(&mut app, &[E::RowStep(row, 1), E::RowStep(row, 1)]);
-    point(&mut app, &[E::RowLeave, E::Row(row - 1), E::RowLeave]);
-    frames(&mut app, 15);
-    assert_eq!((shown_number(&app), number(&app)), (44, 42));
-    point(&mut app, &[E::RowClick(row)]);
-    assert_eq!(number(&app), 44);
-    // Back with the keys open: only they close, the number stays.
-    point(&mut app, &[E::RowClick(row), E::Key(K::Digit(7)), E::Back]);
-    let p = view(&app).picker.expect("still the designer");
-    assert!(!p.keypad);
-    assert_eq!((shown_number(&app), number(&app)), (44, 44));
-    // The other fields of the designer the same way.
-    let pattern = |app: &App| {
-        app.world()
-            .resource::<RiderProfiles>()
-            .riding
-            .look()
-            .pattern
+    let n = open_number(&mut app);
+    let Target::Value(group) = n else {
+        unreachable!()
     };
-    let before = pattern(&app);
-    point(&mut app, &[E::RowStep(0, 1), E::RowClick(0)]);
-    assert_ne!(pattern(&app), before);
-    assert_eq!(number(&app), 44);
+    // A press on the value opens the keys; 4 2 shows, OK keeps it.
+    press(&mut app, n);
+    assert!(the_box(&app).keys);
+    point(&mut app, &[E::Page(Target::Key(K::Digit(4)))]);
+    // The pointer's way to the next key: over the gap.
+    hover(&mut app, None);
+    frames(&mut app, 15);
+    press(&mut app, Target::Key(K::Digit(2)));
+    frames(&mut app, 100);
+    assert_eq!((shown_number(&app), number(&app)), (42, 0), "until OK");
+    press(&mut app, Target::Key(K::Ok));
+    assert_eq!((shown_number(&app), number(&app)), (42, 42), "kept");
+    assert!(page(&app).buy.is_none(), "the keys are gone");
+    // + twice, the pointer elsewhere: kept once it rests.
+    press(&mut app, Target::Step { group, by: 1 });
+    press(&mut app, Target::Step { group, by: 1 });
+    hover(&mut app, Some(Target::More));
+    assert_eq!((shown_number(&app), number(&app)), (44, 42));
+    frames(&mut app, 40);
+    assert_eq!((shown_number(&app), number(&app)), (44, 44));
+    // Back with the keys open: only they close, the number stays.
+    press(&mut app, n);
+    press(&mut app, Target::Key(K::Digit(7)));
+    press(&mut app, Target::Back);
+    assert_eq!(title(&app).as_deref(), Some("Jersey"));
+    assert!(page(&app).buy.is_none());
+    assert_eq!((shown_number(&app), number(&app)), (44, 44));
     // The server has it, so every other rider sees it.
     assert_eq!(number_on_the_server(&mut app), Some(44));
     // None again (an Esc too many had opened the ride's menu, which takes
@@ -1447,15 +1346,10 @@ fn the_race_number_is_changed_with_the_pointer_alone() {
     run(&mut app, "menu close");
     run(&mut app, "workshop.dress torso jersey-designer");
     frames(&mut app, 60);
-    assert!(
-        view(&app).picker.expect("the designer").rows[row]
-            .right
-            .starts_with("44")
-    );
-    point(
-        &mut app,
-        &[E::RowClick(row), E::Key(K::None), E::Key(K::Ok)],
-    );
+    assert_eq!(value(&app, "Race number").1, "44");
+    for t in [n, Target::Key(K::None), Target::Key(K::Ok)] {
+        press(&mut app, t);
+    }
     assert_eq!((shown_number(&app), number(&app)), (0, 0));
     assert!(matches!(number_on_the_server(&mut app), None | Some(0)));
 }
@@ -1466,10 +1360,8 @@ fn the_race_number_is_changed_with_the_pointer_alone() {
 #[test]
 fn the_race_number_is_typed_on_the_keyboard() {
     let mut app = app();
-    let row = open_designer(&mut app);
-    for _ in 0..row {
-        tap(&mut app, KeyCode::ArrowDown);
-    }
+    let n = open_number(&mut app);
+    assert!(view(&app).page_focus.is_some());
     for k in [KeyCode::Digit4, KeyCode::Numpad2, KeyCode::Digit7] {
         tap(&mut app, k);
     }
@@ -1484,6 +1376,7 @@ fn the_race_number_is_typed_on_the_keyboard() {
     tap(&mut app, KeyCode::Digit8);
     tap(&mut app, KeyCode::ArrowRight);
     assert_eq!((shown_number(&app), number(&app)), (9, 42));
+    assert_eq!(view(&app).page_focus, Some((n, true)), "on the number");
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 3);
     assert_eq!(number(&app), 9);
@@ -1497,10 +1390,8 @@ fn the_race_number_is_typed_on_the_keyboard() {
     frames(&mut app, 3);
     assert_eq!((shown_number(&app), number(&app)), (0, 0));
     // Elsewhere Backspace still goes back.
-    open_slot(&mut app, "Jersey designer");
-    assert!(view(&app).picker.is_some());
     tap(&mut app, KeyCode::Backspace);
-    assert!(view(&app).picker.is_none());
+    assert_eq!(title(&app), None, "the list");
 }
 
 /// The race number with the gamepad: the D-pad steps by one, held it runs
@@ -1509,7 +1400,10 @@ fn the_race_number_is_typed_on_the_keyboard() {
 fn the_race_number_is_run_through_with_the_gamepad() {
     use bevy::input::gamepad::{Gamepad, GamepadButton as B};
     let mut app = app();
-    let row = open_designer(&mut app);
+    let n = open_number(&mut app);
+    press(&mut app, n);
+    press(&mut app, Target::Back);
+    assert_eq!(view(&app).page_focus, Some((n, true)));
     let pad = app.world_mut().spawn(Gamepad::default()).id();
     let hold = |app: &mut App, b: B, n: usize| {
         app.world_mut()
@@ -1535,9 +1429,6 @@ fn the_race_number_is_run_through_with_the_gamepad() {
             .clear();
         app.update();
     };
-    for _ in 0..row {
-        hold(&mut app, B::DPadDown, 1);
-    }
     hold(&mut app, B::DPadRight, 1);
     assert_eq!((shown_number(&app), number(&app)), (1, 0));
     // Held 3 s (20 ms frames).
@@ -1617,29 +1508,12 @@ fn the_character_command_and_the_front_view() {
         "out of the palette: refused"
     );
     run(&mut app, "workshop.mirror off");
-    to_mirror_front(&mut app);
+    to_mirror(&mut app);
     assert!(!view(&app).mirror);
 }
 
-fn to_mirror_front(app: &mut App) {
-    run(app, "workshop open");
-    choose(app, ocw_ui::workshop::model::RoomItem::Mirror);
-    tap(app, KeyCode::Enter);
-    frames(app, 50);
-    tap(app, KeyCode::Enter);
-    frames(app, 40);
-    assert_eq!(
-        scene(app).view(),
-        camera::View::Dress {
-            front: true,
-            face: false,
-            part: None,
-        }
-    );
-}
-
-/// The bench (spec 4D) in the app: `workshop plus` opens the catalogue on
-/// the "+" hook; `bikes.buy` hangs the new bike there – the scene and the
+/// The bench (spec 4D) in the app: `workshop plus` opens *My bikes* with
+/// the new ones; `bikes.buy` hangs the new bike there – the scene and the
 /// view get a hook more –, `bikes.sell` frees it again.
 #[test]
 fn bikes_are_bought_onto_the_plus_hook_and_sold() {
@@ -1647,13 +1521,11 @@ fn bikes_are_bought_onto_the_plus_hook_and_sold() {
     run(&mut app, "hearts.grant 10000");
     run(&mut app, "workshop open");
     run(&mut app, "workshop plus");
-    // The list shows as the camera lands at the hook.
     frames(&mut app, 30);
     let v = view(&app);
-    assert!(v.plus_focused);
-    let p = v.picker.expect("the catalogue");
-    assert!(p.title.starts_with("The bench"), "{}", p.title);
-    assert!(p.rows.len() <= 6);
+    let p = v.page.expect("the panel");
+    assert_eq!(p.title.as_deref(), Some("My bikes"));
+    assert!(card(&p, "Road").is_some(), "{:#?}", p.targets());
     run(
         &mut app,
         "bikes.buy frame.road-aero.top --with groupset.road-electronic.mid --with wheels.road-alloy.mid",
@@ -1704,139 +1576,435 @@ fn stand_variants(app: &App) -> Vec<String> {
     m
 }
 
-/// The bike stand's tiles in the app (spec 4B / 4G *Tiles*): the wheels'
-/// tiles with thumbnails (keyed by part and paint), the gain against the
-/// base part on the flat and the climb and the weight, the bike's line
-/// under the title; the keyboard, the gamepad, the mouse and a tap move
-/// the focus and preview on the stand bike at once, a tap opens the
-/// dialog, Esc cancels it and then restores the fitted wheels.
+/// "Frame & paint" → "frame-paint" (a page's console name).
+fn slug(name: &str) -> String {
+    let words = name.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+    words.join("-").to_lowercase()
+}
+
+/// The rider's garage.
+fn garage(app: &App) -> ocw_ui::workshop::wallet::Garage {
+    let st = app.world().resource::<WorkshopState>();
+    st.wallet.get("Rider").unwrap().clone()
+}
+
+/// The ids fitted on the road bike, by slot.
+fn fitted(app: &App) -> Vec<(Slot, String)> {
+    let g = garage(app);
+    let b = g.bike("road").unwrap();
+    Slot::ALL
+        .into_iter()
+        .filter_map(|s| Some((s, g.part_on(cat(), b, s)?.id.clone())))
+        .collect()
+}
+
+/// The wheels' page in the app (4T) with every device: each picture is of
+/// the part on this bike; the keyboard, the gamepad and the mouse show what
+/// they are on, on the stand; a tap tries it on, a tap on the fitted ones
+/// takes it off; leaving the page with something tried on says that nothing
+/// was bought.
 #[test]
-fn the_bike_stand_tiles_with_every_device() {
+fn the_wheels_page_with_every_device() {
     use bevy::input::gamepad::{Gamepad, GamepadButton};
     let mut app = app();
     run(&mut app, "workshop open");
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 40);
-    let wheels = ocw_assets::bikes::HOTSPOT_SLOTS
-        .iter()
-        .position(|s| *s == "wheels")
-        .unwrap();
-    while scene(&app).hotspot != wheels {
-        tap(&mut app, KeyCode::KeyE);
-    }
-    let fitted = stand_variants(&app);
+    let wheels = row(&app, "Wheels & tyres");
+    go_to(&mut app, KeyCode::ArrowDown, wheels);
+    let bare = stand_variants(&app);
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 45);
-    let p = view(&app).picker.expect("the wheels' picker");
-    let t = p.tiles.expect("tiles");
-    assert_eq!((t.cols, t.first), (3, 0));
-    // Every tile (more than the two rows hold lie in a swiped row, 4G).
-    assert_eq!((t.shown, t.rows), (p.rows.len(), 2));
-    assert!(
-        p.subtitle
-            .as_deref()
-            .is_some_and(|s| s.starts_with("This bike: ±0.0 % flat · ±0.0 % climb vs stock")),
-        "{:?}",
-        p.subtitle
-    );
-    for r in &p.rows {
-        let Some(ocw_render::thumbs::ThumbKey::Part(k)) = r.thumb.as_ref() else {
-            panic!("a part's thumbnail: {r:?}");
+    assert_eq!(title(&app).as_deref(), Some("Wheels & tyres"));
+    let cards: Vec<_> = page(&app)
+        .blocks
+        .into_iter()
+        .filter_map(|b| match b {
+            BlockView::Pictures { cards, group, .. } => Some((group, cards)),
+            _ => None,
+        })
+        .flat_map(|(g, c)| c.into_iter().map(move |c| (g, c)))
+        .collect();
+    let group = cards[0].0;
+    for (_, c) in cards.iter().filter(|c| c.0 == group) {
+        let ocw_render::thumbs::ThumbKey::Part(k) = &c.thumb else {
+            panic!("a part's picture: {c:?}");
         };
         assert_eq!((k.profile, k.slot.as_str()), (ProfileId::Road, "wheels"));
-        assert!(
-            r.gain.contains(" flat · ") && r.gain.contains(" climb"),
-            "{r:?}"
-        );
-        assert!(
-            r.weight.ends_with(" g") || r.weight == "same weight",
-            "{r:?}"
-        );
     }
-    // The base wheels: nothing; the carbon wheels: faster on both.
-    assert_eq!(p.rows[0].gain, "±0.0 % flat · ±0.0 % climb");
-    let carbon = p
-        .rows
-        .iter()
-        .find(|r| {
-            matches!(r.thumb.as_ref(), Some(ocw_render::thumbs::ThumbKey::Part(k)) if k.model == "wheel-carbon-50")
-        })
-        .expect("the top carbon wheels");
-    assert!(
-        carbon.gain.starts_with('+') && carbon.weight == "−650 g",
-        "{carbon:?}"
-    );
-    assert!(
-        p.detail
-            .iter()
-            .any(|l| l.starts_with("Against the base part: "))
-    );
-    // Regression (2026-11-17, the card ran out at the panel's bottom):
-    // under the tiles the card starts with the benefit and the bike (the
-    // name is on the focused tile), where parts count comes last, and what
-    // the renderer shows of it is a part of it, in order, at 16:9 and 4:3.
-    assert!(
-        p.detail[0].starts_with("Benefit:") || p.detail[0].starts_with("On the bike now"),
-        "{:?}",
-        p.detail
-    );
-    assert!(p.detail.iter().all(|l| *l != p.rows[p.focus].left));
-    assert_eq!(
-        p.detail.last().map(String::as_str),
-        Some(picker::WHERE_PARTS_COUNT)
-    );
-    for aspect in [16.0 / 9.0, 4.0 / 3.0] {
-        let shown = ocw_render::workshop::fitted_card(&p, aspect);
-        assert!(!shown.is_empty(), "{aspect}");
-        let mut rest = p.detail.iter();
-        assert!(
-            shown.iter().all(|l| rest.any(|d| d == l)),
-            "{aspect}: {shown:?}"
-        );
-    }
-    // Keyboard: → previews the next tile on the stand bike.
+    let on = Target::Choice { group, at: 0 };
+    assert_eq!(cards[0].1.tone, Tone::On);
+    assert_eq!(view(&app).page_focus, Some((on, true)));
+    // Keyboard and gamepad: the next one on the stand, nothing in the box.
     tap(&mut app, KeyCode::ArrowRight);
-    assert_eq!(view(&app).picker.unwrap().focus, 1);
-    assert_ne!(stand_variants(&app), fitted, "the preview");
-    // Gamepad: the pad's ↓ one row down.
+    let one = stand_variants(&app);
+    assert_ne!(one, bare);
     let pad = app.world_mut().spawn(Gamepad::default()).id();
     app.world_mut()
         .get_mut::<Gamepad>(pad)
         .unwrap()
         .digital_mut()
-        .press(GamepadButton::DPadDown);
+        .press(GamepadButton::DPadRight);
     app.update();
     {
         let mut g = app.world_mut().get_mut::<Gamepad>(pad).unwrap();
-        g.digital_mut().release(GamepadButton::DPadDown);
+        g.digital_mut().release(GamepadButton::DPadRight);
         g.digital_mut().clear();
     }
     app.update();
-    assert_eq!(view(&app).picker.unwrap().focus, 4);
-    // Mouse hover over tile 2, then a tap / click on tile 1: the dialog.
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Row(2));
-    frames(&mut app, 2);
-    assert_eq!(view(&app).picker.unwrap().focus, 2);
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::RowClick(1));
+    assert_ne!(stand_variants(&app), one);
+    assert!(page(&app).buy.is_none());
+    // Mouse: over it, away from it.
+    hover(&mut app, Some(Target::Choice { group, at: 1 }));
+    assert_eq!(stand_variants(&app), one);
+    hover(&mut app, None);
+    frames(&mut app, 12);
+    assert_eq!(stand_variants(&app), bare);
+    // A tap tries it on and says what it is; the pointer goes, it stays.
+    press(&mut app, Target::Choice { group, at: 1 });
+    hover(&mut app, None);
+    frames(&mut app, 12);
+    assert_eq!(stand_variants(&app), one);
+    let b = the_box(&app);
+    assert!(b.buttons[0].label.starts_with("Buy and fit · "), "{b:?}");
+    assert!(b.compare.contains(" g "), "{b:?}");
+    // The fitted ones again: taken off, no box.
+    press(&mut app, on);
+    assert_eq!(stand_variants(&app), bare);
+    assert!(page(&app).buy.is_none());
+    // Tried on and left: nothing was bought, and it says so.
+    press(&mut app, Target::Choice { group, at: 1 });
+    let before = balance(&app);
+    tap(&mut app, KeyCode::Escape);
+    frames(&mut app, 3);
+    assert_eq!(page(&app).above, ["Not bought"]);
+    assert_eq!(stand_variants(&app), bare);
+    assert_eq!(balance(&app), before);
+}
+
+/// 4T: a gear set brings its crank, cassette and chain; one press buys it
+/// without a question, *Undo* puts everything back as it was – the old
+/// gear set, its crank and all the hearts –, and it is offered only until
+/// the page is left.
+#[test]
+fn a_gear_set_is_bought_and_undone() {
+    let mut app = app();
+    run(&mut app, "hearts.grant 20000");
+    run(&mut app, "workshop open");
+    // One is on already, with a crank of its own.
+    run(&mut app, "workshop.buy groupset.road-mech.mid");
+    open_page(&mut app, "gears");
+    assert_eq!(title(&app).as_deref(), Some("Gears"));
+    let (before, had) = (fitted(&app), balance(&app));
+    let drawn = stand_variants(&app);
+    let set = cat().get("groupset.road-electronic.top").unwrap();
+    run(
+        &mut app,
+        &format!("workshop.page gears --choose {}", set.id),
+    );
     frames(&mut app, 45);
-    let p = view(&app).picker.unwrap();
-    assert_eq!(p.focus, 1);
-    assert!(p.dialog.is_some(), "apply asks first");
-    // Esc: the dialog goes, the preview stays; Esc again restores.
+    let b = the_box(&app);
+    assert_eq!(b.name, set.name);
+    press(&mut app, Target::Buy);
+    frames(&mut app, 3);
+    assert_eq!(balance(&app), had - i64::from(set.hearts));
+    let now = fitted(&app);
+    assert!(now.contains(&(Slot::Groupset, set.id.clone())));
+    for id in &set.includes {
+        assert!(now.iter().any(|(_, x)| x == id), "{id} came with it");
+    }
+    let b = the_box(&app);
+    assert!(b.name.contains("fitted"), "{b:?}");
+    assert_eq!(b.buttons[0].label, "Undo");
+    frames(&mut app, 20);
+    press(&mut app, Target::Undo);
+    frames(&mut app, 3);
+    assert_eq!(fitted(&app), before, "all four parts as before");
+    assert_eq!(stand_variants(&app), drawn, "and on the stand");
+    assert_eq!(balance(&app), had);
+    assert!(garage(&app).items.iter().all(|i| i.part != set.id));
+    let left = page(&app).buy.map(|b| b.buttons).unwrap_or_default();
+    assert!(left.iter().all(|b| b.target != Target::Undo), "once");
+    // Bought again, the page left and opened again: no Undo any more.
+    run(
+        &mut app,
+        &format!("workshop.page gears --choose {}", set.id),
+    );
+    frames(&mut app, 45);
+    press(&mut app, Target::Buy);
+    frames(&mut app, 3);
+    assert_eq!(the_box(&app).buttons[0].label, "Undo");
     tap(&mut app, KeyCode::Escape);
-    let p = view(&app).picker.expect("still the picker");
-    assert!(p.dialog.is_none());
-    assert_ne!(stand_variants(&app), fitted);
-    tap(&mut app, KeyCode::Escape);
-    frames(&mut app, 2);
-    assert!(view(&app).picker.is_none());
-    assert_eq!(stand_variants(&app), fitted, "cancel restores");
+    open_page(&mut app, "gears");
+    assert!(page(&app).buy.is_none());
+    assert_eq!(balance(&app), had - i64::from(set.hearts));
+}
+
+/// 4T: a part that is on another bike says so, stays there on a press and
+/// moves only with *Move it here*; the bike that gave it up has its basic
+/// part again.
+#[test]
+fn a_part_of_another_bike_is_moved_by_its_button_only() {
+    let mut app = app();
+    run(&mut app, "hearts.grant 5000");
+    run(
+        &mut app,
+        "workshop.buy tyres.road.performance --bike road-aero",
+    );
+    run(&mut app, "workshop open");
+    open_page(&mut app, "tyres");
+    let on = |app: &App, bike: &str| {
+        let g = garage(app);
+        g.equipped(bike, Slot::Tyres).map(|i| i.part.clone())
+    };
+    let (t, word, _) = find(&mut app, &short("tyres.road.performance"));
+    assert_eq!(word, "other bike");
+    press(&mut app, t);
+    frames(&mut app, 5);
+    assert_eq!(on(&app, "road"), None, "a press moves nothing");
+    let b = the_box(&app);
+    let place = b.place.expect("which bike");
+    assert!(place.starts_with("Now on: "), "{place}");
+    assert_eq!(b.buttons[0].label, "Move it here");
+    let had = balance(&app);
+    press(&mut app, Target::Buy);
+    frames(&mut app, 3);
+    assert_eq!(on(&app, "road").as_deref(), Some("tyres.road.performance"));
+    assert_eq!(on(&app, "road-aero"), None);
+    assert_eq!(balance(&app), had, "it is the rider's already");
+    // The basic ones back: the moved part stays the rider's, and can be
+    // sold – after a question whose marked answer keeps it.
+    tap(&mut app, KeyCode::KeyX);
+    assert_eq!(balance(&app), had);
+    press(&mut app, t);
+    press(&mut app, Target::Sell);
+    assert_eq!(view(&app).page_focus.map(|f| f.0), Some(Target::No));
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    assert_eq!(on(&app, "road").as_deref(), Some("tyres.road.performance"));
+    press(&mut app, t);
+    press(&mut app, Target::Sell);
+    frames(&mut app, 20);
+    press(&mut app, Target::Yes);
+    frames(&mut app, 3);
+    assert_eq!(on(&app, "road"), None);
+    assert!(balance(&app) > had);
+}
+
+/// 4T: twice quickly on *Buy* pays once, and the *Undo* that takes the
+/// button's place does not take the second click: a double click is one
+/// decision.
+#[test]
+fn a_double_press_on_buy_pays_once() {
+    let mut app = app();
+    run(&mut app, "hearts.grant 5000");
+    run(&mut app, "workshop open");
+    run(
+        &mut app,
+        "workshop.page tyres --choose tyres.road.performance",
+    );
+    frames(&mut app, 45);
+    let (had, price) = (balance(&app), 164);
+    assert_eq!(the_box(&app).buttons[0].label, "Buy and fit · 164 ♥");
+    use WorkshopPointerEvent::Page;
+    point(&mut app, &[Page(Target::Buy), Page(Target::Buy)]);
+    assert_eq!(the_box(&app).buttons[0].label, "Undo");
+    point(&mut app, &[Page(Target::Undo)]);
+    frames(&mut app, 5);
+    assert_eq!(balance(&app), had - price);
+    assert_eq!(
+        garage(&app)
+            .items
+            .iter()
+            .filter(|i| i.part == "tyres.road.performance")
+            .count(),
+        1
+    );
+}
+
+/// 4T: damage is repaired on the page of the part, at its price.
+#[test]
+fn a_damaged_wheel_is_repaired_on_its_page() {
+    let mut app = app();
+    run(&mut app, "hearts.grant 5000");
+    run(&mut app, "workshop.damage front_wheel 40");
+    run(&mut app, "workshop open");
+    open_page(&mut app, "wheels");
+    let row = page(&app)
+        .list
+        .into_iter()
+        .find(|r| r.name == "Wheels & tyres");
+    assert!(row.unwrap().damaged);
+    let b = page(&app).blocks.into_iter().find_map(|b| match b {
+        BlockView::Buttons(b) => b.into_iter().next(),
+        _ => None,
+    });
+    let had = balance(&app);
+    press(&mut app, b.expect("a repair").target);
+    frames(&mut app, 3);
+    assert!(balance(&app) < had);
+    let g = garage(&app);
+    assert!(g.bike("road").unwrap().damaged().is_empty());
+    assert!(
+        the_box(&app).name.starts_with("Repaired"),
+        "{:?}",
+        the_box(&app)
+    );
+}
+
+/// The repairs of the open page: their buttons.
+fn repairs(app: &App) -> Vec<(Target, String)> {
+    let all = page(app).blocks.into_iter().filter_map(|b| match b {
+        BlockView::Buttons(b) => Some(b),
+        _ => None,
+    });
+    all.flatten().map(|b| (b.target, b.label)).collect()
+}
+
+/// 4T: both wheels damaged: a double click on the first repair repairs and
+/// pays that wheel only, though the other button moves into its place; the
+/// other one keeps its own name, also for Enter pressed again.
+#[test]
+fn a_double_press_on_a_repair_repairs_one_wheel() {
+    use WorkshopPointerEvent::Page;
+    let mut app = app();
+    run(&mut app, "hearts.grant 5000");
+    run(&mut app, "workshop.damage front_wheel 40");
+    run(&mut app, "workshop.damage rear_wheel 40");
+    run(&mut app, "workshop open");
+    open_page(&mut app, "wheels");
+    let both = repairs(&app);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both[0].1.starts_with("Repair the front wheel · "));
+    let had = balance(&app);
+    point(&mut app, &[Page(both[0].0)]);
+    frames(&mut app, 3);
+    let left = repairs(&app);
+    assert_eq!(left, [both[1].clone()], "its own name, as before");
+    let once = balance(&app);
+    assert!(once < had);
+    // The second click lands on what is there now.
+    point(&mut app, &[Page(left[0].0)]);
+    frames(&mut app, 3);
+    assert_eq!(balance(&app), once, "one decision");
+    // Enter again: the marker is on a button that has gone.
+    tap(&mut app, KeyCode::Enter);
+    assert_eq!((balance(&app), repairs(&app).len()), (once, 1));
+    // On purpose it is repaired.
+    frames(&mut app, 25);
+    point(&mut app, &[Page(left[0].0)]);
+    frames(&mut app, 3);
+    assert!(balance(&app) < once);
+    assert!(repairs(&app).is_empty());
+}
+
+/// 4T: *Undo* goes when something else is put on, and never gives a ridden
+/// part's whole price back – also not by the console.
+#[test]
+fn undo_ends_with_the_next_change_and_the_first_ride() {
+    let mut app = app();
+    run(&mut app, "hearts.grant 9000");
+    run(&mut app, "workshop.buy wheels.road-alloy.mid");
+    run(&mut app, "workshop open");
+    let aero = (cat().parts.iter())
+        .find(|p| {
+            p.slot == Slot::Wheels
+                && p.hearts > 0
+                && p.id != "wheels.road-alloy.mid"
+                && p.fits.contains(&ocw_core::BikeType::Road)
+        })
+        .unwrap();
+    run(
+        &mut app,
+        &format!("workshop.page wheels --choose {}", aero.id),
+    );
+    frames(&mut app, 45);
+    press(&mut app, Target::Buy);
+    frames(&mut app, 3);
+    assert_eq!(the_box(&app).buttons[0].target, Target::Undo);
+    let had = balance(&app);
+    // The basic ones on: they stay on.
+    let (basic, ..) = find(&mut app, &short("wheels.road.base"));
+    press(&mut app, basic);
+    frames(&mut app, 3);
+    let undo = |app: &App| {
+        let b = page(app).buy.map(|b| b.buttons).unwrap_or_default();
+        b.iter().any(|b| b.target == Target::Undo)
+    };
+    assert!(!undo(&app), "{:?}", page(&app).buy);
+    run(&mut app, "workshop.undo");
+    let on = |app: &App| garage(app).equipped("road", Slot::Wheels).map(|i| i.id);
+    assert_eq!((on(&app), balance(&app)), (None, had));
+    // Bought outside the workshop, ridden, then undone: no.
+    leave(&mut app);
+    run(&mut app, "menu close");
+    run(&mut app, "workshop.buy tyres.road.performance");
+    let had = balance(&app);
+    {
+        let mut s = app.world_mut().resource_mut::<WorkshopState>();
+        assert!(s.wallet.ride("Rider", 50_000.0));
+    }
+    run(&mut app, "workshop.undo");
+    assert_eq!(balance(&app), had, "sold for half, not undone");
+}
+
+/// What a rider had before the new pages is there with them, unchanged: a
+/// wallet written before is loaded, every page of every tab is opened and
+/// gone over with the marker, the workshop is left, and bikes, parts,
+/// clothes, colours, paint, hearts and the look are the same.
+#[test]
+fn looking_at_every_page_changes_nothing() {
+    use ocw_ui::workshop::order::{Answers, Tab};
+    let mut app = app();
+    for l in [
+        "hearts.grant 20000",
+        "workshop.buy groupset.road-mech.mid",
+        "workshop.buy wheels.road-alloy.mid --bike gravel",
+        "workshop.buy wheels.road-alloy.mid",
+        "workshop.buy helmet.aero.upper",
+        "workshop.buy glasses.retro.mid",
+        "workshop.paint #43A047 --bike gravel",
+        "bikes.buy frame.road.upper",
+        "kit.design --jersey #1565C0 --pattern stripes --number 42 --socks #E53935",
+        "character --hair 4 --beard full --glasses-frame #D8402A",
+    ] {
+        run(&mut app, l);
+    }
+    let all = |app: &App| {
+        (
+            garage(app),
+            balance(app),
+            app.world().resource::<RiderProfiles>().riding.look(),
+        )
+    };
+    let before = all(&app);
+    run(&mut app, "workshop open");
+    for r in Tab::ALL
+        .into_iter()
+        .flat_map(|t| t.rows(Answers::default()))
+        .filter(|r| **r != ocw_ui::workshop::order::RowId::Profile)
+    {
+        run(
+            &mut app,
+            &format!("workshop.page {} --more", slug(r.name())),
+        );
+        frames(&mut app, 5);
+        for k in [KeyCode::ArrowDown; 6]
+            .into_iter()
+            .chain([KeyCode::ArrowUp])
+        {
+            // (On a value the arrows left and right would change it.)
+            tap(&mut app, k);
+        }
+    }
+    leave(&mut app);
+    let after = all(&app);
+    assert_eq!(after.0.items.len(), before.0.items.len());
+    assert_eq!(
+        format!("{:?}", after.0.bikes),
+        format!("{:?}", before.0.bikes)
+    );
+    assert_eq!(after.0.kit, before.0.kit);
+    assert_eq!((after.1, after.2), (before.1, before.2));
 }
 
 /// The account's workshop (spec 14 Phase 4, 4O): signed in, the workshop
@@ -1871,7 +2039,7 @@ fn signed_in_the_workshop_is_the_accounts() {
     let local = balance(&app);
     let label = |app: &App| {
         let s = app.world().resource::<WorkshopState>();
-        balance_label(s, s.wallet.balance("Rider"))
+        whose_hearts(s)
     };
     assert!(label(&app).contains("local test wallet"), "{}", label(&app));
     let wait = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
@@ -1896,7 +2064,7 @@ fn signed_in_the_workshop_is_the_accounts() {
         a.world().resource::<WorkshopState>().wallet.is_account()
     });
     assert_eq!(balance(&app), ocw_account_api::START_HEARTS);
-    assert!(label(&app).ends_with("· account"), "{}", label(&app));
+    assert_eq!(label(&app), "account");
     {
         let s = app.world().resource::<WorkshopState>();
         let g = s.wallet.get("Rider").unwrap();
@@ -2010,6 +2178,168 @@ fn signed_in_the_workshop_is_the_accounts() {
     wait(&mut app, "the cap", &|a| {
         balance(a) == ocw_account_api::START_HEARTS - 690
     });
+    // The pages (4T): a purchase with an account cannot be taken back with
+    // today's requests, so it asks first and offers no Undo; a frame on the
+    // shelf cannot be hung either.
+    {
+        run(&mut app, "workshop open");
+        open_page(&mut app, "socks");
+        let (shop, ..) = (page(&app).blocks.iter())
+            .find_map(|b| match b {
+                BlockView::Pictures { group, cards, .. } => {
+                    cards.iter().find(|c| c.tone == Tone::Price).map(|c| {
+                        (
+                            Target::Choice {
+                                group: *group,
+                                at: c.at,
+                            },
+                            c.name.clone(),
+                        )
+                    })
+                }
+                _ => None,
+            })
+            .expect("one the rider can afford");
+        let before = balance(&app);
+        press(&mut app, shop);
+        press(&mut app, Target::Buy);
+        let b = the_box(&app);
+        assert!(b.name.starts_with("Buy "), "asked first: {b:?}");
+        assert_eq!(balance(&app), before);
+        press(&mut app, Target::No);
+        frames(&mut app, 5);
+        assert_eq!(balance(&app), before);
+        // Bought (4T): the box waits for the answer; pressing on and on –
+        // also in the frames before the line is out – pays once.
+        use WorkshopPointerEvent::Page;
+        let price = {
+            press(&mut app, shop);
+            press(&mut app, Target::Buy);
+            frames(&mut app, 25);
+            let again = [Target::Yes, Target::Buy, Target::Yes].map(Page);
+            // (Frame by frame from here: the answer is quick.)
+            app.world_mut()
+                .resource_mut::<WorkshopPointer>()
+                .0
+                .extend(again);
+            app.update();
+            let mut waited = false;
+            for frame in 0..1200 {
+                // (Every frame: the answer may be there in the next one,
+                // before the box is drawn with it – `pages_tests` has what
+                // the box says while the purchase waits.)
+                waited |= app.world().resource::<WorkshopState>().waiting();
+                if let Some(b) = page(&app).buy {
+                    waited |= b.buttons.iter().any(|b| {
+                        b.label == ocw_ui::workshop::order::WAITING && b.look == Look::Off
+                    });
+                }
+                if balance(&app) != before {
+                    break;
+                }
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                if frame % 2 == 0 {
+                    keys.press(KeyCode::Enter);
+                } else {
+                    keys.release(KeyCode::Enter);
+                }
+                app.update();
+                app.world_mut()
+                    .resource_mut::<ButtonInput<KeyCode>>()
+                    .clear();
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .reset_all();
+            assert!(waited, "the purchase waits for its answer");
+            before - balance(&app)
+        };
+        let settled = |a: &App| !a.world().resource::<WorkshopState>().waiting();
+        wait(&mut app, "all answers", &settled);
+        let socks = |app: &App| {
+            let g = garage(app);
+            let mine = g.items.iter().filter(|i| i.part.starts_with("socks."));
+            mine.count()
+        };
+        assert_eq!(socks(&app), 1, "one pair");
+        assert_eq!(balance(&app), before - price);
+        assert!(price > 0);
+        // Sent twice by the console: once.
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .queue("workshop.sell 3");
+        run(&mut app, "workshop.sell 3");
+        assert!(logged(&app, "not sent a second time"));
+        wait(&mut app, "the sale", &settled);
+        assert_eq!((socks(&app), balance(&app)), (0, before));
+        // Refused: another device has spent the hearts meanwhile. The page
+        // says so, with the part still on and the button under it.
+        open_page(&mut app, "shoes");
+        app.world_mut()
+            .resource_mut::<WorkshopState>()
+            .wallet
+            .account
+            .as_mut()
+            .unwrap()
+            .hearts = 50_000;
+        let dear = (cat().parts.iter())
+            .filter(|p| p.slot == Slot::Shoes)
+            .max_by_key(|p| p.hearts)
+            .unwrap();
+        assert!(i64::from(dear.hearts) > before);
+        let (shoes, ..) = find(&mut app, &short(&dear.id));
+        press(&mut app, shoes);
+        press(&mut app, Target::Buy);
+        frames(&mut app, 25);
+        press(&mut app, Target::Yes);
+        wait(&mut app, "the refusal on the page", &|a| {
+            page(a).buy.is_some_and(|b| b.refused.is_some())
+        });
+        let b = the_box(&app);
+        assert!(b.refused.unwrap().contains("more needed"));
+        assert_eq!(b.name, dear.name);
+        assert_eq!(b.buttons[0].target, Target::Buy);
+        // It goes with what it is about.
+        let (other, _, tone) = find(&mut app, "");
+        press(&mut app, other);
+        assert!(tone != Tone::On || page(&app).buy.is_none());
+        let still = page(&app).buy.and_then(|b| b.refused);
+        assert_eq!(still, None);
+        app.world_mut()
+            .resource_mut::<WorkshopState>()
+            .wallet
+            .account
+            .as_mut()
+            .unwrap()
+            .hearts = before;
+        // A frame is a bike with an account: sold as a new one only.
+        open_page(&mut app, "frame");
+        let titles: Vec<String> = (page(&app).blocks.iter())
+            .filter_map(|b| match b {
+                BlockView::Pictures { title, .. } | BlockView::Colours { title, .. } => {
+                    Some(title.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(titles, ["Paint"]);
+        // Offline everything can be looked at, nothing bought.
+        open_page(&mut app, "socks");
+        press(&mut app, shop);
+        let online = |app: &mut App, on: bool| {
+            let mut s = app.world_mut().resource_mut::<WorkshopState>();
+            s.wallet.account.as_mut().unwrap().online = on;
+        };
+        online(&mut app, false);
+        frames(&mut app, 2);
+        assert_eq!(the_box(&app).buttons[0].label, "Offline: look only");
+        press(&mut app, Target::Buy);
+        assert_eq!(balance(&app), before);
+        online(&mut app, true);
+        leave(&mut app);
+        run(&mut app, "menu close");
+    }
     // A second device (a fresh desktop profile, its own data folder)
     // signs in to the same account: the same items, worn kit, bike and
     // hearts, from the backend - nothing from the first app's files.
@@ -2097,286 +2427,681 @@ fn signed_in_the_workshop_is_the_accounts() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Regression (paid twice): the answer to a repair, a purchase or a sale is
-/// lost on the way. The app asks again with the same key, and after it gave
-/// up so does the same button: booked once. Pressed on purpose afterwards,
-/// it is another one.
-#[test]
-fn signed_in_a_lost_answer_never_pays_twice() {
-    use ocw_account_api::workshop::Reason;
-    use ocw_test_issuer::Fault::{AnswerLost, Expired, Refused, RequestLost};
-    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
-    let dir = std::env::temp_dir().join(format!("ocw-ws-lost-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    fn browser(url: &str) -> Result<(), String> {
-        let url = url.to_owned();
-        std::thread::spawn(move || {
-            let _ = ocw_test_issuer::TestBrowser::new().open(&url);
-        });
-        Ok(())
-    }
+/// The small lines of the open page.
+fn lines(app: &App) -> Vec<String> {
+    let all = page(app).blocks.into_iter().filter_map(|b| match b {
+        BlockView::Lines(l) => Some(l),
+        _ => None,
+    });
+    all.flatten().collect()
+}
+
+/// An app signed in at `dev`, its folder `dir`.
+fn signed_in_app(dev: &ocw_test_issuer::TestIssuer, dir: &std::path::Path) -> App {
     let mut app = app();
     app.init_resource::<ocw_ui::menu::AccountMenu>()
         .add_plugins(crate::account::AccountPlugin {
             issuer: Some(dev.issuer.clone()),
             file: Some(dir.join("account.json")),
-            open_url: Some(browser),
-            data_dir: Some(dir.clone()),
+            open_url: Some(|url| {
+                let url = url.to_owned();
+                std::thread::spawn(move || {
+                    let _ = ocw_test_issuer::TestBrowser::new().open(&url);
+                });
+                Ok(())
+            }),
+            data_dir: Some(dir.to_path_buf()),
         });
-    let wait = |app: &mut App, what: &str, done: &dyn Fn(&App) -> bool| {
-        for _ in 0..600 {
-            app.update();
-            if done(app) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        panic!("timed out waiting for {what}");
-    };
-    // (online, nothing on its way)
-    let idle = |a: &App| {
-        let s = a.world().resource::<WorkshopState>();
-        s.wallet.account.as_ref().is_some_and(|v| v.online) && !s.waiting()
-    };
-    // The workshop left and opened again fetches the garage. (The app
-    // starts in it.)
-    let fetch = |app: &mut App| {
-        run(app, "workshop close");
-        wait(app, "the workshop left", &|a| !view(a).open);
-        // (Leaving it opens the menu.)
-        frames(app, 5);
-        run(app, "menu close");
-        run(app, "workshop open");
-        wait(app, "the garage", &idle);
-    };
-    let to_the_wheels = |app: &mut App| {
-        let w = scene(app);
-        assert_eq!(w.bikes[w.stand], "road");
-        tap(app, KeyCode::Enter);
-        frames(app, 45);
-        let wheels = ocw_assets::bikes::HOTSPOT_SLOTS
-            .iter()
-            .position(|s| *s == "wheels")
-            .unwrap();
-        for _ in ocw_assets::bikes::HOTSPOT_SLOTS {
-            if scene(app).hotspot == wheels {
-                break;
-            }
-            tap(app, KeyCode::KeyE);
-        }
-        let w = scene(app);
-        assert_eq!(w.hotspot, wheels, "the wheels, from {:?}", w.view());
-        tap(app, KeyCode::Enter);
-        frames(app, 45);
-    };
-    let press = |app: &mut App, button: &str| {
-        let click = |app: &mut App, e| {
-            app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
-            frames(app, 3);
-        };
-        let cat = ocw_assets::shipped::catalogue();
-        let entry = &cat.get("wheels.road-alloy.entry").unwrap().name;
-        for row in 0..view(app).picker.expect("the wheels' tiles").rows.len() {
-            click(app, WorkshopPointerEvent::RowClick(row));
-            let Some(d) = view(app).picker.and_then(|p| p.dialog) else {
-                continue;
-            };
-            if let Some(i) = d.buttons.iter().position(|b| b.starts_with(button))
-                && (button != "Buy" || d.title.contains(entry.as_str()))
-            {
-                click(app, WorkshopPointerEvent::Button(i));
-                return;
-            }
-            tap(app, KeyCode::Escape);
-        }
-        panic!("no button {button}");
-    };
-    let booked = |r: Reason| dev.with_garage(|_, l| l.iter().filter(|e| e.reason == r).count());
-    let hearts_left = || dev.with_garage(|_, l| l.iter().map(|e| e.delta).sum::<i64>());
-    let damaged = |a: &App| {
-        let s = a.world().resource::<WorkshopState>();
-        !s.wallet
-            .get("Rider")
-            .unwrap()
-            .active_bike()
-            .damaged()
-            .is_empty()
-    };
-    let lines = |a: &App, what: &str| {
-        let log = a.world().resource::<ConsoleState>().log();
-        log.iter().filter(|l| l.contains(what)).count()
-    };
-    let gave_up = "workshop: No answer from your account";
-    // The road bike on the stand, its front wheel broken by a ride.
-    let damage = || {
-        dev.with_garage(|g, _| {
-            assert_eq!(g.active, "road");
-            let b = g.bike_mut(&g.active.clone()).unwrap();
-            b.condition.insert("front_wheel".into(), 600);
-        });
-    };
     run(&mut app, "account signin google");
-    wait(&mut app, "the account's workshop", &idle);
-    // A new account starts on the folding bike. Select the road bike in
-    // the client before opening the workshop on it. A later sync of the
-    // garage does not swap the bike already on the stand.
-    run(&mut app, "bikes.select road");
-    wait(&mut app, "the road bike", &|a| {
-        idle(a)
-            && a.world()
-                .resource::<WorkshopState>()
-                .wallet
-                .get("Rider")
-                .unwrap()
-                .active
-                == "road"
+    until(&mut app, "the account's workshop", |a| {
+        let w = &a.world().resource::<WorkshopState>().wallet;
+        w.account.as_ref().is_some_and(|a| a.online)
     });
-    for (button, reason) in [
-        ("Repair", Reason::Repair),
-        ("Buy", Reason::Purchase),
-        ("Sell", Reason::Sale),
-    ] {
-        let ready = |app: &mut App| {
-            if reason == Reason::Repair {
-                damage();
-            }
-            fetch(app);
-            if reason == Reason::Repair {
-                wait(app, "the damage", &damaged);
-            }
-            to_the_wheels(app);
-        };
-        // Booked, the answer lost: the app asks again by itself.
-        ready(&mut app);
-        let before = hearts_left();
-        dev.workshop_keys();
-        if reason == Reason::Purchase {
-            dev.workshop_faults([AnswerLost, Expired]);
-        } else {
-            dev.workshop_faults([AnswerLost]);
+    app
+}
+
+fn until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
+    for _ in 0..2000 {
+        app.update();
+        if done(app) {
+            return;
         }
-        press(&mut app, button);
-        wait(&mut app, "the answer", &|a| idle(a) && balance(a) != before);
-        let keys = dev.workshop_keys();
-        let n = if reason == Reason::Purchase { 3 } else { 2 };
-        assert!(
-            keys.len() == n && keys.iter().all(|k| k == &keys[0]),
-            "{button}: {keys:?}"
-        );
-        assert_eq!(booked(reason), 1, "{button}: booked twice");
-        assert_eq!(balance(&app), hearts_left(), "{button}");
-        // Another one on purpose, and nothing arrives: the app gives up,
-        // the garage shows nothing done, the rider presses again.
-        ready(&mut app);
-        let before = hearts_left();
-        dev.workshop_faults([RequestLost, RequestLost, RequestLost]);
-        press(&mut app, button);
-        let had = lines(&app, gave_up);
-        wait(&mut app, "giving up", &|a| {
-            idle(a) && lines(a, gave_up) > had
-        });
-        assert_eq!((booked(reason), hearts_left()), (1, before), "{button}");
-        fetch(&mut app);
-        to_the_wheels(&mut app);
-        press(&mut app, button);
-        wait(&mut app, "the second one", &|a| {
-            idle(a) && balance(a) != before
-        });
-        let again = dev.workshop_keys();
-        assert!(
-            again.len() == 4 && again.iter().all(|k| *k == again[0]),
-            "{button}: {again:?}"
-        );
-        assert_ne!(again[0], keys[0], "{button}: another one, another key");
-        assert_eq!(booked(reason), 2, "{button}");
-        assert_eq!(balance(&app), hearts_left(), "{button}");
+        std::thread::sleep(Duration::from_millis(10));
     }
-    // Refused: the next try is a new one.
-    fetch(&mut app);
-    to_the_wheels(&mut app);
-    let before = hearts_left();
-    dev.workshop_faults([Refused("The workshop is closed.".into())]);
-    press(&mut app, "Buy");
-    wait(&mut app, "the refusal", &|a| {
-        idle(a) && lines(a, "The workshop is closed.") > 0
+    let s = app.world().resource::<WorkshopState>();
+    panic!(
+        "timed out waiting for {what}: {:?}, waiting {}, {:?}, {:#?}",
+        s.wallet.account,
+        s.waiting(),
+        s.wallet.get("Rider").map(|g| g.active.clone()),
+        view(app).page
+    );
+}
+
+/// Money with an account, on *My bikes* (4T stage 4): a repair, a purchase
+/// and a sale are booked once – pressed twice, answered slowly, with the
+/// answer or the request lost on the way, given up and pressed again – and a
+/// refused one says why and costs nothing.
+#[test]
+fn with_an_account_every_payment_happens_once() {
+    use WorkshopPointerEvent::Page;
+    use ocw_account_api::workshop::Reason;
+    use ocw_test_issuer::{Fault, REPAIR};
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("ocw-ws-once-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = signed_in_app(&dev, &dir);
+    let price = i64::from(REPAIR);
+    let booked = |r: Reason| dev.with_garage(|_, l| l.iter().filter(|e| e.reason == r).count());
+    // Two parts of the bike break; the workshop opened reads the garage.
+    let break_it = |app: &mut App| {
+        if view(app).open {
+            leave(app);
+            run(app, "menu close");
+        }
+        dev.with_garage(|g, _| {
+            let id = g.active.clone();
+            let b = g.bike_mut(&id).unwrap();
+            for p in ["front_wheel", "rear_wheel"] {
+                b.condition.insert(p.into(), 400);
+            }
+        });
+        run(app, "workshop open");
+        until(app, "the damage", |a| {
+            let g = garage(a);
+            g.active_bike().damaged().len() == 2
+        });
+        open_page(app, "my-bikes");
+        dev.workshop_keys();
+    };
+    let idle = |a: &App| !a.world().resource::<WorkshopState>().waiting();
+
+    // Pressed twice, answered slowly: the button waits, one repair.
+    break_it(&mut app);
+    let all = repairs(&app);
+    assert_eq!(all.len(), 3, "all or one of the two: {all:?}");
+    assert!(all[0].1.starts_with("Repair all"), "{all:?}");
+    let had = balance(&app);
+    dev.workshop_faults([Fault::Slow(400)]);
+    point(&mut app, &[Page(all[0].0), Page(all[0].0)]);
+    press(&mut app, all[0].0);
+    assert!(!idle(&app), "the page waits");
+    until(&mut app, "the slow answer", idle);
+    assert_eq!(balance(&app), had - 2 * price);
+    assert_eq!((dev.workshop_keys().len(), booked(Reason::Repair)), (1, 1));
+    assert!(repairs(&app).is_empty(), "nothing is left to repair");
+
+    // The answer gets lost: the app asks again by itself.
+    break_it(&mut app);
+    let had = balance(&app);
+    dev.workshop_faults([Fault::AnswerLost]);
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "the lost answer", idle);
+    let keys = dev.workshop_keys();
+    assert!(keys.len() == 2 && keys[0] == keys[1], "{keys:?}");
+    assert_eq!(
+        (balance(&app), booked(Reason::Repair)),
+        (had - 2 * price, 2)
+    );
+
+    // The requests never arrive: the page says that nobody knows; pressed
+    // again once the garage is there – still broken –, it is the same
+    // request, and paid once.
+    break_it(&mut app);
+    let had = balance(&app);
+    dev.workshop_faults([Fault::RequestLost, Fault::RequestLost, Fault::RequestLost]);
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "giving up", |a| {
+        page(a).buy.is_some_and(|b| b.refused.is_some())
     });
-    assert_eq!((booked(Reason::Purchase), hearts_left()), (2, before));
-    fetch(&mut app);
-    to_the_wheels(&mut app);
-    press(&mut app, "Buy");
-    wait(&mut app, "the purchase", &|a| {
-        idle(a) && balance(a) != before
+    let b = the_box(&app);
+    let why = b.refused.unwrap();
+    assert!(why.starts_with("No answer from your account."), "{why}");
+    until(&mut app, "the account again", |a| {
+        let w = &a.world().resource::<WorkshopState>().wallet;
+        w.account.as_ref().is_some_and(|a| a.online)
+    });
+    assert_eq!((balance(&app), repairs(&app).len()), (had, 3));
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "the repair", |a| idle(a) && repairs(a).is_empty());
+    let keys = dev.workshop_keys();
+    assert!(
+        keys.len() == 4 && keys.iter().all(|k| *k == keys[0]),
+        "{keys:?}"
+    );
+    assert_eq!(
+        (balance(&app), booked(Reason::Repair)),
+        (had - 2 * price, 3)
+    );
+
+    // Done, and no answer ever: the garage read afterwards shows it.
+    break_it(&mut app);
+    let had = balance(&app);
+    dev.workshop_faults([Fault::AnswerLost, Fault::AnswerLost, Fault::AnswerLost]);
+    let at = repairs(&app)[1].0;
+    press(&mut app, at);
+    until(&mut app, "the garage", |a| idle(a) && balance(a) != had);
+    assert_eq!((balance(&app), booked(Reason::Repair)), (had - price, 4));
+    let left = repairs(&app);
+    assert_eq!(left.len(), 1, "the other wheel is still broken");
+    assert!(left[0].1.starts_with("Repair the "), "{left:?}");
+
+    // Refused: said, nothing paid.
+    let had = balance(&app);
+    dev.workshop_faults([Fault::Refused("The workshop is closed.".into())]);
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "the refusal", |a| {
+        page(a).buy.is_some_and(|b| b.refused.is_some())
+    });
+    let b = the_box(&app);
+    assert_eq!(b.name, "Not done");
+    assert_eq!(b.refused.unwrap(), "The workshop is closed.");
+    assert_eq!((balance(&app), booked(Reason::Repair)), (had, 4));
+
+    // A new bike: asked first; Yes twice buys one, its answer lost or not.
+    dev.with_garage(|g, _| {
+        let id = g.active.clone();
+        g.bike_mut(&id).unwrap().condition.clear();
+    });
+    let bikes = |app: &App| garage(app).bikes.len();
+    let n = bikes(&app);
+    let cheap = (cat().parts.iter())
+        .filter(|p| p.slot == Slot::Tyres && p.hearts > 0 && i64::from(p.hearts) < had)
+        .min_by_key(|p| p.hearts)
+        .unwrap();
+    // (A bike of *My bikes* pressed: it rolls onto the stand.)
+    let put_on = |app: &mut App, name: &str, id: &str| {
+        open_page(app, "my-bikes");
+        let (t, ..) = find(app, name);
+        press(app, t);
+        until(app, name, |a| {
+            let s = a.world().resource::<WorkshopState>();
+            let idle = !s.wallet.account.as_ref().is_some_and(|a| a.pending > 0);
+            idle && garage(a).active == id && {
+                let on = card(&page(a), name);
+                on.is_some_and(|c| c.1.contains("on now"))
+            }
+        });
+        frames(app, 30);
+    };
+    put_on(&mut app, "Road - standard", "road");
+    assert_eq!(the_box(&app).name, "On the stand", "no word of hearts");
+    dev.workshop_keys();
+    open_page(&mut app, "tyres");
+    let (t, ..) = find(&mut app, &short(&cheap.id));
+    press(&mut app, t);
+    press(&mut app, Target::Buy);
+    frames(&mut app, 25);
+    let q = the_box(&app);
+    assert!(q.name.starts_with("Buy "), "asked first: {q:?}");
+    assert!(q.place.unwrap().starts_with("Leaves you "));
+    // The account charged the purchase, the answer was lost, then the
+    // session expired before the first retry. All three are one request.
+    assert_eq!(garage(&app).active, "road");
+    dev.workshop_faults([Fault::AnswerLost, Fault::Expired]);
+    point(&mut app, &[Page(Target::Yes), Page(Target::Yes)]);
+    until(&mut app, "the purchase", |a| idle(a) && balance(a) != had);
+    let keys = dev.workshop_keys();
+    assert!(
+        keys.len() == 3 && keys.iter().all(|k| k == &keys[0]),
+        "{keys:?}"
+    );
+    let paid = i64::from(cheap.hearts);
+    assert_eq!((balance(&app), booked(Reason::Purchase)), (had - paid, 1));
+
+    // Sold on My bikes of another bike: the question says what it does;
+    // No keeps it, Yes twice sells it once.
+    put_on(&mut app, "Folding - city", "starter");
+    let (t, word, _) = find(&mut app, &short(&cheap.id));
+    assert_eq!(word, "other bike");
+    press(&mut app, t);
+    assert_eq!(the_box(&app).buttons[0].label, "Does not fit");
+    press(&mut app, Target::Sell);
+    frames(&mut app, 25);
+    let q = the_box(&app);
+    let lost = q.place.expect("what is lost");
+    assert!(lost.contains("gets its basic part back"), "{lost}");
+    assert!(lost.contains("You get back all you paid"), "{lost}");
+    press(&mut app, Target::No);
+    frames(&mut app, 5);
+    assert_eq!((balance(&app), booked(Reason::Sale)), (had - paid, 0));
+    press(&mut app, Target::Sell);
+    frames(&mut app, 25);
+    dev.workshop_keys();
+    dev.workshop_faults([Fault::AnswerLost]);
+    point(&mut app, &[Page(Target::Yes), Page(Target::Yes)]);
+    until(&mut app, "the sale", |a| {
+        idle(a) && balance(a) != had - paid
     });
     let keys = dev.workshop_keys();
-    assert!(keys.len() == 2 && keys[0] != keys[1], "{keys:?}");
-    assert_eq!(booked(Reason::Purchase), 3);
+    assert!(keys.len() == 2 && keys[0] == keys[1], "{keys:?}");
+    assert_eq!((balance(&app), booked(Reason::Sale)), (had, 1));
+    assert_eq!(bikes(&app), n);
+    assert!(lines(&app).contains(&"Hearts: account".to_string()));
+
+    // Signed out while an answer is lost: nothing of it is sent any more.
+    break_it(&mut app);
+    let had = dev.with_garage(|_, l| l.len());
+    dev.workshop_faults([Fault::RequestLost]);
+    let at = repairs(&app)[0].0;
+    press(&mut app, at);
+    until(&mut app, "the lost request", |_| {
+        dev.workshop_keys().len() == 1
+    });
     run(&mut app, "account signout");
+    until(&mut app, "the local wallet", |a| {
+        !a.world().resource::<WorkshopState>().wallet.is_account()
+    });
+    for _ in 0..150 {
+        app.update();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(dev.workshop_keys().is_empty(), "not sent again");
+    assert_eq!(dev.with_garage(|_, l| l.len()), had);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Opens the dressing room's tab named `slot` (any section) by clicks.
-fn open_slot(app: &mut App, slot: &str) {
-    let n = view(app).tabs.expect("the tabs").sections.len();
-    for s in 0..n {
-        app.world_mut()
-            .resource_mut::<WorkshopPointer>()
-            .0
-            .push(WorkshopPointerEvent::Section(s));
-        frames(app, 2);
-        let tabs = view(app).tabs.unwrap();
-        if let Some(i) = tabs.slots.iter().position(|t| t == slot) {
-            app.world_mut()
-                .resource_mut::<WorkshopPointer>()
-                .0
-                .push(WorkshopPointerEvent::Tab(i));
-            frames(app, 45);
-            return;
-        }
+/// Regression (the list said *Not bought*, the hearts were gone): a page left
+/// before the account has answered says that it waits, then what the account
+/// did – bought or refused –, in the list and in the room, until the next
+/// press.
+#[test]
+fn a_page_left_before_the_accounts_answer_says_what_it_was() {
+    use ocw_test_issuer::Fault;
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("ocw-ws-left-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = signed_in_app(&dev, &dir);
+    run(&mut app, "bikes.select road");
+    until(&mut app, "the road bike", |a| garage(a).active == "road");
+    run(&mut app, "workshop open");
+    let idle = |a: &App| !a.world().resource::<WorkshopState>().waiting();
+    let ask = |app: &mut App, name: &str, slot: Slot| {
+        open_page(app, name);
+        let part = cat()
+            .for_slot(slot, ocw_core::BikeType::Road)
+            .into_iter()
+            .filter(|p| p.hearts > 0)
+            .min_by_key(|p| p.hearts)
+            .unwrap();
+        let (t, ..) = find(app, &short(&part.id));
+        press(app, t);
+        press(app, Target::Buy);
+        frames(app, 25);
+        assert!(the_box(app).name.starts_with("Buy "), "{:?}", the_box(app));
+        i64::from(part.hearts)
+    };
+    // Bought: Back in between.
+    let had = balance(&app);
+    let price = ask(&mut app, "tyres", Slot::Tyres);
+    dev.workshop_faults([Fault::Slow(800)]);
+    press(&mut app, Target::Yes);
+    tap(&mut app, KeyCode::Escape);
+    frames(&mut app, 3);
+    assert_eq!(title(&app), None, "the list");
+    assert_eq!(page(&app).above, [ocw_ui::workshop::order::WAITING]);
+    until(&mut app, "the answer", idle);
+    frames(&mut app, 5);
+    let above = page(&app).above;
+    assert!(
+        above.len() == 1 && above[0].starts_with("Bought the "),
+        "{above:?}"
+    );
+    assert_eq!(balance(&app), had - price);
+    let on = garage(&app).equipped("road", Slot::Tyres).is_some();
+    assert!(on, "and it is on the bike");
+    // The next press takes the line away.
+    tap(&mut app, KeyCode::ArrowDown);
+    frames(&mut app, 3);
+    assert!(page(&app).above.is_empty(), "{:?}", page(&app).above);
+
+    // Refused: said there too, nothing paid.
+    let had = balance(&app);
+    ask(&mut app, "saddle", Slot::Saddle);
+    dev.workshop_faults([Fault::Refused("The workshop is closed.".into())]);
+    point(
+        &mut app,
+        &[
+            WorkshopPointerEvent::Page(Target::Yes),
+            WorkshopPointerEvent::Page(Target::Back),
+        ],
+    );
+    until(&mut app, "the refusal", |a| {
+        page(a)
+            .above
+            .iter()
+            .any(|l| l == "Not done: The workshop is closed.")
+    });
+    assert_eq!((balance(&app), page(&app).above.len()), (had, 1));
+
+    // Into the room: its line says it.
+    let price = ask(&mut app, "saddle", Slot::Saddle);
+    dev.workshop_faults([Fault::Slow(800)]);
+    press(&mut app, Target::Yes);
+    run(&mut app, "workshop room");
+    until(&mut app, "the answer in the room", |a| {
+        idle(a) && view(a).caption.is_some()
+    });
+    let said = view(&app).caption.unwrap();
+    assert!(said.starts_with("Bought the "), "{said}");
+    assert_eq!(balance(&app), had - price);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Regression: a bike put on the stand that the account did not take – no
+/// answer, or refused – stayed there while the ride took the other one, and a
+/// second press did nothing. The stand shows the garage's bike again, and the
+/// second press puts the other one there.
+#[test]
+fn the_stand_has_the_bike_that_is_ridden() {
+    use ocw_test_issuer::Fault;
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("ocw-ws-stand-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = signed_in_app(&dev, &dir);
+    run(&mut app, "bikes.select road");
+    until(&mut app, "the road bike", |a| garage(a).active == "road");
+    run(&mut app, "workshop open");
+    open_page(&mut app, "my-bikes");
+    let stand = |a: &App| {
+        let v = view(a);
+        v.bikes[v.stand].profile
+    };
+    assert_eq!(stand(&app), ProfileId::Road);
+    let word = |app: &mut App, name: &str| find(app, name).1;
+    for faults in [
+        vec![Fault::RequestLost, Fault::RequestLost, Fault::RequestLost],
+        vec![Fault::Refused("The workshop is closed.".into())],
+    ] {
+        dev.workshop_faults(faults);
+        let (t, ..) = find(&mut app, "Road - aero");
+        press(&mut app, t);
+        until(&mut app, "the bike on the stand", |a| {
+            stand(a) == ProfileId::RoadAero
+        });
+        until(&mut app, "no", |a| {
+            page(a).buy.is_some_and(|b| b.refused.is_some())
+        });
+        frames(&mut app, 3);
+        assert_eq!(garage(&app).active, "road");
+        assert_eq!(stand(&app), ProfileId::Road, "the one that is ridden");
+        assert!(word(&mut app, "Road - standard").contains("on now"));
+        assert!(!word(&mut app, "Road - aero").contains("on now"));
+        until(&mut app, "the account again", |a| {
+            let w = &a.world().resource::<WorkshopState>().wallet;
+            w.account.as_ref().is_some_and(|a| a.online)
+        });
     }
-    panic!("no tab {slot:?}");
+    // Pressed again: there, and ridden.
+    let (t, ..) = find(&mut app, "Road - aero");
+    press(&mut app, t);
+    until(&mut app, "the other bike", |a| {
+        garage(a).active == "road-aero" && stand(a) == ProfileId::RoadAero
+    });
+    frames(&mut app, 30);
+    // Two in a row, answered late: the last one stays.
+    dev.workshop_faults([Fault::Slow(1500), Fault::Slow(300)]);
+    let (t, ..) = find(&mut app, "Gravel");
+    press(&mut app, t);
+    until(&mut app, "the gravel bike", |a| {
+        stand(a) == ProfileId::Gravel && view(a).swap.is_none()
+    });
+    let (t, ..) = find(&mut app, "Road - standard");
+    press(&mut app, t);
+    until(&mut app, "the road bike", |a| garage(a).active == "road");
+    frames(&mut app, 100);
+    assert_eq!(stand(&app), ProfileId::Road);
+    // By the console: the stand follows.
+    run(&mut app, "bikes.select road-aero");
+    until(&mut app, "the stand", |a| {
+        garage(a).active == "road-aero" && stand(a) == ProfileId::RoadAero
+    });
+    press(&mut app, Target::GoRide);
+    until(&mut app, "the ride", |a| !view(a).open);
+    frames(&mut app, 5);
+    let rides = ocw_ui::profiles::local_rider(app.world()).bike();
+    assert_eq!(rides, ProfileId::RoadAero);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Regression (a bike for nothing): the frame under a bought bike is not sold
+/// on its own – the page offers no *Sell* for it, the console refuses –,
+/// signed out and with an account; the bike is, once, for what it cost.
+#[test]
+fn a_bought_bike_is_sold_whole() {
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("ocw-ws-frame-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for account in [false, true] {
+        let mut app = if account {
+            let mut app = signed_in_app(&dev, &dir);
+            dev.set_hearts(9000);
+            app.world()
+                .resource::<crate::account::Account>()
+                .sync_workshop();
+            until(&mut app, "the hearts", |a| balance(a) == 9000);
+            app
+        } else {
+            let mut app = app();
+            run(&mut app, "hearts.grant 9000");
+            app
+        };
+        let idle = |a: &App| {
+            let s = a.world().resource::<WorkshopState>();
+            !s.wallet.account.as_ref().is_some_and(|a| a.pending > 0)
+        };
+        let had = balance(&app);
+        let n = garage(&app).bikes.len();
+        run(&mut app, "bikes.buy frame.road.upper");
+        until(&mut app, "the bike", |a| garage(a).bikes.len() == n + 1);
+        let id = garage(&app).bikes[n].id.clone();
+        run(&mut app, &format!("bikes.select {id}"));
+        until(&mut app, "it on the stand", |a| garage(a).active == id);
+        run(&mut app, "workshop open");
+        open_page(&mut app, "frame");
+        if let Some((t, ..)) = card(&page(&app), &short("frame.road.upper")) {
+            press(&mut app, t);
+            frames(&mut app, 25);
+        }
+        let sells = |a: &App| {
+            let b = page(a).buy;
+            b.is_some_and(|b| b.buttons.iter().any(|b| b.target == Target::Sell))
+        };
+        assert!(!sells(&app), "account {account}: {:?}", page(&app).buy);
+        let paid = balance(&app);
+        let item = *garage(&app).bikes[n].parts.get("frame").expect("its frame");
+        run(&mut app, &format!("workshop.sell {item}"));
+        until(&mut app, "the refusal", idle);
+        assert_eq!((balance(&app), garage(&app).bikes.len()), (paid, n + 1));
+        open_page(&mut app, "my-bikes");
+        let label = garage(&app).label(cat(), garage(&app).bike(&id).unwrap());
+        let (t, ..) = find(&mut app, &label);
+        press(&mut app, t);
+        frames(&mut app, 5);
+        assert!(sells(&app), "account {account}: the bike");
+        press(&mut app, Target::Sell);
+        frames(&mut app, 25);
+        press(&mut app, Target::Yes);
+        until(&mut app, "the sale", |a| {
+            idle(a) && garage(a).bikes.len() == n
+        });
+        assert_eq!(balance(&app), had, "account {account}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// *My bikes* signed out (4T stage 4), a rider's whole round: the bike in
+/// numbers and whose hearts these are; a part fetched from another bike by
+/// its button, twice pressed moved once; sold after a question that says
+/// what is lost; every broken part repaired alone or all at once, each paid
+/// once.
+#[test]
+fn my_bikes_is_the_one_place_for_the_garage() {
+    use WorkshopPointerEvent::Page;
+    let mut app = app();
+    run(&mut app, "hearts.grant 5000");
+    run(
+        &mut app,
+        "workshop.buy tyres.road.performance --bike road-aero",
+    );
+    run(&mut app, "workshop open");
+    open_page(&mut app, "my-bikes");
+    let l = lines(&app);
+    assert!(l[0].contains(" kg · CdA 0."), "{l:?}");
+    assert_eq!(l[1], "Hearts: local test wallet");
+    assert!(!page(&app).hearts.contains("wallet"));
+
+    let on = |app: &App, bike: &str| {
+        let g = garage(app);
+        g.equipped(bike, Slot::Tyres).map(|i| i.part.clone())
+    };
+    let had = balance(&app);
+    let (t, word, _) = find(&mut app, &short("tyres.road.performance"));
+    assert_eq!(word, "other bike");
+    press(&mut app, t);
+    frames(&mut app, 5);
+    assert_eq!(on(&app, "road"), None, "a press moves nothing");
+    let b = the_box(&app);
+    assert!(b.place.unwrap().starts_with("Now on: "));
+    let words: Vec<_> = b.buttons.iter().map(|b| b.label.as_str()).collect();
+    assert_eq!(words[0], "Move it here");
+    assert!(words[1].starts_with("Sell"), "{words:?}");
+    point(&mut app, &[Page(Target::Buy), Page(Target::Buy)]);
+    frames(&mut app, 5);
+    assert_eq!(on(&app, "road").as_deref(), Some("tyres.road.performance"));
+    assert_eq!((on(&app, "road-aero"), balance(&app)), (None, had));
+    // On this bike it has its row, not a place among the others.
+    assert!(card(&page(&app), &short("tyres.road.performance")).is_none());
+
+    // Taken off it is spare, and sold here.
+    run(&mut app, "workshop.unequip tyres");
+    let (t, word, _) = find(&mut app, &short("tyres.road.performance"));
+    assert_eq!(word, "yours");
+    press(&mut app, t);
+    assert_eq!(the_box(&app).buttons[0].label, "Fit it");
+    press(&mut app, Target::Sell);
+    frames(&mut app, 20);
+    let q = the_box(&app);
+    assert_eq!(q.place.unwrap(), "You get back all you paid, 164 ♥.");
+    assert_eq!(view(&app).page_focus.map(|f| f.0), Some(Target::No));
+    point(&mut app, &[Page(Target::Yes), Page(Target::Yes)]);
+    frames(&mut app, 5);
+    assert_eq!(balance(&app), had + 164);
+    assert!(garage(&app).items.is_empty());
+
+    // Broken: one alone, then the rest.
+    for d in ocw_sim::damage::Part::ALL {
+        run(&mut app, &format!("workshop.damage {} 40", d.id()));
+    }
+    let all = repairs(&app);
+    let n = ocw_sim::damage::Part::ALL.len();
+    assert_eq!(all.len(), n + 1, "{all:?}");
+    let had = balance(&app);
+    point(&mut app, &[Page(all[1].0), Page(all[1].0)]);
+    frames(&mut app, 3);
+    assert_eq!(garage(&app).bike("road").unwrap().damaged().len(), n - 1);
+    let one = had - balance(&app);
+    assert!(one > 0);
+    frames(&mut app, 30);
+    let whole = repairs(&app)[0].clone();
+    point(&mut app, &[Page(whole.0), Page(whole.0)]);
+    frames(&mut app, 3);
+    assert!(garage(&app).bike("road").unwrap().damaged().is_empty());
+    let sum = had - one - balance(&app);
+    let say = format!("Repair all · {}", ocw_core::hearts::format(sum));
+    assert_eq!(whole.1, say, "paid what it said");
+    assert!(repairs(&app).is_empty());
+}
+
+/// *Your colour* (the menu's Bike page had it as *Frame colour*): every bike
+/// without a paint of its own has it, at once and in the rider kept.
+#[test]
+fn your_colour_is_on_every_unpainted_bike() {
+    let mut app = app();
+    run(&mut app, "workshop.paint #1F4FA3 --bike road-aero");
+    run(&mut app, "workshop open");
+    open_page(&mut app, "frame");
+    press(&mut app, Target::More);
+    frames(&mut app, 5);
+    let green = ocw_core::bike::PALETTE
+        .into_iter()
+        .find(|c| *c != ocw_ui::profiles::local_rider(app.world()).look().frame)
+        .unwrap();
+    let title = "Your colour";
+    let p = page(&app);
+    let (group, at) = (p.blocks.iter())
+        .find_map(|b| match b {
+            BlockView::Colours {
+                group,
+                title: t,
+                squares,
+                ..
+            } if t == title => squares
+                .iter()
+                .find(|q| q.colour == green)
+                .map(|q| (*group, q.at)),
+            _ => None,
+        })
+        .expect("the colour under More");
+    press(&mut app, Target::Choice { group, at });
+    frames(&mut app, 5);
+    assert_eq!(
+        ocw_ui::profiles::local_rider(app.world()).look().frame,
+        green
+    );
+    // (The folding bike comes in a blue of its own.)
+    let v = view(&app);
+    for b in &v.bikes {
+        let own = matches!(b.profile, ProfileId::RoadAero | ProfileId::Folding);
+        assert_eq!(b.paint.is_none(), !own, "{:?}", b.profile);
+    }
 }
 
 /// The feminine bodies and the kit's cut in the dressing room (spec 14
-/// Phase 4, 4S F2, 4R): the base body's five tiles show a picture and a
-/// name (Body A …); hovering a tile only previews it, a press applies it
-/// (and keeps it in the rider); the jersey designer's *Cut* row, selected
-/// by a click, steps auto → standard → women's with → and Confirm applies
-/// it – on any body.
+/// Phase 4, 4S F2, 4R): the base body's five pictures have a name
+/// (Body A …); under the pointer one is only shown, a press applies it (and
+/// keeps it in the rider); the jersey's *Cut* steps automatic → standard →
+/// women's with + and is kept once it rests – on any body.
 #[test]
 fn a_feminine_body_and_the_womens_cut_are_chosen_by_a_press() {
     use ocw_core::{BaseBody, KitCut};
     let mut app = app();
     to_mirror(&mut app);
-    open_slot(&mut app, "Base body");
-    let p = view(&app).picker.expect("the base bodies");
-    assert_eq!(p.rows.len(), BaseBody::ALL.len());
-    assert!(
-        p.rows.iter().all(|r| r.left.starts_with("Body ")),
-        "named: {:?}",
-        p.rows.iter().map(|r| &r.left).collect::<Vec<_>>()
-    );
+    open_page(&mut app, "body");
+    let bodies = (page(&app).targets().iter())
+        .filter(|(_, n)| n.starts_with("Body "))
+        .count();
+    assert!(bodies >= 4, "named: {:#?}", page(&app).targets());
     let curvy = BaseBody::ALL
         .iter()
         .position(|b| *b == BaseBody::BCurvy)
         .unwrap();
     let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
     // A hover previews only (4R).
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Row(curvy));
-    frames(&mut app, 3);
+    let name = page(&app).blocks.iter().find_map(|b| match b {
+        BlockView::Pictures { group, .. } => Some(*group),
+        _ => None,
+    });
+    let curvy = Target::Choice {
+        group: name.unwrap(),
+        at: curvy,
+    };
+    hover(&mut app, Some(curvy));
+    assert_eq!(
+        view(&app).rider.unwrap().look.character.base,
+        BaseBody::BCurvy
+    );
     assert_eq!(
         riding(&app).character.base,
         BaseBody::A,
         "a hover only previews"
     );
     // A press applies it.
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::RowClick(curvy));
-    frames(&mut app, 3);
+    press(&mut app, curvy);
     let look = riding(&app);
     assert_eq!(look.character.base, BaseBody::BCurvy);
     assert!(
@@ -2386,41 +3111,22 @@ fn a_feminine_body_and_the_womens_cut_are_chosen_by_a_press() {
     // The cut in the jersey designer: back to body A first (any body may
     // wear either cut).
     run(&mut app, "character --body a");
-    open_slot(&mut app, "Jersey designer");
-    let p = view(&app).picker.expect("the jersey designer");
-    let cut = p
-        .rows
-        .iter()
-        .position(|r| r.left == "Cut")
-        .expect("the cut's row");
-    // A click selects the row (4R P1: it no longer steps the value); → twice
-    // previews auto → standard → women's.
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::RowClick(cut));
-    frames(&mut app, 2);
-    for _ in 0..2 {
-        tap(&mut app, KeyCode::ArrowRight);
-    }
-    assert_eq!(
-        riding(&app).design.cut,
-        KitCut::Auto,
-        "a preview until Confirm"
-    );
-    tap(&mut app, KeyCode::Enter);
-    frames(&mut app, 3);
+    run(&mut app, "workshop.page jersey --more");
+    frames(&mut app, 45);
+    step(&mut app, "Cut", 2);
+    assert_eq!(value(&app, "Cut").1, "Women's");
+    assert_eq!(riding(&app).design.cut, KitCut::Auto, "not yet");
+    frames(&mut app, 40);
     let look = riding(&app);
     assert_eq!(look.design.cut, KitCut::Women);
     assert_eq!(look.character.base, BaseBody::A);
     assert!(ocw_assets::figure::Figure::of(&look).women_cut);
 }
 
-/// The face's female-to-male slider and the make-up in the dressing room
-/// (spec 14 Phase 4, 4S F3, 4R): the slider's eleven tiles start on the
-/// male end (today's face); arrows only move the preview, Enter applies;
-/// the lip colour's and the eyeliner's tiles (none first, then the
-/// colours) preview on a hover and apply on a press – kept in the rider.
+/// The face's female-to-male slider and the make-up (spec 14 Phase 4, 4S
+/// F3, 4R): the slider starts on the male end (today's face), the arrows
+/// move it, it is kept once it rests; the lip colour and the eyeliner show
+/// under the pointer and are kept by a press.
 #[test]
 fn the_face_slider_and_the_makeup_are_chosen_by_a_press() {
     use ocw_core::character::{EYELINERS, FACE_SLIDER_MALE, LIP_MAKEUP};
@@ -2428,109 +3134,348 @@ fn the_face_slider_and_the_makeup_are_chosen_by_a_press() {
     to_mirror(&mut app);
     let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
     assert_eq!(riding(&app).character.face_slider, FACE_SLIDER_MALE);
-    open_slot(&mut app, "Female to male");
-    let p = view(&app).picker.expect("the slider's tiles");
-    assert_eq!(p.rows.len(), usize::from(FACE_SLIDER_MALE) + 1);
+    run(&mut app, "workshop.dress character female-to-male");
+    frames(&mut app, 45);
+    assert!(matches!(view(&app).page_focus, Some((Target::Value(_), _))));
     for _ in 0..3 {
         tap(&mut app, KeyCode::ArrowLeft);
-        frames(&mut app, 2);
     }
-    assert_eq!(
-        riding(&app).character.face_slider,
-        FACE_SLIDER_MALE,
-        "arrows only preview"
-    );
+    let shown = |app: &App| view(app).rider.unwrap().look.character;
+    assert_eq!(shown(&app).face_slider, FACE_SLIDER_MALE - 3);
+    assert_eq!(riding(&app).character.face_slider, FACE_SLIDER_MALE);
     tap(&mut app, KeyCode::Enter);
     frames(&mut app, 3);
     assert_eq!(riding(&app).character.face_slider, FACE_SLIDER_MALE - 3);
-    // The lip colour: a hover previews, a press applies.
-    open_slot(&mut app, "Lip colour");
-    let p = view(&app).picker.expect("the lip colours");
-    assert_eq!(p.rows.len(), LIP_MAKEUP.len() + 1);
+    // The lip colour and the eyeliner: a hover shows, a press keeps.
     let red = 1 + LIP_MAKEUP.iter().position(|(n, _)| *n == "Red").unwrap();
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Row(red));
-    frames(&mut app, 3);
-    assert_eq!(
-        riding(&app).character.lip_makeup,
-        0,
-        "a hover only previews"
-    );
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::RowClick(red));
-    frames(&mut app, 3);
-    assert_eq!(riding(&app).character.lip_makeup, red as u8);
-    // The eyeliner.
-    open_slot(&mut app, "Eyeliner");
-    let p = view(&app).picker.expect("the eyeliners");
-    assert_eq!(p.rows.len(), EYELINERS.len() + 1);
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::Row(2));
-    frames(&mut app, 3);
-    assert_eq!(riding(&app).character.eyeliner, 0, "a hover only previews");
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .push(WorkshopPointerEvent::RowClick(2));
-    frames(&mut app, 3);
+    for (slot, at) in [("lip-colour", red), ("eyeliner", 2)] {
+        run(&mut app, &format!("workshop.dress character {slot}"));
+        frames(&mut app, 45);
+        let Some((Target::Choice { group, .. }, _)) = view(&app).page_focus else {
+            panic!("{slot}: {:?}", view(&app).page_focus);
+        };
+        let t = Target::Choice { group, at };
+        let of = |c: ocw_core::Character| {
+            usize::from(if slot == "eyeliner" {
+                c.eyeliner
+            } else {
+                c.lip_makeup
+            })
+        };
+        hover(&mut app, Some(t));
+        assert_eq!(of(shown(&app)), at);
+        assert_eq!(of(riding(&app).character), 0, "a hover only previews");
+        press(&mut app, t);
+        assert_eq!(of(riding(&app).character), at);
+    }
     let c = riding(&app).character;
     assert_eq!((c.face_slider, c.lip_makeup, c.eyeliner), (7, red as u8, 2));
     assert_eq!(c.liner_colour(), Some(EYELINERS[1].1));
 }
 
-/// The fringe, the hair tie and the F4 hair styles in the dressing room
-/// (spec 14 Phase 4, 4S F4, 4R): the hair's tiles hold all 29 styles; a
-/// hover on a style or a tie colour only previews, a press applies – kept
-/// in the rider; the fringe's two tiles switch it.
+/// The fringe, the hair tie and the F4 hair styles (spec 14 Phase 4, 4S F4,
+/// 4R): the hair page holds all 29 styles over its sheets; a style or a tie
+/// colour shows under the pointer, a press keeps it; the fringe is a
+/// switch.
 #[test]
 fn the_f4_hair_the_fringe_and_the_hair_tie_are_chosen_by_a_press() {
-    use ocw_core::character::{HAIR_STYLES, HAIR_TIES};
+    use ocw_core::character::HAIR_TIES;
     let mut app = app();
     to_mirror(&mut app);
     let riding = |app: &App| app.world().resource::<RiderProfiles>().riding.look();
     let before = riding(&app).character;
-    open_slot(&mut app, "Hair");
-    let p = view(&app).picker.expect("the hair styles");
-    assert_eq!(p.rows.len(), HAIR_STYLES.len());
-    let boxer = HAIR_STYLES
+    open_page(&mut app, "hair");
+    let boxer = ocw_core::character::HAIR_STYLES
         .iter()
         .position(|s| *s == "Boxer braids")
         .unwrap();
-    let pointer = |app: &mut App, e: WorkshopPointerEvent| {
-        app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
-        frames(app, 3);
-    };
-    pointer(&mut app, WorkshopPointerEvent::Row(boxer));
+    let (style, ..) = find(&mut app, "Boxer braids");
+    hover(&mut app, Some(style));
+    assert_eq!(view(&app).rider.unwrap().look.character.hair, boxer as u8);
     assert_eq!(
         riding(&app).character.hair,
         before.hair,
         "a hover only previews"
     );
-    pointer(&mut app, WorkshopPointerEvent::RowClick(boxer));
+    press(&mut app, style);
     assert_eq!(riding(&app).character.hair, boxer as u8);
     // The hair tie: none of its own first (the hair's colour, darker).
-    open_slot(&mut app, "Hair tie");
-    let p = view(&app).picker.expect("the hair ties");
-    assert_eq!(p.rows.len(), HAIR_TIES.len());
+    run(&mut app, "workshop.dress character hair-tie");
+    frames(&mut app, 45);
     let pink = HAIR_TIES.iter().position(|(n, _)| *n == "Pink").unwrap();
-    pointer(&mut app, WorkshopPointerEvent::Row(pink));
+    let Some((Target::Choice { group, .. }, _)) = view(&app).page_focus else {
+        panic!("{:?}", view(&app).page_focus);
+    };
+    let tie = Target::Choice { group, at: pink };
+    hover(&mut app, Some(tie));
     assert_eq!(riding(&app).character.hair_tie, 0, "a hover only previews");
-    pointer(&mut app, WorkshopPointerEvent::RowClick(pink));
+    press(&mut app, tie);
     assert_eq!(riding(&app).character.hair_tie, pink as u8);
-    // The fringe: off, then on by a press.
-    open_slot(&mut app, "Fringe");
-    let p = view(&app).picker.expect("the fringe's tiles");
-    assert_eq!(p.rows.len(), 2);
-    pointer(&mut app, WorkshopPointerEvent::Row(1));
-    assert!(!riding(&app).character.fringe, "a hover only previews");
-    pointer(&mut app, WorkshopPointerEvent::RowClick(1));
+    // The fringe.
+    run(&mut app, "workshop.dress character fringe");
+    frames(&mut app, 45);
+    assert!(!riding(&app).character.fringe);
+    let Some((Target::Value(group), _)) = view(&app).page_focus else {
+        panic!("{:?}", view(&app).page_focus);
+    };
+    press(&mut app, Target::Step { group, by: 1 });
+    frames(&mut app, 40);
     let c = riding(&app).character;
     assert!(c.fringe);
     assert_eq!((c.hair, c.hair_tie), (boxer as u8, pink as u8));
+}
+
+/// What the *Rider* tab's row opens: the page of who rides, over the
+/// workshop. Its changes are on the rider at once; Back is the *Rider* tab
+/// again, and the steering stays held.
+#[test]
+fn name_height_and_weight_open_the_riders_own_page_and_back_is_the_tab() {
+    use ocw_client::menu::{model::Page, pages::Page as Sub};
+    use ocw_ui::menu::MenuState;
+    let menu = |app: &App| app.world().resource::<MenuState>().menu.page();
+    let rider = |app: &App| ocw_ui::profiles::local_rider(app.world());
+    let mut app = app();
+    open_from_menu(&mut app);
+    press(&mut app, Target::Tab(2));
+    let t = row(&app, "Name, height, weight");
+    press(&mut app, t);
+    frames(&mut app, 30);
+    assert_eq!(menu(&app), Some(Page::Sub(Sub::OwnRider)));
+    let v = app.world().resource::<ocw_render::menu::MenuView>().clone();
+    let names = ["Name", "Height", "Weight", "Back"];
+    let same = v.items.iter().zip(names).all(|(i, n)| i.starts_with(n));
+    assert!(same && v.items.len() == 4, "{:?}", v.items);
+    assert!(view(&app).open, "the workshop is under it");
+    assert!(view(&app).under_menu, "its list does not show through");
+    // The dice's name; one centimetre more.
+    let before = rider(&app);
+    tap(&mut app, KeyCode::Enter);
+    frames(&mut app, 3);
+    let after = rider(&app);
+    assert_ne!(after.name, before.name);
+    assert!(ocw_core::name::check(&after.name).is_ok(), "{}", after.name);
+    tap(&mut app, KeyCode::ArrowDown);
+    tap(&mut app, KeyCode::ArrowRight);
+    frames(&mut app, 3);
+    let height = rider(&app).height_cm.expect("a height");
+    run(&mut app, "riders.own --weight 61");
+    let kept = app.world().resource::<RiderProfiles>().riders.active();
+    assert_eq!(
+        (kept.name.as_str(), kept.weight_kg, kept.height_cm),
+        (after.name.as_str(), 61.0, Some(height))
+    );
+    // The garage and the hearts came along.
+    let s = app.world().resource::<WorkshopState>();
+    assert_eq!(s.wallet.balance(&after.name), START);
+    assert!(s.wallet.get("Rider").is_none(), "no second garage");
+    tap(&mut app, KeyCode::Escape);
+    frames(&mut app, 5);
+    assert_eq!(menu(&app), None);
+    let p = page(&app);
+    assert_eq!((p.tabs.1, &p.title), (2, &None));
+    assert!(!view(&app).under_menu, "the list shows again");
+    assert_eq!(
+        *app.world().resource::<InputContext>(),
+        InputContext::Workshop
+    );
+    let c = &app.world().resource::<ClientState>().0;
+    assert!(c.steering_held(), "still in the workshop");
+}
+
+/// A rider someone turned by hand turns back when another row, tab or the
+/// list opens: a jersey tried on after a look at the shoes is seen from the
+/// front again.
+#[test]
+fn a_turned_rider_turns_back_when_something_else_opens() {
+    let mut app = app();
+    let yaw = |app: &App| view(app).rider.as_ref().expect("the rider").yaw;
+    let turn = |app: &mut App| {
+        let was = yaw(app);
+        for _ in 0..5 {
+            let mut s = app.world_mut().resource_mut::<WorkshopState>();
+            s.queued.push(Act::Orbit(Vec2::new(0.5, 0.0), 0.0));
+            app.update();
+        }
+        assert!((yaw(app) - was).abs() > 2.0, "turned by hand");
+    };
+    open_from_menu(&mut app);
+    press(&mut app, Target::Tab(1));
+    frames(&mut app, 90);
+    let list = yaw(&app);
+    let jersey = row(&app, "Jersey");
+    press(&mut app, jersey);
+    frames(&mut app, 90);
+    let front = yaw(&app);
+    let near = |app: &App, want: f32, what: &str| {
+        let d = (yaw(app) - want).abs();
+        assert!(d < 0.05, "{what}: {} rad, not {want}", yaw(app));
+    };
+    // A page left for the list.
+    turn(&mut app);
+    press(&mut app, Target::Back);
+    frames(&mut app, 90);
+    near(&app, list, "the list");
+    // The list left for a page.
+    turn(&mut app);
+    press(&mut app, jersey);
+    frames(&mut app, 90);
+    near(&app, front, "the page");
+    // Another tab.
+    turn(&mut app);
+    press(&mut app, Target::Tab(2));
+    frames(&mut app, 90);
+    let rider_tab = yaw(&app);
+    press(&mut app, Target::Tab(1));
+    frames(&mut app, 90);
+    near(&app, list, "the clothes again");
+    turn(&mut app);
+    press(&mut app, Target::Tab(2));
+    frames(&mut app, 90);
+    near(&app, rider_tab, "the rider's tab");
+}
+
+/// The old names work from *On the bike* and from the photo wall too: the
+/// panel is there with what they name.
+#[test]
+fn the_old_names_work_on_the_bike_and_at_the_photo_wall() {
+    let mut app = app();
+    run(&mut app, "workshop open");
+    for from in ["workshop.dress try-on", "workshop photos"] {
+        for (line, tab, page_title) in [
+            ("workshop station 3", 0, None),
+            ("workshop.dress torso jersey", 1, Some("Jersey")),
+            ("workshop.page wheels", 0, Some("Wheels & tyres")),
+            ("workshop mirror", 1, None),
+        ] {
+            run(&mut app, from);
+            frames(&mut app, 60);
+            let v = scene(&app).view();
+            let there = matches!(v, camera::View::TryOn | camera::View::PhotoWall);
+            assert!(there, "{from}: {v:?}");
+            run(&mut app, line);
+            frames(&mut app, 60);
+            let p = page(&app);
+            let at = (p.tabs.1, p.title.as_deref());
+            assert_eq!(at, (tab, page_title), "{from}, {line}");
+            let v = scene(&app).view();
+            assert!(v.shot().is_some(), "{from}, {line}: {v:?}");
+        }
+    }
+    // Everything of a line counts, also from the wall.
+    run(&mut app, "workshop photos");
+    run(&mut app, "workshop.dress try-on");
+    frames(&mut app, 60);
+    assert_eq!(scene(&app).view(), camera::View::TryOn);
+}
+
+/// A double tap on a row (a phone, 200 ms) opens its page and presses
+/// nothing on it; a tap elsewhere, or a later one there, does.
+#[test]
+fn a_double_tap_on_a_row_presses_nothing_on_the_page() {
+    let mut app = app();
+    open_from_menu(&mut app);
+    press(&mut app, Target::Tab(1));
+    frames(&mut app, 60);
+    let at = Vec2::new(1000.0, 300.0);
+    app.insert_resource(ocw_render::workshop_page::PagePointer::owning());
+    // (The panel's own taps: it owns the finger, and reports the target.)
+    let tap_on = |app: &mut App, at: Vec2, t: Target| {
+        touch(app, TouchPhase::Started, 1, at);
+        let end = TouchInput {
+            phase: TouchPhase::Ended,
+            position: at,
+            window: Entity::PLACEHOLDER,
+            force: None,
+            id: 1,
+        };
+        app.world_mut().write_message(end);
+        press(app, t);
+    };
+    let jersey = row(&app, "Jersey");
+    let worn = |app: &App| ocw_ui::profiles::local_rider(app.world()).look();
+    let before = worn(&app);
+    tap_on(&mut app, at, jersey);
+    assert_eq!(title(&app).as_deref(), Some("Jersey"));
+    let p = page(&app);
+    let other = p.blocks.iter().find_map(|b| match b {
+        BlockView::Pictures { group, cards, .. } => {
+            let c = cards.iter().find(|c| c.tone != Tone::On && c.at > 0)?;
+            Some(Target::Choice {
+                group: *group,
+                at: c.at,
+            })
+        }
+        _ => None,
+    });
+    let other = other.expect("another jersey");
+    frames(&mut app, 7);
+    tap_on(&mut app, at, other);
+    frames(&mut app, 5);
+    assert_eq!(worn(&app), before, "the second tap changed the look");
+    tap_on(&mut app, at, Target::Back);
+    assert_eq!(title(&app).as_deref(), Some("Jersey"), "nor went back");
+    frames(&mut app, 25);
+    // A press of its own.
+    tap_on(&mut app, at, Target::Back);
+    assert_eq!(title(&app), None);
+    // Somewhere else at once is no double tap.
+    tap_on(&mut app, at + Vec2::new(0.0, 200.0), Target::Tab(2));
+    assert_eq!(page(&app).tabs.1, 2);
+}
+
+/// ... and on the row that opens the menu's page: the second tap does not
+/// roll the dice for a new name.
+#[test]
+fn a_double_tap_on_name_height_weight_keeps_the_name() {
+    use ocw_render::menu::{MenuPointer, MenuPointerEvent};
+    let mut app = app();
+    open_from_menu(&mut app);
+    press(&mut app, Target::Tab(2));
+    let t = row(&app, "Name, height, weight");
+    press(&mut app, t);
+    frames(&mut app, 4);
+    let click = |app: &mut App| {
+        let mut p = app.world_mut().resource_mut::<MenuPointer>();
+        p.0.push(MenuPointerEvent::Click(0));
+        frames(app, 4);
+    };
+    let name = |app: &App| ocw_ui::profiles::local_rider(app.world()).name;
+    click(&mut app);
+    assert_eq!(name(&app), "Rider");
+    frames(&mut app, 25);
+    click(&mut app);
+    assert_ne!(name(&app), "Rider", "a tap of its own does");
+}
+
+/// *Go Ride!* pressed while the bike is still on its way to the stand
+/// leaves once it is there, on that bike.
+#[test]
+fn go_ride_during_the_swap_waits_for_the_bike() {
+    let mut app = app();
+    open_from_menu(&mut app);
+    run(&mut app, "workshop room");
+    frames(&mut app, 60);
+    let i = {
+        let s = app.world().resource::<WorkshopState>();
+        let g = s.wallet.get("Rider").unwrap();
+        g.bikes
+            .iter()
+            .position(|b| b.profile() == ProfileId::Gravel)
+            .unwrap()
+    };
+    let layout = ocw_assets::workshop::layout(7);
+    let pose = scene(&app).pose(&layout);
+    let hook = layout.hooks[i].bike.0;
+    let at = pose.to_screen(Vec2::new(1280.0, 720.0), hook).unwrap();
+    touch(&mut app, TouchPhase::Started, 1, at);
+    touch(&mut app, TouchPhase::Ended, 1, at);
+    frames(&mut app, 25);
+    assert!(scene(&app).swap.is_some(), "on its way");
+    press(&mut app, Target::GoRide);
+    assert!(view(&app).open, "not yet");
+    frames(&mut app, 120);
+    assert!(!view(&app).open, "riding");
+    let s = app.world().resource::<WorkshopState>();
+    let g = s.wallet.get("Rider").unwrap();
+    assert_eq!(g.active_bike().profile(), ProfileId::Gravel);
 }

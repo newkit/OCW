@@ -1,6 +1,6 @@
-//! Rider profiles (spec §3.2.1, Settings → Riders; chosen in the
-//! Workshop): name, weight, optional height and FTP, and the bike and
-//! look (spec §2.5, Workshop → Bike). Stored in `riders.toml` next to
+//! Rider profiles (spec 3.2.1, Settings → Account → Rider profiles, where
+//! the riding one is chosen): name, weight, optional height and FTP, and
+//! the bike and look (spec 2.5, the workshop). Stored in `riders.toml` next to
 //! `settings.toml`:
 //!
 //! ```toml

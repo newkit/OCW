@@ -1272,7 +1272,17 @@ mod tests {
             app.world().resource::<ConsoleState>().log().join("\n")
         };
         frames(&mut app, 20);
-        assert!(run(&mut app, "workshop open").contains("log in to customize"));
+        // Signed out everything can be looked at, nothing changed (4T): the
+        // button says why, a line is refused.
+        run(&mut app, "workshop open");
+        run(&mut app, "workshop.page helmet --choose helmet.light.top");
+        // (Pressed once the camera has arrived.)
+        frames(&mut app, 400);
+        let page = app.world().resource::<ocw_render::workshop::WorkshopView>();
+        let page = page.page.clone().expect("the page opens");
+        assert_eq!(page.buy.unwrap().buttons[0].label, "Sign in to change");
+        assert!(run(&mut app, "workshop.buy helmet.light.top").contains("log in to customize"));
+        run(&mut app, "workshop close");
         // Signed in (the page's redirect sign-in needs a browser).
         let mut a = crate::account::WebAccount::default();
         a.issuer = Some("http://127.0.0.1:9".into());
@@ -1294,7 +1304,7 @@ mod tests {
         frames(&mut app, 3);
         let label = |app: &App| {
             let s = app.world().resource::<ocw_ui::workshop::WorkshopState>();
-            ocw_ui::workshop::balance_label(s, s.wallet.balance("Rider"))
+            ocw_ui::workshop::whose_hearts(s)
         };
         assert!(label(&app).contains("connecting"), "{}", label(&app));
         // The backend's answer (a fetch() in the page).
@@ -1322,7 +1332,7 @@ mod tests {
                 .wallet
                 .is_account()
         );
-        assert_eq!(label(&app), "5,000 ♥ · account");
+        assert_eq!(label(&app), "account");
         run(&mut app, "workshop open");
         assert!(
             app.world()
@@ -1337,6 +1347,7 @@ mod tests {
         let log = run(&mut app, "workshop.buy wheels.road-alloy.mid");
         assert!(log.contains("sent to your account"), "{log}");
         frames(&mut app, 3);
+        assert_eq!(label(&app), "account (saving …)");
         // Every answer gets lost: sent again with the same key, then said.
         for _ in 0..2000 {
             frames(&mut app, 1);
@@ -1353,7 +1364,7 @@ mod tests {
         );
         let log = app.world().resource::<ConsoleState>().log().join("\n");
         assert!(log.contains("No answer from your account"), "{log}");
-        assert_eq!(label(&app), "5,000 ♥ · account, offline (read-only)");
+        assert_eq!(label(&app), "account, offline (read-only)");
     }
 
     #[test]

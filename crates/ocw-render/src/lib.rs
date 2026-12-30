@@ -142,7 +142,6 @@ pub mod terrain;
 pub mod terrain_shadow;
 pub mod texture_patch;
 pub mod thumbs;
-pub mod tile_strip;
 pub mod tile_swap;
 pub mod tiles_ahead;
 pub mod touch_hud;
@@ -182,7 +181,7 @@ pub mod workout;
 pub mod workshop;
 pub mod workshop_decor;
 pub mod workshop_floor;
-pub mod workshop_strip;
+pub mod workshop_page;
 pub mod world;
 pub mod world_globals;
 

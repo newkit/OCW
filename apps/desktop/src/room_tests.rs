@@ -223,7 +223,7 @@ fn the_bike_on_the_stand_is_the_one_ridden() {
         app.update();
     }
     // From the list to the bikes.
-    run(&mut app, &["workshop open"]);
+    run(&mut app, &["workshop open", "workshop room"]);
     for _ in 0..100 {
         app.update();
     }

@@ -36,6 +36,11 @@ pub const THUMB_SIZE: UVec2 = UVec2::new(256, 128);
 /// Frames a thumbnail camera renders before it is put away (the first
 /// frames may still wait for meshes and pipelines).
 pub const FRAMES_PER_THUMB: u32 = 40;
+/// Its last frames wait while the graphics card still compiles: a picture
+/// closed before its pipelines were there stayed empty for good.
+pub const SETTLED_FRAMES: u32 = 10;
+/// … but never longer than this many frames (something always compiling).
+pub const MAX_HELD_FRAMES: u32 = 3600;
 /// Thumbnail cameras at a time.
 pub const AT_ONCE: usize = 6;
 /// Thumbnails kept (the least recently used beyond go).
@@ -101,6 +106,8 @@ pub enum RiderShot {
     FaceFront,
     /// The whole rider (base bodies, shapes, jerseys, shorts …).
     Body,
+    /// The chest with both sleeves (jerseys on the simple pages, 4T).
+    Torso,
     /// The hands (gloves).
     Hands,
     /// The legs from the waist to the knees (shorts; 4N Q30 (a)).
@@ -137,6 +144,8 @@ struct Entry<H> {
     handle: H,
     state: ThumbState,
     used: u64,
+    /// Frames its last ones waited for the pipelines.
+    held: u32,
 }
 
 /// The thumbnails' bookkeeping (pure; `H` is the image handle).
@@ -182,6 +191,7 @@ impl<H: Clone> ThumbCache<H> {
                 handle: handle.clone(),
                 state: ThumbState::Queued,
                 used: self.clock,
+                held: 0,
             },
         );
         self.queue.push_back(key.clone());
@@ -246,12 +256,15 @@ impl<H: Clone> ThumbCache<H> {
     }
 
     /// One frame rendered: the renders that are done now (their cameras
-    /// go).
-    pub fn frame(&mut self) -> Vec<ThumbKey> {
+    /// go). While pipelines are `compiling` the last [`SETTLED_FRAMES`] of a
+    /// render do not count.
+    pub fn frame(&mut self, compiling: bool) -> Vec<ThumbKey> {
         let mut done = Vec::new();
         for (k, e) in &mut self.entries {
             if let ThumbState::Rendering(n) = e.state {
-                if n <= 1 {
+                if compiling && n <= SETTLED_FRAMES && e.held < MAX_HELD_FRAMES {
+                    e.held += 1;
+                } else if n <= 1 {
                     e.state = ThumbState::Done;
                     done.push(k.clone());
                 } else {
@@ -678,6 +691,8 @@ pub fn rider_framing(scale: f32, hunch: f32, shot: RiderShot) -> (Vec3, Vec3) {
         RiderShot::FaceFront => (head, HEAD_SHOT_HALF, from(0.12, 0.05)),
         // Head to thighs: where the shapes and bodies differ.
         RiderShot::Body => (Vec3::new(0.0, 1.22, 0.0) * scale, 0.6, from(0.35, 0.12)),
+        // The collar to the hem, both sleeves.
+        RiderShot::Torso => (Vec3::new(0.0, 1.22, 0.0) * scale, 0.36, from(0.3, 0.1)),
         RiderShot::Hands => (Vec3::new(0.12, 0.86, -0.04) * scale, 0.3, from(0.45, 0.25)),
         // The waist to below the knees: the shorts, tights' legs.
         RiderShot::Legs => (Vec3::new(0.0, 0.74, 0.0) * scale, 0.36, from(0.35, 0.1)),
@@ -884,7 +899,7 @@ fn render_thumbs(
         CACHE_SIZE
     });
     let setup = thumb_setup(thumbs.on_gl);
-    for key in thumbs.cache.frame() {
+    for key in thumbs.cache.frame(crate::switches::pipelines_pending() > 0) {
         if let Some((ents, _)) = thumbs.jobs.remove(&key) {
             for e in ents {
                 if let Ok(mut c) = commands.get_entity(e) {
@@ -1219,7 +1234,7 @@ mod tests {
         assert_ne!(c.request(&key("stock", 0), &mut make), imgs[0]);
         while !c.start(AT_ONCE).is_empty() {
             for _ in 0..FRAMES_PER_THUMB {
-                c.frame();
+                c.frame(false);
             }
         }
         assert_eq!(c.renders, looks.len() + 3);
@@ -1239,6 +1254,7 @@ mod tests {
                 RiderShot::Face,
                 RiderShot::FaceFront,
                 RiderShot::Body,
+                RiderShot::Torso,
                 RiderShot::Hands,
                 RiderShot::Legs,
                 RiderShot::Feet,
@@ -1261,6 +1277,10 @@ mod tests {
                     RiderShot::Body => {
                         assert!(target.y + seen > 1.8 * scale, "the helmet");
                         assert!(target.y - seen < 0.7 * scale, "the thighs");
+                    }
+                    RiderShot::Torso => {
+                        assert!(target.y + seen > 1.5 * scale, "the collar");
+                        assert!(target.y - seen < 0.95 * scale, "the hem");
                     }
                     // The shorts: the waist (about 1.05 m) to the knees
                     // (about 0.5 m), no helmet.
@@ -1323,6 +1343,31 @@ mod tests {
     /// Render once, reuse: a second request of the same part and paint
     /// gets the same image and no new render; another paint or part is
     /// its own thumbnail.
+    /// Regression (the pictures of the simple workshop, 2026-12-29: whole
+    /// lines of small pictures empty, still after 90 s): a render waits for
+    /// the pipelines it is drawn with, at most [`MAX_HELD_FRAMES`].
+    #[test]
+    fn a_thumbnail_waits_for_the_graphics_card() {
+        let mut c: ThumbCache<u32> = ThumbCache::default();
+        let k = key("stock", 1);
+        c.request(&k, || 1);
+        c.start(AT_ONCE);
+        for _ in 0..FRAMES_PER_THUMB * 5 {
+            assert!(c.frame(true).is_empty(), "closed while compiling");
+        }
+        for _ in 0..SETTLED_FRAMES - 1 {
+            assert!(c.frame(false).is_empty());
+        }
+        assert_eq!(c.frame(false), vec![k.clone()]);
+        assert_eq!(c.state(&k), Some(ThumbState::Done));
+        // Something that always compiles does not keep the camera for ever.
+        let k = key("stock", 2);
+        c.request(&k, || 2);
+        c.start(AT_ONCE);
+        let n = (0..2 * MAX_HELD_FRAMES).take_while(|_| c.frame(true).is_empty());
+        assert_eq!(n.count() as u32 + 1, FRAMES_PER_THUMB + MAX_HELD_FRAMES);
+    }
+
     #[test]
     fn a_thumbnail_is_rendered_once_and_reused() {
         let mut c: ThumbCache<u32> = ThumbCache::new(16);
@@ -1339,9 +1384,9 @@ mod tests {
         assert_eq!(c.start(AT_ONCE).len(), 1);
         assert_eq!(c.renders, 1);
         for _ in 0..FRAMES_PER_THUMB - 1 {
-            assert!(c.frame().is_empty());
+            assert!(c.frame(false).is_empty());
         }
-        assert_eq!(c.frame(), vec![key("wheel-carbon-50", 0xff0000)]);
+        assert_eq!(c.frame(false), vec![key("wheel-carbon-50", 0xff0000)]);
         assert_eq!(
             c.state(&key("wheel-carbon-50", 0xff0000)),
             Some(ThumbState::Done)
@@ -1373,12 +1418,12 @@ mod tests {
         assert_eq!(first[0].0, key(&format!("m{}", n - 1), 1));
         assert!(c.start(AT_ONCE).is_empty());
         for _ in 0..FRAMES_PER_THUMB {
-            c.frame();
+            c.frame(false);
         }
         assert_eq!(c.rendering(), 0);
         assert_eq!(c.start(AT_ONCE).len(), AT_ONCE);
         for _ in 0..FRAMES_PER_THUMB {
-            c.frame();
+            c.frame(false);
         }
         assert_eq!(c.start(AT_ONCE).len(), 2);
         assert_eq!(c.renders, n);
@@ -1702,11 +1747,8 @@ mod tests {
                     model: model.clone(),
                     paint: Rgb(0x2a6fb0),
                 });
-                let row = crate::workshop::PickerRowView {
-                    thumb: Some(k.clone()),
-                    ..Default::default()
-                };
-                let drawn = crate::workshop::tile_picture_aspect(&row);
+                let drawn = crate::workshop_page::picture_size(&k, 52.0);
+                let drawn = drawn.x / drawn.y;
                 let rendered = image_aspect(&k, &mut thumbs, &mut images);
                 assert!(
                     (drawn - rendered).abs() < 1e-4,
@@ -1743,12 +1785,9 @@ mod tests {
                 "{shot:?}: tile {} vs image {rendered}",
                 w / h
             );
-            // The stand's tiles show rider pictures at their aspect too.
-            let row = crate::workshop::PickerRowView {
-                thumb: Some(k.clone()),
-                ..Default::default()
-            };
-            assert!((crate::workshop::tile_picture_aspect(&row) - rendered).abs() < 1e-4);
+            // The workshop's pages show rider pictures at their aspect too.
+            let drawn = crate::workshop_page::picture_size(&k, 52.0);
+            assert!((drawn.x / drawn.y - rendered).abs() < 1e-4);
             let (eye, target) = rider_framing(1.0, 0.0, shot);
             let (x, y, _) = project_in(eye, target, target, w / h);
             assert!(
