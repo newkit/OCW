@@ -18,7 +18,7 @@
 #                                    `cargo test --workspace` on NAME (default
 #                                    Win11Builder) at origin/main, for every
 #                                    pending merge main contains; on success
-#                                    they move to covered.txt; on a failure
+#                                    covered.txt records them; on a failure
 #                                    they stay pending; nothing pending:
 #                                    nothing to do (--force runs anyway)
 #
@@ -57,7 +57,27 @@ changes_rust() { # SHA: does it (against its first parent) touch Rust code?
 # in FILE... SHA: a line's first field (full or abbreviated, 7+) names SHA's commit.
 in_list() { local sha=$1; shift; awk -v s="$sha" '$1 !~ /^#/ && length($1) >= 7 && (index(s, $1) == 1 || index($1, s) == 1) { f = 1 } END { exit !f }' "$@"; }
 noted() { in_list "$1" "$D/pending.txt" "$D/covered.txt"; }
-pending() { grep -vE '^[[:space:]]*(#|$)' "$D/pending.txt" || true; }
+# The two lists are append-only. A passing run records coverage even
+# for a note written with a shorter id. Match either prefix as in in_list.
+pending() {
+  awk '
+    /^[[:space:]]*(#|$)/ { next }
+    FILENAME == ARGV[1] {
+      if (length($1) >= 7) {
+        k = substr($1, 1, 7)
+        covered[k] = covered[k] " " $1
+      }
+      next
+    }
+    function seen(sha, ids, i) {
+      split(covered[substr(sha, 1, 7)], ids)
+      for (i in ids)
+        if (index(sha, ids[i]) == 1 || index(ids[i], sha) == 1) return 1
+      return 0
+    }
+    !seen($1)
+  ' "$D/covered.txt" "$D/pending.txt"
+}
 
 # prepare_tree REF: the scratch worktree $WT on exactly REF (detached). The tree
 # is dedicated to this script and remote.sh copies Cargo.lock back into it from
@@ -90,8 +110,15 @@ case "$cmd" in
     printf '%s %s\n' "$sha" "$name" >>"$D/pending.txt"
     echo "windows-catchup: ${sha:0:10} pending ($(pending | grep -c .) in all)" ;;
   status)
-    echo "windows-catchup: $(pending | grep -c .) merge(s) pending a Windows run"
-    pending | sed 's/^\(..........\)[^ ]* /  \1 /'
+    pending | awk '
+      {
+        sub(/^[[:space:]]+/, "")
+        notes[NR] = "  " substr($1, 1, 10) substr($0, length($1) + 1)
+      }
+      END {
+        print "windows-catchup: " NR " merge(s) pending a Windows run"
+        for (i = 1; i <= NR; i++) print notes[i]
+      }'
     [ -s "$D/results.log" ] && { echo "last runs:"; tail -n 4 "$D/results.log" | sed 's/^/  /'; }
     exit 0 ;;
   prepare) # REF: (used by run, and by the tests) put the scratch worktree on REF
@@ -111,7 +138,6 @@ case "$cmd" in
     git fetch -q origin || { echo "windows-catchup: git fetch failed" >&2; exit 1; }
     todo=()
     while read -r sha name; do
-      in_list "$sha" "$D/covered.txt" && continue
       git merge-base --is-ancestor "$sha" origin/main 2>/dev/null && todo+=("$sha $name")
     done < <(pending)
     if [ ${#todo[@]} -eq 0 ] && [ $force = 0 ]; then echo "windows-catchup: nothing pending in origin/main"; exit 0; fi

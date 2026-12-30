@@ -96,8 +96,11 @@ class Failing(unittest.TestCase):
         earth = ep.world("liechtenstein", "0,0")
         gone = "--world: This map is no longer available; choose the place on the globe\n"
         there = "\x1b[32mINFO\x1b[0m ocw_desktop: world: a lean ride from -2430, 2220: 4 blocks\n"
+        # A long video can log much more than a pipe holds after startup.
+        long_log = there + "INFO frame recorded\n" * 100_000
         with tempfile.TemporaryDirectory() as d:
             for text, args, code in ((there, ["--world", earth], 0), (gone, ["--world", earth], 1),
+                                     (long_log, [f"--world={earth}"], 0),
                                      (gone, [f"--world={earth}"], 1), ("", ["--world", earth, "--join", "x"], 0),
                                      ("", ["--route", "hills"], 0), ("", ["--world", "a.ocwpkg"], 0)):
                 log = os.path.join(d, "a.log")
