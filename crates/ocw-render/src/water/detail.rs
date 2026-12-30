@@ -53,7 +53,8 @@ pub(crate) fn bank_colours(
                 }
                 let map = dry.get_or_insert_with(|| LandUseTile {
                     classes: lu.classes.clone(),
-                    water: Vec::new(),
+                    // (Where the rest of the tile's water is drawn.)
+                    water: lu.water.clone(),
                 });
                 let mut best = (u32::MAX, LandClass::Meadow);
                 for j in r.saturating_sub(2)..=(r + 2).min(cells - 1) {

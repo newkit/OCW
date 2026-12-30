@@ -674,3 +674,18 @@ fn the_earth_over_a_portal_counts_as_ground() {
     assert!(over > 5.0, "{over}");
     assert!((drawn(404.0, 700.0).unwrap() - plain(404.0, 700.0)).abs() < 1e-3);
 }
+
+/// A way that meets a tunnel at its end is the tunnel's own road there only:
+/// further on it is another way, and the tunnel's wall may not stand on it.
+#[test]
+fn a_way_that_meets_a_tunnel_is_its_own_at_the_end_only() {
+    let hit = |on: usize, x: f32| Hit {
+        at: Vec3::new(x, 1.0, 0.0),
+        up: 1.0,
+        on: Who::Edge(on as _),
+    };
+    let line = [[0.0, 0.0], [100.0, 0.0]];
+    let own = |on, x| of_its_own(&[7, 8], &line, &hit(on, x));
+    assert!(own(7, 50.0) && own(8, 95.0) && own(8, -10.0));
+    assert!(!own(8, 50.0) && !own(8, 130.0) && !own(9, 0.0));
+}

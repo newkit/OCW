@@ -309,20 +309,13 @@ pub fn mesh(p: &StoredPlace) -> Option<Vec<[u32; 3]>> {
     (!tris.is_empty()).then_some(tris)
 }
 
-/// The triangles of a place's painted islands (package metres; spec
-/// 4.8.10 W2c (2b-4): hatched on its surface).
-pub fn painted_triangles(p: &StoredPlace) -> Vec<[P2; 3]> {
-    let mut out = Vec::new();
-    for r in &p.painted {
-        let ring: Vec<P2> = r.pts.iter().map(|&q| p.at(q)).collect();
-        if ring.len() < 3 {
-            continue;
-        }
-        if let Some(t) = super::plane_mesh::triangulate(&ring, &[]) {
-            out.extend(t.into_iter().map(|t| t.map(|i| ring[i as usize])));
-        }
-    }
-    out
+/// The triangles of a painted island (`ring`, counterclockwise; spec 4.8.10
+/// R11, W2c (2b-4): hatched on its surface).
+pub fn painted_triangles(ring: &[P2]) -> Vec<[P2; 3]> {
+    let t = super::plane_mesh::triangulate(ring, &[]);
+    (t.into_iter().flatten())
+        .map(|t| t.map(|i| ring[i as usize]))
+        .collect()
 }
 
 /// A place's solved surface: its mesh with the heights, and lookups.
