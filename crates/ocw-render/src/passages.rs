@@ -41,8 +41,14 @@ const SPLIT_M: f32 = 0.01;
 const CUT_UNDER_M: f32 = 0.1;
 /// The terrain is in the opening from this height above the lower road (m).
 const IN_THE_WAY_M: f64 = 0.03;
-/// A wall holds the ground back beside a cutting from this height (m).
-const HOLD_M: f64 = 0.15;
+/// The top of a wall that holds the ground back lies this much over the
+/// ground behind it (m).
+const HOLD_OVER_M: f64 = 0.05;
+/// So high (m) a wall beside the road is only a kerb, which closes no way.
+const KERB_M: f64 = 0.14;
+/// Behind such a wall a lid closes the terrain's cut, this far past it, and
+/// at its ends the wall goes on so far (m).
+const LID_M: f64 = 0.1;
 /// The walls start this far under the lower road (m).
 const FOOT_M: f32 = 0.3;
 /// The ground lies over a tunnel when it covers its crown by this (m).
@@ -333,6 +339,26 @@ fn wall_quad(
     }
 }
 
+/// The lid over the cut behind a wall: one wall-coded quad `v` (as
+/// [`wall_quad`]'s; `s`: metres along the wall), its upper side only.
+fn lid_quad(m: &mut MeshArrays, v: [Vec3; 4], s: f32, colour: [f32; 3], half: f32) {
+    let n = (v[2] - v[0]).cross(v[1] - v[0]).normalize_or_zero();
+    let up = n.y > 0.0;
+    let marks = [code_b(KERB_LAYER, Kind::Wall, 0), road_walls::wall(0.0)];
+    let base = m.positions.len() as u32;
+    for p in v {
+        // (Its picture is laid by its place, `road_walls::take`.)
+        let uv = [0.0, s + (p - v[1]).xz().length()];
+        vertex(m, p, if up { n } else { -n }, colour, half, uv, marks);
+    }
+    let tris = match up {
+        true => [[0, 2, 1], [1, 2, 3]],
+        false => [[0, 1, 2], [1, 3, 2]],
+    };
+    m.indices
+        .extend(tris.as_flattened().iter().map(|i| base + i));
+}
+
 /// The deck's face along a road edge over an opening.
 pub(crate) fn deck_face(m: &mut MeshArrays, d: &SideDress<'_>, r: &Run, look: &DressLook) {
     let e = d.side * d.half;
@@ -444,6 +470,41 @@ pub fn in_the_way(p: &Passage, ground: &dyn Fn(f64, f64) -> Option<f64>) -> Opti
     Some((a.saturating_sub(1), (b + 1).min(p.axis.len() - 1)))
 }
 
+/// Whether `q` lies less than `half` beside the passage's own way.
+fn on_the_way(p: &Passage, q: [f64; 2], half: f64) -> bool {
+    p.axis.windows(2).any(|w| {
+        let d = ocw_world::obstacles::segment_distance(q, w[0].p, w[1].p);
+        d < half
+    })
+}
+
+/// The part of a wall from `a` to `b` that stands beside the passage's own
+/// way: inside a corner the walls of its two sides run on across each other
+/// and onto the lane (Tenerife, way 1302246973). As shares of its length;
+/// `None` where it stands on the way as a whole.
+fn off_the_way(p: &Passage, a: [f64; 2], b: [f64; 2]) -> Option<[f64; 2]> {
+    const LOOKS: usize = 16;
+    let free = |k: usize| {
+        let f = k as f64 / LOOKS as f64;
+        let q = [0, 1].map(|i| a[i] + (b[i] - a[i]) * f);
+        !on_the_way(p, q, p.half + LANE_IN_M)
+    };
+    // The longest free run.
+    let (mut best, mut from) = (None::<[usize; 2]>, None);
+    for k in 0..=LOOKS {
+        if !free(k) {
+            from = None;
+            continue;
+        }
+        let f = *from.get_or_insert(k);
+        if best.is_none_or(|[x, y]| k - f > y - x) {
+            best = Some([f, k]);
+        }
+    }
+    best.filter(|[x, y]| y > x)
+        .map(|r| r.map(|k| k as f64 / LOOKS as f64))
+}
+
 /// The decks' undersides and the walls beside the openings under the roads
 /// of a tile (`roads`: its carriageways as drawn).
 pub fn opening_mesh(
@@ -532,9 +593,12 @@ pub fn opening_mesh(
         let cutting = in_the_way(p, &ground);
         let at = sides(p, p.half + SIDE_M);
         let inner = sides(p, p.half + SIDE_M - 0.05);
+        let behind = sides(p, p.half + SIDE_M + INTO_WALL_M + LID_M);
         for side in 0..2 {
             // Under the deck at each point.
             let mut roofed = vec![false; n];
+            // The ground behind the wall, past the terrain's cut.
+            let mut lid: Vec<Option<f32>> = vec![None; n];
             let tops: Vec<Option<f32>> = (0..n)
                 .map(|i| {
                     let a = &p.axis[i];
@@ -555,10 +619,26 @@ pub fn opening_mesh(
                     if !here || !held {
                         return None;
                     }
-                    let q = at[i][side];
-                    ground(q[0], q[1])
-                        .filter(|h| *h > a.y + HOLD_M)
-                        .map(|h| h as f32 + 0.05)
+                    // As high as the ground anywhere over the cut behind it:
+                    // on a slope the sky showed over the wall (Vaduz, the
+                    // street under way 243055703, 2026-12-28).
+                    let (q, r) = (at[i][side], behind[i][side]);
+                    let high = |f: f64| ground(q[0] + (r[0] - q[0]) * f, q[1] + (r[1] - q[1]) * f);
+                    let h = [0.0, 0.5, 1.0]
+                        .into_iter()
+                        .filter_map(high)
+                        .reduce(f64::max)?;
+                    if h <= a.y + IN_THE_WAY_M {
+                        return None;
+                    }
+                    lid[i] = high(1.0).map(|h| (h - HOLD_OVER_M) as f32);
+                    // (A kerb stays a kerb: a higher one would stand in the
+                    // way of a path that joins here.)
+                    let over = match h > a.y + KERB_M {
+                        true => HOLD_OVER_M,
+                        false => (a.y + KERB_M - h).min(HOLD_OVER_M),
+                    };
+                    Some((h + over) as f32)
                 })
                 .collect();
             for i in (0..n - 1).filter(|&i| open(i)) {
@@ -569,7 +649,47 @@ pub fn opening_mesh(
                     _ => continue,
                 };
                 let (a, b) = (&p.axis[i], &p.axis[i + 1]);
-                let (qa, qb) = (at[i][side], at[i + 1][side]);
+                let (mut qa, mut qb) = (at[i][side], at[i + 1][side]);
+                let (mut ra, mut rb) = (behind[i][side], behind[i + 1][side]);
+                let Some(part) = off_the_way(p, qa, qb) else {
+                    continue;
+                };
+                if part != [0.0, 1.0] {
+                    let on = |a: [f64; 2], b: [f64; 2]| {
+                        part.map(|f| [0, 1].map(|k| a[k] + (b[k] - a[k]) * f))
+                    };
+                    [qa, qb] = on(qa, qb);
+                    [ra, rb] = on(ra, rb);
+                }
+                let ends = [i == 0 || tops[i - 1].is_none(), {
+                    i + 2 == n || tops[i + 2].is_none()
+                }];
+                let held = [i, i + 1].map(|k| !roofed[k] && lid[k].is_some());
+                if held != [false; 2] {
+                    // On past the end of the cut.
+                    for (end, d, q) in [(ends[0], -LID_M, a), (ends[1], LID_M, b)] {
+                        if !end {
+                            continue;
+                        }
+                        // (Not at the end of the passage itself, nor round a
+                        // corner: there the way goes on.)
+                        let by = [0, 1].map(|k| q.dir[k] * d * 1.5);
+                        let of = if d < 0.0 {
+                            [&mut qa, &mut ra]
+                        } else {
+                            [&mut qb, &mut rb]
+                        };
+                        let to = [of[0][0] + by[0], of[0][1] + by[1]];
+                        let last = if d < 0.0 { i == 0 } else { i + 2 == n };
+                        if last || on_the_way(p, to, p.half + SIDE_M - 0.02) {
+                            continue;
+                        }
+                        for x in of {
+                            x[0] += by[0];
+                            x[1] += by[1];
+                        }
+                    }
+                }
                 // Another way in the same opening beside this one: it has
                 // the wall on its far side.
                 if t.ways.beside(qa, a.y, p.edge) || t.ways.beside(qb, b.y, p.edge) {
@@ -591,7 +711,7 @@ pub fn opening_mesh(
                 {
                     continue;
                 }
-                let (sa, sb) = (a.s as f32, b.s as f32);
+                let [sa, sb] = part.map(|f| (a.s + (b.s - a.s) * f) as f32);
                 wall_quad(
                     m,
                     [v(qa, ta), v(qa, fa), v(qb, tb), v(qb, fb)],
@@ -604,6 +724,33 @@ pub fn opening_mesh(
                     colour,
                     half,
                 );
+                if roofed[i] || roofed[i + 1] || held == [false; 2] {
+                    continue;
+                }
+                // The cut behind the wall: its lid, and the ends of the run.
+                let (la, lb) = (lid[i].unwrap_or(ta), lid[i + 1].unwrap_or(tb));
+                let wide = (INTO_WALL_M + LID_M) as f32;
+                lid_quad(
+                    m,
+                    [v(ra, la), v(qa, ta), v(rb, lb), v(qb, tb)],
+                    sa,
+                    colour,
+                    half,
+                );
+                for (end, q, r, t, l, f) in
+                    [(ends[0], qa, ra, ta, la, fa), (ends[1], qb, rb, tb, lb, fb)]
+                {
+                    if end {
+                        wall_quad(
+                            m,
+                            [v(q, t), v(q, f), v(r, l), v(r, f)],
+                            [0.0, t - f, 0.0, l - f].map(road_walls::wall),
+                            [[0.0, 0.0], [t - f, 0.0], [t - l, wide], [t - f, wide]],
+                            colour,
+                            half,
+                        );
+                    }
+                }
             }
         }
     }

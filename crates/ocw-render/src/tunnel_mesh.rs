@@ -1536,6 +1536,22 @@ pub fn crossing_deck(
     }
 }
 
+/// Flat concrete faces: convex, seen from both sides.
+pub fn concrete_faces(faces: &[Vec<bevy::math::DVec3>]) -> MeshArrays {
+    let mut m = MeshArrays::default();
+    let c = grey(GALLERY_CONCRETE * 0.95);
+    let mut bl = Builder { m: &mut m };
+    for f in faces {
+        let p: Vec<Vec3> = f.iter().map(|p| p.as_vec3()).collect();
+        // (Fans of quads, the last of an odd one with two corners in one.)
+        for i in (1..p.len() - 1).step_by(2) {
+            let last = p[(i + 2).min(p.len() - 1)];
+            bl.quad([p[i], p[0], p[i + 1], last], [[0.0; 2]; 4], [c; 4]);
+        }
+    }
+    m
+}
+
 /// The margin on each side of the open road under a crossing deck (m).
 pub const DECK_MARGIN_M: f32 = 1.5;
 /// The deck slab's thickness (m).

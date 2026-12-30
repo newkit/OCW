@@ -62,6 +62,8 @@ fn package() -> WorldPackage {
                     heights.push(hill(e, no));
                 }
             }
+            // A metre of water over the ground wherever the class is water.
+            let water = (0u32..).zip(heights.iter().map(|h| h + 1.0)).collect();
             tiles.insert(
                 key,
                 Tile {
@@ -80,13 +82,7 @@ fn package() -> WorldPackage {
                     classes.push(class_at(e, no));
                 }
             }
-            lu.insert(
-                key,
-                LandUseTile {
-                    classes,
-                    water: Vec::new(),
-                },
-            );
+            lu.insert(key, LandUseTile { classes, water });
             let density = (0..50 * 50).map(|j| (j % 7 * 15) as u8).collect();
             let broadleaf = (0..50 * 50)
                 .map(|j| if j % 3 == 0 { 255 } else { (j % 90) as u8 })
@@ -238,6 +234,15 @@ fn an_l1_tile_from_level_0_has_its_samples_and_the_far_points() {
         }
     }
     assert!(checked > 25_000);
+    // Where the ponds dried up the far ground is the land beside them.
+    let mut dried = package();
+    (dried.landuse.as_mut().unwrap().tiles.values_mut()).for_each(|t| t.water.clear());
+    let far = build_tile(l1(448, 5348), &[&PackageGround::new(&dried)]);
+    for (c, r) in [(2, 2), (40, 60), (100, 90)] {
+        for i in 0..40 {
+            assert_ne!(far.ground(c + i, r).class, LandClass::Water as u8);
+        }
+    }
     // The forest: the package's measured cells.
     let c = 4 * 7 + 1;
     let (e, n) = t.name.raster_en(c, c);

@@ -81,7 +81,11 @@ fn pictures_lie_at_true_size_on_level_courses() {
             assert!(face.y.abs() > 0.01 || n.y.abs() < 1e-3, "{n} {face}");
         }
         for (a, b) in [(0, 1), (1, 2), (2, 0)] {
-            let m = p[a].distance(p[b]);
+            // (A flat piece is laid by its place, also where a lid slopes.)
+            let m = match face.y.abs() > 0.7 {
+                true => p[a].xz().distance(p[b].xz()),
+                false => p[a].distance(p[b]),
+            };
             let d = (uv[a][0] - uv[b][0]).hypot(uv[a][1] - uv[b][1]);
             assert!((m - d).abs() < 0.03 + 0.01 * m, "{m} m are {d} m: {p:?}");
         }

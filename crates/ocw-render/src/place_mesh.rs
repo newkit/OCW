@@ -29,10 +29,7 @@ use ocw_world::package::RoadStrip;
 use ocw_world::road_dress::{CentreLine, CrossingKind, CycleLane, Half, MarkCode, MarkingStyle};
 use ocw_world::{RoadDress, RoadSurface};
 
-use crate::junction_mesh::{
-    ArmLook, HATCH_CODE, ISLAND_LINE_M, MINI_DISC_CODE, TERRAIN_UNDER_M, TerrainGrid, laid_anew,
-    push_up, vertex,
-};
+use crate::junction_mesh::{ArmLook, TERRAIN_UNDER_M, TerrainGrid, laid_anew, push_up, vertex};
 use crate::package::MeshArrays;
 use crate::road_mesh::{
     DressLook, Kind, OVERLAY_LIFT_M, OVERLAY_MARGIN_M, RoadContext, SideDress, code_b, side_dress,
@@ -1292,62 +1289,9 @@ pub fn place_painted(m: &mut MeshArrays, d: &PlaceDraw<'_>, ctx: &RoadContext<'_
             .height_at(q)
             .map(|h| Vec3::new(q[0] as f32, h as f32 + lift, q[1] as f32))
     };
-    for t in ocw_world::junction::place::painted_triangles(d.rec) {
-        let Some(ps) = t.iter().map(|&q| at(q)).collect::<Option<Vec<Vec3>>>() else {
-            continue;
-        };
-        let base = m.positions.len() as u32;
-        for (q, p) in t.iter().zip(ps) {
-            vertex(
-                m,
-                p,
-                colour,
-                1.0,
-                [(q[0] - c[0]) as f32, (q[1] - c[1]) as f32],
-                [code_b(0, Kind::Crossing, 0), HATCH_CODE],
-            );
-        }
-        push_up(m, [base, base + 1, base + 2]);
-    }
     for ring in &d.rec.painted {
         let l: Vec<[f64; 2]> = ring.pts.iter().map(|&q| d.rec.at(q)).collect();
-        let n = l.len();
-        let ccw = (0..n)
-            .map(|k| l[k][0] * l[(k + 1) % n][1] - l[(k + 1) % n][0] * l[k][1])
-            .sum::<f64>()
-            > 0.0;
-        for k in 0..n {
-            let (a, b) = (l[k], l[(k + 1) % n]);
-            let dd = [b[0] - a[0], b[1] - a[1]];
-            let len = (dd[0] * dd[0] + dd[1] * dd[1]).sqrt();
-            if len < 1e-4 {
-                continue;
-            }
-            let s = if ccw { 1.0 } else { -1.0 } * ISLAND_LINE_M / len;
-            let inward = [-dd[1] * s, dd[0] * s];
-            let q4 = [
-                a,
-                b,
-                [b[0] + inward[0], b[1] + inward[1]],
-                [a[0] + inward[0], a[1] + inward[1]],
-            ];
-            let Some(ps) = q4.iter().map(|&q| at(q)).collect::<Option<Vec<Vec3>>>() else {
-                continue;
-            };
-            let base = m.positions.len() as u32;
-            for p in ps {
-                vertex(
-                    m,
-                    p,
-                    colour,
-                    1.0,
-                    [0.0, 0.0],
-                    [code_b(0, Kind::Crossing, 0), MINI_DISC_CODE],
-                );
-            }
-            push_up(m, [base, base + 1, base + 2]);
-            push_up(m, [base, base + 2, base + 3]);
-        }
+        crate::junction_mesh::paint_island(m, &l, c, colour, &at);
     }
 }
 

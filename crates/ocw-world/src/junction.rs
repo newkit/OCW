@@ -769,17 +769,6 @@ impl Site {
 }
 
 impl Patch {
-    /// The triangles of its painted islands (R11, W2c (2)), in the plane.
-    pub fn painted_triangles(&self) -> Vec<[P2; 3]> {
-        let mut out = Vec::new();
-        for p in &self.painted {
-            if let Some(t) = plane_mesh::triangulate(p, &[]) {
-                out.extend(t.iter().map(|t| t.map(|i| p[i as usize])));
-            }
-        }
-        out
-    }
-
     /// Whether this patch belongs to vertex `v` (a cluster's to its first
     /// member only): iterate patches once, draw them once.
     pub fn is_at(&self, v: usize) -> bool {
