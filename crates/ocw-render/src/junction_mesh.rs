@@ -1547,6 +1547,12 @@ fn drawn(
             crate::place_mesh::place_painted(&mut out.overlays, d, ctx);
         }
     }
+    let joints = place_joints(t);
+    if !joints[0].is_empty() {
+        crate::road_mesh::open_joints(&mut out.roads, &joints[0], &joints[1], &with(u32::MAX));
+        let no = crate::road_mesh::NO_STRIP;
+        own.resize(out.roads.indices.len() / 3, no);
+    }
     if !t.crossings.is_empty() {
         crate::place_mesh::place_crossings(&mut out.overlays, &t.crossings, ctx);
     }
@@ -1608,6 +1614,80 @@ fn drawn(
         first: [first_patch, first_place, first_open],
         settled,
     }
+}
+
+/// Where a strip begins at the end of a road that is part of a place: a
+/// short piece of that road and one of the strip. Where the way turns there –
+/// a bridge begins at a bend and the road before it belongs to a square – the
+/// square ends square to the one road and the strip to the other:
+/// [`open_joints`](crate::road_mesh::open_joints) closes the wedge between
+/// them, which showed the bridge's deck as a pale line across half the road
+/// (Noflerstrasse, Liechtenstein, 2026-12-29). What of it lies on another
+/// road goes with the rest (`one_surface`).
+fn place_joints(t: &ShapedTile<'_>) -> [Vec<RoadStrip>; 2] {
+    let mut out = [Vec::new(), Vec::new()];
+    let Some(g) = t.graph else {
+        return out;
+    };
+    // The ends of the places' roads: where, into the road, its width.
+    let mut ends: Vec<([f64; 2], [f64; 2], f64)> = Vec::new();
+    for m in t.places.iter().flat_map(|d| &d.rec.members) {
+        let Some(e) = g.edges.get(m.edge as usize) else {
+            continue;
+        };
+        let n = e.points.len();
+        let mut end = |at: usize, inner: usize| {
+            let (p, q) = (e.points[at], e.points[inner]);
+            let d = [q[0] - p[0], q[1] - p[1]];
+            let l = ocw_world::junction::len(d[0], d[1]);
+            if l > 1e-3 {
+                ends.push((p, [d[0] / l, d[1] / l], e.width_m));
+            }
+        };
+        if n >= 2 && f64::from(m.s0) < 0.05 {
+            end(0, 1);
+        }
+        if n >= 2 && f64::from(m.s1) > e.length_m() - 0.05 {
+            end(n - 1, n - 2);
+        }
+    }
+    if ends.is_empty() {
+        return out;
+    }
+    for (s, rows) in t.strips.iter().zip(&t.rows) {
+        let n = s.points.len();
+        if rows.is_some() || n < 2 {
+            continue;
+        }
+        for [end, inner] in [[0, 1], [n - 1, n - 2]].map(|e| e.map(|i| s.points[i])) {
+            let on = [inner[0] - end[0], inner[2] - end[2]].map(f64::from);
+            let l = ocw_world::junction::len(on[0], on[1]).max(1e-9);
+            // The one it goes on in: a turn of at most 60 degrees.
+            let next = ends
+                .iter()
+                .filter(|(p, ..)| {
+                    let off = [f64::from(end[0]) - p[0], f64::from(end[2]) - p[1]];
+                    ocw_world::junction::len(off[0], off[1]) < f64::from(crate::road_mesh::JOINT_M)
+                })
+                .map(|(_, d, w)| ((on[0] * d[0] + on[1] * d[1]) / l, d, w))
+                .filter(|(cos, ..)| *cos < -0.5)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            let Some((_, d, wide)) = next else {
+                continue;
+            };
+            let piece = |to: [f32; 3], width_m: f32| {
+                let mut p = s.clone();
+                p.dress.crossings.clear();
+                p.points = vec![end, to];
+                p.width_m = width_m;
+                p
+            };
+            let into = [end[0] + d[0] as f32, end[1], end[2] + d[1] as f32];
+            out[0].push(piece(into, *wide as f32));
+            out[1].push(piece(inner, s.width_m));
+        }
+    }
+    out
 }
 
 /// The rank of every owner of a tile's triangles ([`Drawn::own`]).
@@ -2229,3 +2309,101 @@ pub fn patches_near<'a>(g: &RoadGraph, pj: &'a PackageJunctions, key: TileKey) -
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod joint_tests {
+    use super::*;
+
+    /// Noflerstrasse, Liechtenstein (47.2454 N 9.5394 E, test build of
+    /// 2026-12-29): the bridge begins at a bend of 1.6 degrees where the
+    /// road before it is part of a square. The strip's end stood square to
+    /// the bridge, the square's mouth to the road, and the deck showed
+    /// between them as a pale line from the middle to the edge.
+    #[test]
+    fn a_strip_joins_a_place_at_a_bend_without_a_gap() {
+        use ocw_world::junction::place::{PlaceMember, StoredPlace};
+        let s = RoadStrip {
+            class: ocw_world::graph::RoadClass::Secondary,
+            width_m: 6.5,
+            points: vec![[0.0, 1.0, 0.0], [-3.378, 1.0, -1.532], [-7.2, 1.0, -3.06]],
+            surface: RoadSurface::of_class(ocw_world::graph::RoadClass::Secondary),
+            dress: RoadDress::default(),
+            lit: ocw_world::RoadLit::Unknown,
+            condition: Default::default(),
+        };
+        // The road before the bridge: wholly part of the square.
+        let v = [[4.0, 1.95], [0.0, 0.0], [-7.2, -3.06]];
+        let g = {
+            use ocw_world::junction::fixtures::{Road, graph};
+            let class = ocw_world::graph::RoadClass::Secondary;
+            let flat = |_: f64| 1.0;
+            graph(
+                &v,
+                vec![
+                    Road::straight(&v, 0, 1, class, 6.5, flat),
+                    Road::straight(&v, 1, 2, class, 6.5, flat),
+                ],
+            )
+        };
+        let place = StoredPlace {
+            arms: 2,
+            members: vec![PlaceMember {
+                edge: 0,
+                s0: 0.0,
+                s1: g.edges[0].length_m() as f32,
+                inner: true,
+                open: [false; 2],
+            }],
+            ..Default::default()
+        };
+        let surface = std::sync::Arc::new(ocw_world::junction::place::PlaceSurface::of_triangles(
+            vec![],
+            vec![],
+        ));
+        let t = ShapedTile {
+            strips: vec![s],
+            rows: vec![None],
+            bands: vec![None],
+            owners: vec![Owner::Edge(1)],
+            patches: vec![],
+            discs: vec![],
+            graph: Some(&g),
+            places: vec![crate::place_mesh::PlaceDraw {
+                index: 0,
+                rec: &place,
+                surface,
+                looks: vec![],
+            }],
+            crossings: vec![],
+            lower_round: vec![],
+            round: vec![],
+            open: vec![],
+            open_rows: vec![],
+            open_joins: vec![],
+            roofed: vec![],
+        };
+        let style = Default::default();
+        let ctx = RoadContext {
+            colours: None,
+            ground: &|_, _| None,
+            deck: &|_| false,
+            style: &style,
+            dead_ends: &[],
+            clip: None,
+            passages: None,
+        };
+        let d = drawn_tile(&t, &ctx, true);
+        let m = &d.meshes.roads;
+        // On the outside of the bend, between the two rows.
+        for r in [0.8, 1.6, 2.4, 3.1] {
+            let q = bevy::math::Vec2::new(0.4255, -0.905) * r;
+            let on = m.indices.as_chunks::<3>().0.iter().any(|t| {
+                let v = t.map(|i| Vec3::from(m.positions[i as usize]).xz());
+                let c = [0, 1, 2].map(|k| (v[(k + 1) % 3] - v[k]).perp_dot(q - v[k]));
+                c.iter().all(|c| *c <= 1e-6)
+            });
+            assert!(on, "a gap at the joint, {r} m from the road's middle");
+        }
+        assert_eq!(d.own.len(), m.indices.len() / 3);
+    }
+}

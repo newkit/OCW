@@ -26,7 +26,7 @@ use std::collections::HashMap;
 
 use ocw_world::bridges::{
     Arch, Bridge, BridgeMaterial, BridgeSource, BridgeStructure, Bridges, DECK_TOP_BELOW_M, Pier,
-    Railing,
+    Railing, without_doubles,
 };
 use ocw_world::graph::{PROFILE_STEP_M, RoadClass, RoadGraph};
 use ocw_world::landuse::LandClass;
@@ -43,6 +43,9 @@ use crate::profile::sample_along;
 pub const MIN_BRIDGE_WATER_M: f64 = 3.0;
 /// A detected bridge reaches this far beyond the water or gap (m).
 pub const ABUTMENT_M: f64 = 3.0;
+/// An abutment's foot goes at most this much deeper than the ground at the
+/// road's middle, where the ground falls away beside it (m).
+const ABUTMENT_DEEPER_M: f64 = 3.0;
 /// A road this far above the natural ground is over a gap (m) …
 pub const GAP_M: f64 = 5.0;
 /// … somewhere at least this high (m) …
@@ -533,6 +536,7 @@ pub fn make_bridges(
             }
         }
         push(s.to_m);
+        let pts = without_doubles(pts);
         let way_tags = tags(e.osm_way);
         let (structure, material, railing) = choose_structure(way_tags.as_ref(), e.class, len);
         // An end continues on another bridge edge: no abutment there.
@@ -569,7 +573,33 @@ pub fn make_bridges(
                 return (deck_top(d) + 1.0) as f32;
             }
             let p = point_at(&e.points, (d + outward).clamp(0.0, e.length_m()));
-            ground(p).map_or(deck_top(d) - 2.0, |g| g.min(bottom(d))) as f32
+            let Some(g) = ground(p) else {
+                return (deck_top(d) - 2.0) as f32;
+            };
+            // Down to the lowest ground under the block: on a slope across
+            // the road its side stood clear of the ground.
+            let (c, n) = (point_at(&e.points, d), pts.len());
+            let (a, z) = if outward < 0.0 {
+                (pts[1], pts[0])
+            } else {
+                (pts[n - 2], pts[n - 1])
+            };
+            let v = [f64::from(z[0] - a[0]), f64::from(z[2] - a[2])];
+            let l = v[0].hypot(v[1]).max(1e-6);
+            let v = [v[0] / l, v[1] / l];
+            let wide = e.width_m / 2.0 + f64::from(ocw_world::bridges::ABUTMENT_HALF_MORE_M);
+            let [inner, outer] = ocw_world::bridges::ABUTMENT_ALONG_M.map(f64::from);
+            let mut low = g;
+            for along in [-inner, 0.0, outer] {
+                for side in [-wide, 0.0, wide] {
+                    let q = [
+                        c[0] + v[0] * along - v[1] * side,
+                        c[1] + v[1] * along + v[0] * side,
+                    ];
+                    low = ground(q).map_or(low, |h| low.min(h));
+                }
+            }
+            low.max(g - ABUTMENT_DEEPER_M).min(bottom(d)) as f32
         };
         let abutment_foot_y = [
             end_foot(s.from_m, -1.0, continues(e.from.0, false)),
@@ -628,6 +658,7 @@ pub fn make_bridges(
                 piers,
                 arches,
                 rails: None,
+                sides: Default::default(),
             });
     }
     pkg.bridges = Some(out);
@@ -1571,5 +1602,202 @@ mod tests {
         assert!(100.0 - depth - path_y >= PATH_CLEARANCE_M - 0.01);
         assert_off_carriageways(&pkg, &|_, _| false);
         assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+    }
+
+    /// Noflerstrasse, Liechtenstein (47.2458 N 9.5394 E; test build of
+    /// 2026-12-29): the road's bridge and the footway's beside it, moved
+    /// into the test tile, `apart` metres farther from each other than on
+    /// the map (there 0.42 – 0.76 m lie between them).
+    fn road_and_footway(apart: f64) -> RoadGraph {
+        let at = |x: f64, z: f64| [x + 1700.0, z + 10_070.0];
+        let foot = |x: f64, z: f64| {
+            let p = at(x, z);
+            [p[0] - 0.36 * apart, p[1] + 0.93 * apart]
+        };
+        let road: [&[[f64; 2]]; 3] = [
+            &[
+                at(-1149.84, -9547.22),
+                at(-1179.80, -9563.20),
+                at(-1189.14, -9567.79),
+            ],
+            &[
+                at(-1189.14, -9567.79),
+                at(-1192.52, -9569.32),
+                at(-1196.35, -9570.85),
+                at(-1200.81, -9572.43),
+            ],
+            &[
+                at(-1200.81, -9572.43),
+                at(-1210.46, -9574.84),
+                at(-1224.62, -9576.71),
+            ],
+        ];
+        let path: [&[[f64; 2]]; 3] = [
+            &[foot(-1160.0, -9547.66), foot(-1190.95, -9563.59)],
+            &[foot(-1190.95, -9563.59), foot(-1198.70, -9566.47)],
+            &[foot(-1198.70, -9566.47), foot(-1218.71, -9570.62)],
+        ];
+        let (mut vertices, mut edges) = (Vec::new(), Vec::new());
+        for (ways, width, y) in [(road, 6.5, 110.0), (path, 1.8, 110.04)] {
+            for (k, pts) in ways.into_iter().enumerate() {
+                if k == 0 {
+                    vertices.push(pts[0]);
+                }
+                vertices.push(pts[pts.len() - 1]);
+                let v = vertices.len() as u32 - 1;
+                let mut e = edge(edges.len() as u64, v - 1, v, pts.to_vec(), width, y);
+                e.class = if width > 3.0 {
+                    RoadClass::Secondary
+                } else {
+                    RoadClass::Path
+                };
+                e.bridge = k == 1;
+                edges.push(e);
+            }
+        }
+        RoadGraph {
+            vertices,
+            edges,
+            boundary_vertices: Default::default(),
+        }
+    }
+
+    fn road_and_footway_bridges(pkg: &WorldPackage) -> [Bridge; 2] {
+        let all = || pkg.bridges.as_ref().unwrap().values().flatten();
+        [1, 4].map(|e| all().find(|b| b.edge.0 == e).expect("bridge").clone())
+    }
+
+    /// Between a road and a footway on one bridge stands one whole barrier
+    /// in the free strip, off both ways – no stub, and none of the
+    /// footbridge's own beside it. The road's parapet stood on the footway
+    /// there and was cut to 2.9 of 12.6 m, the footway's railing was cut
+    /// away, and its planks lay bare over the road's kerb.
+    #[test]
+    fn one_whole_barrier_stands_between_a_road_and_a_footway() {
+        for (apart, railing) in [(0.0, Railing::Rail), (0.3, Railing::Parapet)] {
+            let g = road_and_footway(apart);
+            let pkg = built(g.clone(), 107.0, &|_| Some(109.7));
+            let [road, foot] = road_and_footway_bridges(&pkg);
+            // The footway runs on the road's left (its heading: −x).
+            let walls = road.barriers(0);
+            assert_eq!(walls.len(), 1, "{apart}: {walls:?}");
+            assert_eq!(walls[0].railing, railing, "{apart}");
+            let len = road.length_m();
+            assert!(
+                walls[0].from_m() < 0.3 && walls[0].to_m() > len - 0.3,
+                "{apart}: {walls:?} of {len}"
+            );
+            let t = f64::from(ocw_world::bridges::railing_half_and_inset(railing).0);
+            for p in road.barrier_line(&walls[0]) {
+                for e in &g.edges {
+                    let d = polyline_dist([p[0].into(), p[2].into()], &e.points);
+                    let clear = d - e.width_m / 2.0 - t;
+                    assert!(clear > 0.12, "{apart}: {clear} from edge {:?}", e.id);
+                }
+            }
+            // The road's other side as ever.
+            assert_eq!(road.barriers(1).len(), 1);
+            assert_eq!(road.barriers(1)[0].railing, Railing::Parapet);
+            // The footway: a railing outside, none beside the road's.
+            assert_eq!(foot.barriers(0).len(), 1, "{:?}", foot.rails);
+            assert!(foot.barriers(1).is_empty(), "{:?}", foot.barriers(1));
+            // Its deck ends where the road's begins.
+            for k in 0..=8 {
+                let s = foot.length_m() * k as f32 / 8.0;
+                let p = foot.side_point(s, 0.9 + foot.reach_at(1, s));
+                let (d, _) = road.deck_near(p[0], p[2]).unwrap();
+                let edge = road.width_m / 2.0 + ocw_world::bridges::KERB_M;
+                assert!(
+                    d > edge - 0.05 || foot.reach_at(1, s) < 0.03,
+                    "{apart}: the decks overlap at {s}: {d} of {edge}"
+                );
+                assert_eq!(foot.reach_at(0, s), ocw_world::bridges::KERB_M);
+            }
+            assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+            // What a rider hits stands off both ways too.
+            let w = ocw_world::obstacles::WorldObstacles::from_package(&pkg).unwrap();
+            let idx = w.tile_index(TileKey { x: 0, z: 0 }).unwrap();
+            let mut rails = 0;
+            for s in idx.solids() {
+                let ocw_world::obstacles::Shape::Segment { a, b, half } = s.shape else {
+                    continue;
+                };
+                rails += 1;
+                for p in [a, b] {
+                    for e in &g.edges {
+                        let d = polyline_dist(p, &e.points) - e.width_m / 2.0;
+                        assert!(d > half, "{apart}: {d} at {p:?}");
+                    }
+                }
+            }
+            assert!(rails >= 3);
+        }
+    }
+
+    /// Where the strip is too narrow for a railing nothing stands in it: no
+    /// stub, no second deck in the first.
+    #[test]
+    fn a_strip_too_narrow_for_a_railing_stays_clean() {
+        let pkg = built(road_and_footway(-0.5), 107.0, &|_| Some(109.7));
+        let [road, foot] = road_and_footway_bridges(&pkg);
+        for b in [road.barriers(0), foot.barriers(1)] {
+            assert!(
+                b.iter().all(|b| b.to_m() - b.from_m() >= 3.0),
+                "a stub: {b:?}"
+            );
+        }
+        assert!(foot.barriers(1).is_empty());
+        assert!(foot.sides.reach[1].iter().any(|r| r[1] < 0.02));
+        assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+        // With room for two bridges each has its own railings, whole.
+        let pkg = built(road_and_footway(2.0), 107.0, &|_| Some(109.7));
+        for b in road_and_footway_bridges(&pkg) {
+            assert_eq!((b.rails, b.sides), (None, Default::default()));
+        }
+    }
+
+    /// What a cut leaves of a railing.
+    #[test]
+    fn a_cut_leaves_no_stubs() {
+        use ocw_world::bridge_clip::strips::without_stubs;
+        let cut = |r: Vec<[f32; 2]>, len, joined| without_stubs(r, len, joined);
+        assert!(cut(vec![[9.7, 12.57]], 12.57, [false; 2]).is_empty());
+        assert_eq!(cut(vec![[9.0, 12.57]], 12.57, [false; 2]).len(), 1);
+        // Most of a short bridge's side stays, a whole one always.
+        assert_eq!(cut(vec![[0.0, 2.2]], 4.0, [false; 2]).len(), 1);
+        assert_eq!(cut(vec![[0.0, 1.5]], 1.5, [false; 2]).len(), 1);
+        // Where the railing goes on on the next deck it is no stub.
+        let ring = vec![[0.0, 1.0], [4.0, 5.0]];
+        assert_eq!(cut(ring.clone(), 5.0, [true, false]), vec![[0.0, 1.0]]);
+        assert!(cut(ring, 5.0, [false; 2]).is_empty());
+    }
+
+    /// The footbridge near Steg (47.13684 N 9.57420 E): the ground falls
+    /// away across the path, and the abutment, founded at the height in the
+    /// path's middle, stood clear of it on one side.
+    #[test]
+    fn an_abutment_reaches_the_ground_on_both_sides() {
+        let mut e = edge(1, 0, 1, vec![[200.0, 500.0], [212.0, 500.0]], 1.8, 110.0);
+        e.bridge = true;
+        e.class = RoadClass::Path;
+        let g = graph(e);
+        let mut pkg = package(g.clone(), 100.0);
+        // Falling by 0.6 m per metre to +z, at the path's height under it.
+        let n = 101;
+        for t in pkg.tiles.values_mut() {
+            for (i, h) in t.heights.iter_mut().enumerate() {
+                *h = 110.0 - ((i / n) as f32 * 10.0 - 500.0) * 0.6;
+            }
+        }
+        make_bridges(&mut pkg, &all_spans(&g, &[]), &|_| None);
+        let b = &pkg.bridges.as_ref().unwrap()[&TileKey { x: 0, z: 0 }][0];
+        let half = 0.9 + ocw_world::bridges::ABUTMENT_HALF_MORE_M;
+        for foot in b.abutment_foot_y {
+            assert!(
+                foot < 110.0 - half * 0.6 + 0.02,
+                "{foot}: over the ground beside the path"
+            );
+            assert!(foot > 106.0);
+        }
     }
 }

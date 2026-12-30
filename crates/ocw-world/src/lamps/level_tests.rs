@@ -186,6 +186,7 @@ fn lamps_on_a_bridge_deck_over_a_road_stay() {
         piers: Vec::new(),
         arches: Vec::new(),
         rails: None,
+        sides: Default::default(),
     };
     let mut pkg = world(g);
     pkg.bridges = Some(BTreeMap::from([(KEY, vec![deck])]));

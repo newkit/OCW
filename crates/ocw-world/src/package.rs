@@ -67,8 +67,9 @@ use std::sync::Arc;
 
 use crate::aero::{AERO_TAG, Aero, read_aero, write_aero};
 use crate::bridges::{
-    BRIDGE_RAILS_TAG, BRIDGES_TAG, BridgeRailRecords, Bridges, apply_bridge_rails,
-    read_bridge_rails, read_bridges, write_bridge_rails, write_bridges,
+    BRIDGE_RAILS_TAG, BRIDGE_SIDES_TAG, BRIDGES_TAG, BridgeRailRecords, BridgeSideRecords, Bridges,
+    apply_bridge_rails, apply_bridge_sides, read_bridge_rails, read_bridge_sides, read_bridges,
+    write_bridge_rails, write_bridge_sides, write_bridges,
 };
 use crate::buildings::{
     BUILDING_PARTS_TAG, BUILDING_TAGS_TAG, BUILDINGS_TAG, Buildings, apply_building_parts,
@@ -452,6 +453,10 @@ impl WorldPackage {
             let mut payload = Vec::new();
             if write_bridge_rails(t, &mut payload) {
                 sections.push((BRIDGE_RAILS_TAG, payload));
+            }
+            let mut payload = Vec::new();
+            if write_bridge_sides(t, &mut payload) {
+                sections.push((BRIDGE_SIDES_TAG, payload));
             }
         }
         if let Some(z) = &self.time_zone {
@@ -1034,6 +1039,7 @@ struct SectionReader {
     building_tags: Option<crate::buildings::BuildingTagRecords>,
     building_parts: Option<crate::buildings::BuildingPartRecords>,
     bridge_rails: Option<BridgeRailRecords>,
+    bridge_sides: Option<BridgeSideRecords>,
     samples: u32,
     full: bool,
     streamed: bool,
@@ -1049,6 +1055,7 @@ impl SectionReader {
             building_tags: None,
             building_parts: None,
             bridge_rails: None,
+            bridge_sides: None,
             samples,
             full,
             streamed,
@@ -1111,6 +1118,13 @@ impl SectionReader {
             // (the railings are drawn full length).
             match read_bridge_rails(payload) {
                 Ok(r) => self.bridge_rails = Some(r),
+                Err(e) if e.contains("not supported") => {}
+                Err(e) => return Err(e),
+            }
+        } else if &tag == BRIDGE_SIDES_TAG && full {
+            // Optional: a newer layout is skipped (the runs of `BRRL`).
+            match read_bridge_sides(payload) {
+                Ok(r) => self.bridge_sides = Some(r),
                 Err(e) if e.contains("not supported") => {}
                 Err(e) => return Err(e),
             }
@@ -1282,6 +1296,9 @@ impl SectionReader {
         }
         if let (Some(b), Some(r)) = (s.bridges.as_mut(), self.bridge_rails) {
             apply_bridge_rails(b, r);
+        }
+        if let (Some(b), Some(r)) = (s.bridges.as_mut(), self.bridge_sides) {
+            apply_bridge_sides(b, r);
         }
         s
     }
