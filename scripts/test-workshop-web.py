@@ -291,8 +291,14 @@ def main():
     def flip(pg, gpu):
         """Leave choices before their cameras have finished (4T stage 5).
         The last page still loads and a phone keeps its budget on either GPU."""
+        # A time trial bike has only one cockpit, so there is no Handlebar
+        # page. Still visit seven different pages before returning to Wheels.
+        bike = LOOKS[gpu]["bike"]
+        fourth = ("helmet", "Helmet & cap") if bike == "tt" else ("handlebar", "Handlebar")
+        pages = (("hair", "Hair"), ("wheels", "Wheels & tyres"), ("glasses", "Glasses"), fourth,
+                 ("saddle", "Saddle & pedals"), ("jersey", "Jersey"), ("gears", "Gears"), ("wheels", "Wheels & tyres"))
         visits, kept = [], []
-        for page in ("hair", "wheels", "glasses", "handlebar", "saddle", "jersey", "gears", "wheels"):
+        for page, _ in pages:
             pg.evaluate("""async page => {
                 window.ocw.console("workshop.page " + page);
                 for (let i = 0; i < 3; ++i) await new Promise(r => requestAnimationFrame(r));
@@ -301,8 +307,10 @@ def main():
             visits.append((s.get("page") or {}).get("title"))
             kept.append((s.get("pictures") or {}).get("cached", 0))
         check(f"{gpu} phone: seven choices visited quickly, back to wheels",
-              visits == ["Hair", "Wheels & tyres", "Glasses", "Handlebar", "Saddle & pedals",
-                         "Jersey", "Gears", "Wheels & tyres"], visits)
+              visits == [title for _, title in pages], visits)
+        rows = [name for name, _ in (s.get("page") or {}).get("list", [])]
+        check(f"{gpu} phone: Handlebar is on the road bike's list only ({bike})",
+              "Wheels & tyres" in rows and ("Handlebar" in rows) == (bike == "road"), rows)
         pictures = check_pictures(pg, f"{gpu} phone: all wheels and tyres drawn after paging")
         kept.append(pictures.get("cached", 0))
         check(f"{gpu} phone: up to 48 pictures", pictures.get("limit") == 48 and 0 < max(kept) <= 48,
