@@ -283,8 +283,10 @@ class SkipBugTest(Workspace):
 
 class NightlyTest(unittest.TestCase):
     def test_the_nightly_plan_takes_one_linux_machine_and_the_mac(self):
+        # Nightly takes just the first Linux machine. If it lacks the
+        # voice toolchain, keep that step visible there so it fails clearly.
         self.assertEqual(mc.nightly_plan(True, ["leela", "marge"]),
-                         {"macos": ["lint", "wasm", "voice"], "leela": ["tests-a", "tests-b"]})
+                         {"macos": ["lint", "wasm"], "leela": ["tests-a", "tests-b", "voice"]})
         self.assertEqual(mc.nightly_plan(True, ["marge", "leela"]),
                          {"macos": ["lint", "wasm"], "marge": ["tests-a", "tests-b", "voice"]})
         self.assertEqual(mc.nightly_plan(False, ["leela", "marge"]),

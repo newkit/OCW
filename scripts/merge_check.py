@@ -112,7 +112,7 @@ TESTS_A = [
 TESTS_B = [
     "ocw-web", "ocw-workshop", "ocw-studio", "ocw-ui", "ocw-client", "ocw-server", "ocw-bot",
     "ocw-world", "ocw-sim", "ocw-core", "ocw-protocol", "ocw-devices", "ocw-worldstore",
-    "ocw-sky", "ocw-weather", "ocw-audio", "ocw-edit", "ocw-xr",
+    "ocw-sky", "ocw-weather", "ocw-audio", "ocw-edit", "ocw-xr", "ocw-notices", "ocw-uninstall",
 ]
 # Extra steps of `make test-unit` besides `cargo test --workspace`.
 # The script tests of `make test-unit` run in every check (they are in no
