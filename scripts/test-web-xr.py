@@ -531,10 +531,11 @@ def enter_cases(run, cdp, url, a, iwer, base, w, h, s, checks):
     out["pressed"] = {"at": pressed_at, "page": run.page_xr().get("state")}
     checks["enter_vr_pressed_at_a_junction_starts_the_session"] = bool(pressed_at.get("junction")) and bool(started)
     s["shots"]["enter_session"] = run.shot(f"{base}-enter-session.jpg")
-    if run.page_xr().get("state") == "running":
-        run.click("ocw-xr-enter")
+    # (The emulator lays the canvas over the whole page during a session: no
+    # press reaches the page's button.)
+    run.js("window.ocwXr.exit()")
     run.until(lambda: run.page_xr().get("state") == "ended", ENDED_S)
-    run.wait(1.0)
+    run.wait(2.5)
     back = out["after_the_session"] = look()
     checks["enter_vr_there_after_the_session_and_the_panel_closed"] = not back["bad"] and "pair" in back and "panel" not in back
     # Riding: how much of the time it is there, and how often it moves.
