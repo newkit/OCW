@@ -1079,7 +1079,13 @@ fn with_banks(crossing: bool) -> (WorldPackage, MeshArrays) {
     }
     patch.check(N).unwrap();
     let mut ground = terrain(&pkg);
-    crate::water::detail::apply(&patch, N as usize, &mut ground, &mut MeshArrays::default());
+    crate::water::detail::apply(
+        &patch,
+        N as usize,
+        &mut ground,
+        &mut MeshArrays::default(),
+        &[],
+    );
     pkg.look.water_detail.insert(KEY, Arc::new(patch));
     (pkg, ground)
 }

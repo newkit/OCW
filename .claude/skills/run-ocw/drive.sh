@@ -173,7 +173,9 @@ world_check() {
     prev=$a
   done
   case $spec in *://*) ;; *) return 0 ;; esac
-  sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -qE 'world package |world: a lean ride|world streaming: started with' || {
+  # Read the log to the end. With pipefail, grep -q closing the pipe
+  # after an early match can make sed fail with SIGPIPE on a long ride.
+  sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E 'world package |world: a lean ride|world streaming: started with' >/dev/null || {
     echo "the map $spec was not loaded (the pictures show the built-in route), see $log" >&2
     sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^--world: |no longer available' >&2 || true
     exit 1
