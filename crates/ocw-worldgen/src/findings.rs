@@ -365,6 +365,7 @@ pub fn classify(key: &str) -> Option<Class> {
             "m",
             "junction outlines (no surface)",
         ),
+        _ if k.starts_with("road.steep.") => quality("I7", "steep_road", "%", HEIGHTS),
         _ if k.starts_with("road.vertical.grade_over_limit.") => {
             quality("I7", "grade_over_limit", "%", HEIGHTS)
         }
@@ -734,6 +735,12 @@ pub fn quality_level(pkg: &WorldPackage, r: &LintReport) -> QualityLevel {
     let mut tiles: BTreeMap<(i32, i32), (usize, usize)> = BTreeMap::new();
     for f in &r.found {
         let Some(c) = classify(&f.key) else { continue };
+        // This is a list of actual slopes, including mountain paths that
+        // follow their terrain. None of those observations alone is a
+        // defect. Existing grade limits, kinks and steps still count.
+        if c.name == "steep_road" {
+            continue;
+        }
         let entry = q
             .classes
             .entry(c.name.to_string())
@@ -935,7 +942,7 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 71] = [
+const KEYS: &[&str] = &[
     "clear.detail",
     "clear.tunnel.other",
     "plants.on_road",
@@ -965,6 +972,7 @@ const KEYS: [&str; 71] = [
     "junction.unsurfaced.step",
     "junction.unsurfaced.overlap",
     "junction.unsurfaced.verge",
+    "road.steep.profile",
     "road.vertical.grade_over_limit.other",
     "road.vertical.kink.other",
     "road.vertical.step",

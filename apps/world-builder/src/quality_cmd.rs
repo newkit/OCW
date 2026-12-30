@@ -133,6 +133,9 @@ pub fn finish_build(pkg: &WorldPackage, out: &Path) {
     }
     use ocw_worldgen::stages::time as stage;
     let mut r = stage("lint", || ocw_worldgen::lint::lint_all(pkg, None));
+    stage("steep roads as ridden", || {
+        crate::steep_cmd::check(pkg, &mut r)
+    });
     // Holes in the road surface as both apps draw it (I14, W2b (6)).
     stage("road surface holes", || {
         crate::holes_cmd::check(pkg, &mut r)
@@ -380,6 +383,7 @@ pub fn run(a: QualityArgs) {
         let rep = crate::road_rules_cmd::measure(&pkg, None, &across);
         crate::road_rules_cmd::add_findings(&pkg, &rep, &mut r);
     }
+    crate::steep_cmd::check(&pkg, &mut r);
     let records = findings::records(&pkg, &r);
     let level = findings::quality_level(&pkg, &r);
     let published = a.published.as_ref().map(|p| {

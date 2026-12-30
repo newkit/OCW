@@ -527,3 +527,48 @@ const ROAD_RULE_KEYS: [&str; 17] = [
     "occupancy.barrier_in_barrier",
     "road.holes.zone_border",
 ];
+
+#[test]
+fn the_steep_road_inventory_does_not_change_limits_or_the_grade_score() {
+    let g = t_junction(RoadClass::Secondary, 0.0, 0.0);
+    let pkg = package(&g);
+    let mut r = LintReport {
+        keep_all: true,
+        ..Default::default()
+    };
+    let place = Place::Edge {
+        edge: 2,
+        from_m: 70.0,
+        to_m: 80.0,
+    };
+    r.found.push(found(
+        "road.vertical.grade_over_limit.other",
+        [0.0, 75.0],
+        38.0,
+        place,
+    ));
+    let before = quality_level(&pkg, &r);
+    assert!(before.level_pct < 100.0);
+    r.found.push(found(
+        "road.steep.surface_step",
+        [0.0, 45.0],
+        120.0,
+        Place::Edge {
+            edge: 2,
+            from_m: 40.0,
+            to_m: 47.0,
+        },
+    ));
+    let rows = records(&pkg, &r);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].key, "road.steep.surface_step");
+    assert_eq!(rows[1].class, "steep_road");
+    assert_eq!(rows[1].size, 120.);
+    assert_eq!(rows[1].unit, "%");
+    assert_eq!(rows[1].edge, Some(2));
+    assert_eq!(
+        class_by_name("steep_road"),
+        classify("road.steep.surface_step")
+    );
+    assert_eq!(quality_level(&pkg, &r), before);
+}

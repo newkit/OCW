@@ -87,6 +87,7 @@ pub mod route;
 pub mod shore;
 pub mod spatial;
 pub mod stages;
+pub mod steep_roads;
 pub mod surface_plan;
 pub mod surface_solve;
 pub mod svg;
