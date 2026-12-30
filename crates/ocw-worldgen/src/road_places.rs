@@ -18,6 +18,9 @@
 //! - A place of more than [`MAX_ARMS`] arms or [`MAX_EXTENT_M`] across is cut
 //!   at the mouth of a through road (the best-class run whose removal
 //!   splits it) and flagged; one that cannot be cut is flagged oversize.
+//! - A road that passes over or under another road of its own place (a ramp
+//!   looping back over the tunnel it came from) leaves the place there: a
+//!   place's surface has one height per point ([`LEVEL_M`]).
 //! - Edges are sampled on a spatial grid (no pair of edges is compared that
 //!   is not near each other), on all cores; places are assembled in parallel.
 
@@ -43,6 +46,15 @@ pub const RUN_GAP_M: f64 = 2.0 * RUN_MARGIN_M;
 pub const MAX_ARMS: usize = 24;
 /// … and is at most this far across (m, its box's diagonal).
 pub const MAX_EXTENT_M: f64 = 250.0;
+/// Two bands on each other with more than this between them (m) are two
+/// levels: a place has one height per point and holds only one of them.
+pub const LEVEL_M: f64 = 1.5;
+/// A band that passes over or under another one of its own place leaves the
+/// place this far around it (m).
+const LEVEL_CLEAR_M: f64 = RUN_MARGIN_M + 1.0;
+/// How often the runs are cut where levels meet (a cut may part a place in
+/// two, which leaves fewer meetings, never more).
+const LEVEL_ROUNDS: usize = 4;
 /// Step of the samples along an edge (m).
 const STEP_M: f64 = 1.0;
 /// Grid cell (m).
@@ -153,6 +165,9 @@ pub struct Places {
     pub long_mouths: usize,
     /// Places made by cutting long side-by-side stretches (Q10 (a)).
     pub stretch_cuts: usize,
+    /// Stretches of roads left out of a place because they pass over or
+    /// under another road of it ([`LEVEL_M`]).
+    pub levels: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -168,6 +183,9 @@ struct Sampled {
     /// (partner, s on this edge, s on the partner edge or 0).
     touches: Vec<(Partner, f64, f64)>,
     apart: Vec<(u32, u32, Apart)>,
+    /// (the other edge, s here, s there): the bands lie on each other with
+    /// over [`LEVEL_M`] between them.
+    levels: Vec<(usize, f64, f64)>,
 }
 
 struct Ctx<'a> {
@@ -257,6 +275,204 @@ struct Run {
     smin: f64,
     smax: f64,
     inner: bool,
+}
+
+/// The runs of the touching samples and what links them into places.
+struct Linked {
+    runs: Vec<Run>,
+    /// Per edge its runs, along it.
+    edge_runs: Vec<Vec<usize>>,
+    links: Links,
+    /// The first run's node number.
+    base: usize,
+    /// Each node's component.
+    comp_of: BTreeMap<usize, usize>,
+    by_comp: BTreeMap<usize, BTreeSet<usize>>,
+}
+
+/// The run of `of` nearest to `s` and how far it is from it (m).
+fn nearest_run(runs: &[Run], of: &[usize], s: f64) -> Option<(usize, f64)> {
+    of.iter()
+        .map(|&r| (r, (runs[r].smin - s).max(s - runs[r].smax).max(0.0)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Whether one of the stretches lies between `from` and `to`.
+fn crosses(stretches: &[(f64, f64)], from: f64, to: f64) -> bool {
+    stretches.iter().any(|&(a, b)| a <= to && b >= from)
+}
+
+/// Stretches joined where they overlap.
+fn union(mut v: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    v.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in v {
+        match out.last_mut() {
+            Some(l) if a <= l.1 => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// Two levels in one place: where two of its bands lie on each other with
+/// over [`LEVEL_M`] between them, one of them leaves the place there (its
+/// own strip draws it) – never a stretch a surface or a hub holds, else the
+/// one further from its junctions. Whether any did.
+fn part_levels(
+    cx: &Ctx,
+    l: &Linked,
+    levels: &[(usize, f64, usize, f64)],
+    held: &[Vec<(f64, f64)>],
+    touches: &mut [Vec<(Partner, f64, f64)>],
+    away: &mut [Vec<(f64, f64)>],
+) -> bool {
+    // The component of the run holding `s` (with its margin).
+    let comp = |e: usize, s: f64| {
+        let (r, d) = nearest_run(&l.runs, &l.edge_runs[e], s)?;
+        (d <= RUN_MARGIN_M).then(|| l.comp_of.get(&(l.base + r)).copied())?
+    };
+    let free = |e: usize, s: f64| !crosses(&held[e], s - LEVEL_CLEAR_M, s + LEVEL_CLEAR_M);
+    let to_end = |e: usize, s: f64| s.min(cx.len(e) - s);
+    let mut leave: BTreeMap<usize, Vec<(f64, f64)>> = BTreeMap::new();
+    for &(a, sa, b, sb) in levels {
+        if comp(a, sa).is_none_or(|c| comp(b, sb) != Some(c)) {
+            continue;
+        }
+        // The same choice from both sides' samples: a tie by edge number.
+        let key = |e: usize, s: f64| (free(e, s), to_end(e, s).round() as i64, e);
+        let (e, s) = if key(a, sa) > key(b, sb) { (a, sa) } else { (b, sb) };
+        if free(e, s) {
+            leave
+                .entry(e)
+                .or_default()
+                .push((s - LEVEL_CLEAR_M, s + LEVEL_CLEAR_M));
+        }
+    }
+    for (&e, v) in &leave {
+        let v = union(v.clone());
+        touches[e].retain(|t| !crosses(&v, t.1, t.1));
+        away[e].extend(v);
+    }
+    !leave.is_empty()
+}
+
+/// Runs and links from the touching samples; `away` are stretches that no
+/// longer belong to a place, over which no two runs of a road join.
+fn link_runs(
+    cx: &Ctx,
+    ns: usize,
+    base: usize,
+    touches: &[Vec<(Partner, f64, f64)>],
+    away: &[Vec<(f64, f64)>],
+) -> Linked {
+    // Runs: the touching samples of an edge, cut at gaps.
+    let mut runs: Vec<Run> = Vec::new();
+    let mut edge_runs: Vec<Vec<usize>> = vec![Vec::new(); touches.len()];
+    #[allow(clippy::needless_range_loop)]
+    for e in 0..touches.len() {
+        if touches[e].is_empty() {
+            continue;
+        }
+        let mut ss: Vec<f64> = touches[e].iter().map(|t| t.1).collect();
+        ss.sort_by(f64::total_cmp);
+        ss.dedup();
+        let l = cx.len(e);
+        let mut start = 0;
+        for k in 1..=ss.len() {
+            if k == ss.len() || ss[k] - ss[k - 1] > RUN_GAP_M {
+                let part = &ss[start..k];
+                let (smin, smax) = (part[0], part[part.len() - 1]);
+                let inner = smin <= 1.0
+                    && smax >= l - 1.0
+                    && part.windows(2).all(|w| w[1] - w[0] <= 1.5 + 1e-9);
+                edge_runs[e].push(runs.len());
+                runs.push(Run {
+                    edge: e,
+                    smin,
+                    smax,
+                    inner,
+                });
+                start = k;
+            }
+        }
+    }
+    let run_of = |e: usize, s: f64| nearest_run(&runs, &edge_runs[e], s).map(|(r, _)| base + r);
+
+    // Links.
+    let mut link_set: BTreeSet<(usize, usize)> = BTreeSet::new();
+    #[allow(clippy::needless_range_loop)]
+    for e in 0..touches.len() {
+        for &(p, s, sb) in &touches[e] {
+            let Some(na) = run_of(e, s) else { continue };
+            let nb = match p {
+                Partner::Surf(i) => Some(i),
+                Partner::Hub(v) => Some(ns + v),
+                Partner::Edge(b) => run_of(b, sb),
+            };
+            if let Some(nb) = nb
+                && nb != na
+            {
+                link_set.insert((na.min(nb), na.max(nb)));
+            }
+        }
+    }
+    // R-b: runs of one edge that leave and come back within
+    // STRETCH_GAP_M are one stretch. Inside one component `assemble` merges
+    // them; across two components they join only for a pair of roads that
+    // touch each other on both sides and part for a few metres between
+    // (two carriageways bulging apart) – a road, or two, leaving one place
+    // for another nearby (a short road between two junctions, the one-ways
+    // of a split running on into a junction) stays in both.
+    let comp_of = components_of(&link_set);
+    let mut back: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
+    for rs in &edge_runs {
+        for w in rs.windows(2) {
+            let (from, to) = (runs[w[0]].smax, runs[w[1]].smin);
+            if to - from > STRETCH_GAP_M || crosses(&away[runs[w[0]].edge], from, to) {
+                continue;
+            }
+            let (na, nb) = (base + w[0], base + w[1]);
+            let (Some(&ca), Some(&cb)) = (comp_of.get(&na), comp_of.get(&nb)) else {
+                continue;
+            };
+            if ca != cb {
+                let pair = if ca < cb { (na, nb) } else { (nb, na) };
+                back.entry((ca.min(cb), ca.max(cb))).or_default().push(pair);
+            }
+        }
+    }
+    let linked_runs = |a: usize, b: usize| link_set.contains(&(a.min(b), a.max(b)));
+    let mut joins: Vec<(usize, usize)> = Vec::new();
+    for pairs in back.values() {
+        let bulge = pairs.iter().enumerate().any(|(i, p)| {
+            pairs[i + 1..]
+                .iter()
+                .any(|q| linked_runs(p.0, q.0) && linked_runs(p.1, q.1))
+        });
+        if bulge {
+            joins.extend(pairs.iter().copied());
+        }
+    }
+    link_set.extend(joins);
+    let mut links: Links = HashMap::new();
+    for &(a, b) in &link_set {
+        links.entry(a).or_default().push(b);
+        links.entry(b).or_default().push(a);
+    }
+    let comp_of = components_of(&link_set);
+    let mut by_comp: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for (&n, &c) in &comp_of {
+        by_comp.entry(c).or_default().insert(n);
+    }
+    Linked {
+        runs,
+        edge_runs,
+        links,
+        base,
+        comp_of,
+        by_comp,
+    }
 }
 
 /// The adjacency of the links between nodes.
@@ -397,6 +613,11 @@ pub fn group(
                 if d > half(a) + half(bu) + TOUCH_M {
                     continue;
                 }
+                if d < half(a) + half(bu)
+                    && (cx.height(a, s) - cx.height(bu, sb)).abs() > LEVEL_M
+                {
+                    out.levels.push((bu, s, sb));
+                }
                 let sh = shares(a, bu);
                 if sh == Some(false) {
                     continue; // a plain way split: not a junction
@@ -473,6 +694,7 @@ pub fn group(
     let mut touches: Vec<Vec<(Partner, f64, f64)>> = vec![Vec::new(); ne];
     let mut apart_map: BTreeMap<(u32, u32), Apart> = BTreeMap::new();
     let mut linked: BTreeSet<(u32, u32)> = BTreeSet::new();
+    let mut levels: Vec<(usize, f64, usize, f64)> = Vec::new();
     for (&a, s) in edges.iter().zip(sampled) {
         for &(p, _, _) in &s.touches {
             if let Partner::Edge(b) = p {
@@ -480,6 +702,7 @@ pub fn group(
             }
         }
         touches[a] = s.touches;
+        levels.extend(s.levels.iter().map(|&(b, sa, sb)| (a, sa, b, sb)));
         for (x, y, ap) in s.apart {
             let e = apart_map.entry((x, y)).or_insert(ap.clone());
             e.dh = e.dh.min(ap.dh);
@@ -493,6 +716,8 @@ pub fn group(
     // brought-back one); applied to open ends only, in `assemble`, so the
     // grouping still links the whole mouth.
     let mut long_mouth: HashMap<(usize, bool), (f64, f64)> = HashMap::new();
+    // The stretches a surface or a hub holds: they never leave their place.
+    let mut held: Vec<Vec<(f64, f64)>> = vec![Vec::new(); ne];
     let dense = |from: f64, to: f64, out: &mut Vec<(Partner, f64, f64)>, i: usize| {
         let mut s = from;
         while s < to {
@@ -520,10 +745,12 @@ pub fn group(
             } else {
                 ((l - mouth).max(0.0), l)
             };
+            held[a.edge].push((s0, s1));
             dense(s0, s1, &mut touches[a.edge], i);
         }
         for &e in &s.inner {
             if usable[e] {
+                held[e].push((0.0, cx.len(e)));
                 dense(0.0, cx.len(e), &mut touches[e], i);
             }
         }
@@ -535,9 +762,11 @@ pub fn group(
         for &e in a.iter().filter(|&&e| usable[e]) {
             let ed = &g.edges[e];
             if ed.from.0 as usize == v {
+                held[e].push((0.0, 0.0));
                 touches[e].push((Partner::Hub(v), 0.0, 0.0));
             }
             if ed.to.0 as usize == v {
+                held[e].push((cx.len(e), cx.len(e)));
                 touches[e].push((Partner::Hub(v), cx.len(e), 0.0));
             }
         }
@@ -548,114 +777,17 @@ pub fn group(
         .map(|(_, v)| v)
         .collect();
 
-    // Runs: the touching samples of an edge, cut at gaps.
     let base = ns + nv;
-    let mut runs: Vec<Run> = Vec::new();
-    let mut edge_runs: Vec<Vec<usize>> = vec![Vec::new(); ne];
-    #[allow(clippy::needless_range_loop)]
-    for e in 0..ne {
-        if touches[e].is_empty() {
-            continue;
+    // Stretches (from, to) that left their place for its other level.
+    let mut away: Vec<Vec<(f64, f64)>> = vec![Vec::new(); ne];
+    let mut round = 0;
+    let (runs, links, by_comp) = loop {
+        let l = link_runs(&cx, ns, base, &touches, &away);
+        round += 1;
+        if round > LEVEL_ROUNDS || !part_levels(&cx, &l, &levels, &held, &mut touches, &mut away) {
+            break (l.runs, l.links, l.by_comp);
         }
-        let mut ss: Vec<f64> = touches[e].iter().map(|t| t.1).collect();
-        ss.sort_by(f64::total_cmp);
-        ss.dedup();
-        let l = cx.len(e);
-        let mut start = 0;
-        for k in 1..=ss.len() {
-            if k == ss.len() || ss[k] - ss[k - 1] > RUN_GAP_M {
-                let part = &ss[start..k];
-                let (smin, smax) = (part[0], part[part.len() - 1]);
-                let inner = smin <= 1.0
-                    && smax >= l - 1.0
-                    && part.windows(2).all(|w| w[1] - w[0] <= 1.5 + 1e-9);
-                edge_runs[e].push(runs.len());
-                runs.push(Run {
-                    edge: e,
-                    smin,
-                    smax,
-                    inner,
-                });
-                start = k;
-            }
-        }
-    }
-    let run_of = |e: usize, s: f64| -> Option<usize> {
-        edge_runs[e]
-            .iter()
-            .copied()
-            .min_by(|&x, &y| {
-                let d = |r: &Run| (r.smin - s).max(s - r.smax).max(0.0);
-                d(&runs[x]).total_cmp(&d(&runs[y]))
-            })
-            .map(|r| base + r)
     };
-
-    // Links.
-    let mut link_set: BTreeSet<(usize, usize)> = BTreeSet::new();
-    #[allow(clippy::needless_range_loop)]
-    for e in 0..ne {
-        for &(p, s, sb) in &touches[e] {
-            let Some(na) = run_of(e, s) else { continue };
-            let nb = match p {
-                Partner::Surf(i) => Some(i),
-                Partner::Hub(v) => Some(ns + v),
-                Partner::Edge(b) => run_of(b, sb),
-            };
-            if let Some(nb) = nb
-                && nb != na
-            {
-                link_set.insert((na.min(nb), na.max(nb)));
-            }
-        }
-    }
-    // R-b: runs of one edge that leave and come back within
-    // STRETCH_GAP_M are one stretch. Inside one component `assemble` merges
-    // them; across two components they join only for a pair of roads that
-    // touch each other on both sides and part for a few metres between
-    // (two carriageways bulging apart) – a road, or two, leaving one place
-    // for another nearby (a short road between two junctions, the one-ways
-    // of a split running on into a junction) stays in both.
-    let comp_of = components_of(&link_set);
-    let mut back: BTreeMap<(usize, usize), Vec<(usize, usize)>> = BTreeMap::new();
-    for rs in &edge_runs {
-        for w in rs.windows(2) {
-            if runs[w[1]].smin - runs[w[0]].smax > STRETCH_GAP_M {
-                continue;
-            }
-            let (na, nb) = (base + w[0], base + w[1]);
-            let (Some(&ca), Some(&cb)) = (comp_of.get(&na), comp_of.get(&nb)) else {
-                continue;
-            };
-            if ca != cb {
-                let pair = if ca < cb { (na, nb) } else { (nb, na) };
-                back.entry((ca.min(cb), ca.max(cb))).or_default().push(pair);
-            }
-        }
-    }
-    let linked_runs = |a: usize, b: usize| link_set.contains(&(a.min(b), a.max(b)));
-    let mut joins: Vec<(usize, usize)> = Vec::new();
-    for pairs in back.values() {
-        let bulge = pairs.iter().enumerate().any(|(i, p)| {
-            pairs[i + 1..]
-                .iter()
-                .any(|q| linked_runs(p.0, q.0) && linked_runs(p.1, q.1))
-        });
-        if bulge {
-            joins.extend(pairs.iter().copied());
-        }
-    }
-    link_set.extend(joins);
-    let mut links: Links = HashMap::new();
-    for &(a, b) in &link_set {
-        links.entry(a).or_default().push(b);
-        links.entry(b).or_default().push(a);
-    }
-    let comp_of = components_of(&link_set);
-    let mut by_comp: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for (&n, &c) in &comp_of {
-        by_comp.entry(c).or_default().insert(n);
-    }
     // A place has at least two real members (runs or surfaces).
     let comps: Vec<BTreeSet<usize>> = by_comp
         .into_values()
@@ -672,6 +804,7 @@ pub fn group(
         ns,
         base,
         long_mouth: &long_mouth,
+        away: &away,
     };
     let done: Vec<(Vec<Place>, Vec<Apart>)> =
         par::map(&comps, par::threads(), |c| env.settle(c.clone()));
@@ -682,6 +815,7 @@ pub fn group(
     }
     out.apart = apart_list;
     out.long_mouths = out.places.iter().map(|p| p.long_mouths).sum();
+    out.levels = away.iter().map(|v| union(v.clone()).len()).sum();
     out.stretch_cuts = out.places.iter().filter(|p| p.stretch_cut).count();
     out.places.sort_by(|a, b| {
         (a.members.first().map(|m| m.edge), a.surfaces.first())
@@ -700,6 +834,7 @@ struct Env<'a> {
     ns: usize,
     base: usize,
     long_mouth: &'a HashMap<(usize, bool), (f64, f64)>,
+    away: &'a [Vec<(f64, f64)>],
 }
 
 impl Env<'_> {
@@ -833,7 +968,7 @@ impl Env<'_> {
             let mut merged: Vec<(f64, f64, bool)> = Vec::new();
             for (a, b, inner) in rs {
                 match merged.last_mut() {
-                    Some(m) if a - m.1 <= STRETCH_GAP_M => {
+                    Some(m) if a - m.1 <= STRETCH_GAP_M && !crosses(&self.away[e], m.1, a) => {
                         m.1 = m.1.max(b);
                         m.2 = true; // the strip between is in the place
                     }

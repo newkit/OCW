@@ -70,6 +70,7 @@ mod roads_cmd;
 mod roads_free_tests;
 mod roofs_cmd;
 mod route_index_cmd;
+mod steep_cmd;
 mod traffic_counts_cmd;
 mod walls_cmd;
 #[cfg(test)]
@@ -965,6 +966,22 @@ enum Cmd {
         /// … within this many metres.
         #[arg(long, default_value_t = 60.0)]
         radius: f64,
+    },
+    /// Every rideable way steeper than 30 % as it is ridden, with its
+    /// reason – the ground, a bridge or tunnel, a short street between two
+    /// junctions, a step in the drawn surface (spec 4.3 *Steep roads are
+    /// listed with their reason*) – as TSV. For a package or a region's
+    /// solved roads (`.ocwroads`).
+    SteepRoads {
+        #[command(flatten)]
+        src: SourceArgs,
+        #[arg(long)]
+        world: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Without the elevation data: the ground's grade stays unknown.
+        #[arg(long)]
+        no_dem: bool,
     },
     /// Diagnostics: the OSM areas (land use, water, buildings) that contain
     /// a point and the waterways near it, with their land class.
@@ -7238,6 +7255,52 @@ fn dem_tiles(
 
 /// `world-builder dem-diff`: DTM minus SRTM where the DTM covers.
 /// `profile-causes`: [`profile_causes_cmd::run`] on a roads file.
+/// The box round a road graph, for the elevation tiles.
+fn graph_box(g: &ocw_world::graph::RoadGraph, proj: &ocw_world::geo::Projection) -> Region {
+    let mut near = Region {
+        min_lat: f64::INFINITY,
+        min_lon: f64::INFINITY,
+        max_lat: f64::NEG_INFINITY,
+        max_lon: f64::NEG_INFINITY,
+        polygon: Polygon::default(),
+        origin: None,
+        kind: Default::default(),
+    };
+    for &v in &g.vertices {
+        let (la, lo) = proj.unproject(v);
+        near.min_lat = near.min_lat.min(la);
+        near.max_lat = near.max_lat.max(la);
+        near.min_lon = near.min_lon.min(lo);
+        near.max_lon = near.max_lon.max(lo);
+    }
+    near
+}
+
+fn steep_roads(src: &SourceArgs, world: &std::path::Path, out: &std::path::Path, no_dem: bool) {
+    let fail = |e: String| -> ! {
+        eprintln!("{e}");
+        std::process::exit(1)
+    };
+    let pkg = if world.extension().is_some_and(|x| x == "ocwroads") {
+        roads_cmd::read(world).unwrap_or_else(|e| fail(e)).pkg
+    } else {
+        read_package(world)
+    };
+    let proj = pkg.projection();
+    let Some(g) = &pkg.graph else {
+        fail(format!("{}: no road graph", world.display()))
+    };
+    let dem = (!no_dem).then(|| load_dem(src, &graph_box(g, &proj)));
+    let ground = |p: [f64; 2]| {
+        let (lat, lon) = proj.unproject(p);
+        dem.as_ref()?.elevation(lat, lon)
+    };
+    if let Err(e) = steep_cmd::run(&pkg, (!no_dem).then_some(&ground), out) {
+        fail(format!("{}: {e}", out.display()));
+    }
+    println!("steep-roads: {}", out.display());
+}
+
 fn profile_causes(
     src: &SourceArgs,
     roads: &std::path::Path,
@@ -7253,28 +7316,8 @@ fn profile_causes(
     let Some(g) = &r.pkg.graph else {
         fail(format!("{}: no road graph", roads.display()))
     };
-    let mut near = Region {
-        min_lat: f64::INFINITY,
-        min_lon: f64::INFINITY,
-        max_lat: f64::NEG_INFINITY,
-        max_lon: f64::NEG_INFINITY,
-        polygon: Polygon::default(),
-        origin: None,
-        kind: Default::default(),
-    };
-    let mut add = |p: [f64; 2], m: f64| {
-        for (dx, dz) in [(-m, -m), (m, m), (-m, m), (m, -m)] {
-            let (la, lo) = proj.unproject([p[0] + dx, p[1] + dz]);
-            near.min_lat = near.min_lat.min(la);
-            near.max_lat = near.max_lat.max(la);
-            near.min_lon = near.min_lon.min(lo);
-            near.max_lon = near.max_lon.max(lo);
-        }
-    };
+    let near = graph_box(g, &proj);
     let around = around.map(|((la, lo), m)| (proj.project(la, lo), m));
-    for &v in &g.vertices {
-        add(v, 0.0);
-    }
     let dem = load_dem(src, &near);
     if let Err(e) = profile_causes_cmd::run(g, &proj, &dem, out, around) {
         fail(format!("{}: {e}", out.display()));
@@ -7541,6 +7584,12 @@ fn main() {
             around,
             radius,
         } => profile_causes(&src, &roads, &out, around.map(|p| (p, radius))),
+        Cmd::SteepRoads {
+            src,
+            world,
+            out,
+            no_dem,
+        } => steep_roads(&src, &world, &out, no_dem),
         Cmd::ImageryCells {
             world,
             crs,
