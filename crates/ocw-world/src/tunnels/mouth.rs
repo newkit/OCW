@@ -61,7 +61,7 @@ pub struct Next {
 
 impl Next {
     /// The edge and those after it.
-    fn chain(self) -> impl Iterator<Item = (u32, bool)> {
+    pub fn chain(self) -> impl Iterator<Item = (u32, bool)> {
         std::iter::once((self.edge, self.at_start)).chain(self.then.into_iter().flatten())
     }
 }

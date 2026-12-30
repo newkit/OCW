@@ -384,6 +384,47 @@ fn the_ground_behind_a_crossing_before_a_portal_is_settled() {
     assert!(h > 99.8, "{h}");
 }
 
+/// A tank on a slope too steep for any level of it dries up, and its bed,
+/// dug for the water, is the slope again: no hollow is left (Tenerife,
+/// 15438, -12318, 2026-12-28: up to 3.4 m deep beside the road), and the road
+/// below stays free.
+#[test]
+fn the_bed_of_a_dried_tank_is_filled_back_to_the_land() {
+    let slope = |i: usize| 100.0 + 3.0 * (i as f32 - 140.0);
+    let level = format!("{} ", slope(138) + 0.1).repeat(21);
+    let mut text = String::from("v 690 700\nv 690 800\n");
+    text += &format!("e 0 1 Path 1.8 0 0 No 1;690 700 690 800;{level}\n");
+    let tank = |i: usize, k: usize| (141..=145).contains(&i) && (147..=152).contains(&k);
+    for k in 130..=170 {
+        text += &format!("h {k} 130 ");
+        for i in 130..=165 {
+            let h = slope(i);
+            text += &format!("{} ", if tank(i, k) { h.min(110.0) } else { h });
+        }
+        text += "\n";
+    }
+    for (i, k) in (147..=152).flat_map(|k| (141..=145).map(move |i| (i, k))) {
+        text += &format!("w {i} {k} 111\n");
+    }
+    let mut pkg = cut_out(&text);
+    let lines = settle_changed(&mut pkg, &mut Marks::default());
+    assert!(lines.iter().any(|l| l.contains("filled back")), "{lines:?}");
+    let left = pkg.landuse.as_ref().map(|l| &l.tiles[&KEY]);
+    let h = &pkg.tiles[&KEY].heights;
+    let mut dry = 0;
+    for (i, k) in (147..=152).flat_map(|k| (141..=145).map(move |i| (i, k))) {
+        let at = k * N + i;
+        if left.is_some_and(|l| l.water_level(at as u32).is_some()) {
+            continue;
+        }
+        dry += 1;
+        let off = h[at] - slope(i);
+        assert!((-0.5..1.5).contains(&off), "{i}, {k}: {off} m off the land");
+    }
+    assert!(dry >= 6, "{dry} dry");
+    assert_eq!(area(&pkg, TERRAIN), 0.0);
+}
+
 /// The ground on a tube's floor is laid once, however often the ground is
 /// looked at again for a bank elsewhere: each look ate one grid cell more of
 /// the hill behind the portal (Tenerife, way 25344485, 2026-12-28: 10 m).

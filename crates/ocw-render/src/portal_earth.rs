@@ -83,6 +83,10 @@ const OWN_M: f64 = 2.2;
 /// it goes under the ground beside the tube, up to this far.
 const HIDDEN_M: f64 = 0.15;
 const DIP_M: f64 = 1.0;
+/// Drawn is what lies over the ground by this somewhere (m); its end lies
+/// this far under it at least, also between its points.
+const DRAWN_M: f64 = 0.02;
+const TUCKED_M: f64 = 0.05;
 /// It ends this far from a building (m).
 const HOUSE_FREE_M: f64 = 1.0;
 /// On the tube it lies this much over its outside (m): against its bare part
@@ -107,6 +111,12 @@ pub struct Earth {
     pub indices: Vec<u32>,
     /// The concrete wall beside the frames.
     pub face: MeshArrays,
+    /// Its triangles before they were cut out of the rooms of other ways
+    /// ([`Self::keep_out`]), and the edges along which it ends at one of
+    /// those now, where no lining of another tunnel closes it: both for
+    /// [`rims`].
+    whole: Vec<u32>,
+    ends: Vec<[Vec3; 2]>,
     /// The triangles over each cell of 2 m, for [`Self::height`].
     cells: HashMap<(i32, i32), Vec<u32>>,
 }
@@ -132,6 +142,31 @@ impl Earth {
             .filter_map(|&t| height_in(&self.tri(t), q))
             .max_by(f32::total_cmp)
             .map(f64::from)
+    }
+
+    /// Cuts it out of the clear rooms of the ways beside the tunnel
+    /// ([`crate::tunnel_clear`]).
+    fn keep_out(&mut self, rooms: &crate::tunnel_clear::Rooms) {
+        self.whole = self.indices.clone();
+        if rooms.is_empty() {
+            return;
+        }
+        use crate::tunnel_clear::Keep;
+        let cut = rooms.cutter(0.0);
+        let mut m = MeshArrays {
+            positions: std::mem::take(&mut self.positions),
+            normals: std::mem::take(&mut self.normals),
+            indices: std::mem::take(&mut self.indices),
+            ..Default::default()
+        };
+        cut.cut_mesh(&mut m, None, &|_| Keep::Nothing);
+        cut.cut_mesh(&mut self.face, None, &|_| Keep::Nothing);
+        let lined = rooms.insides();
+        self.ends = (cut.ends(&m).into_iter())
+            .filter(|[a, b]| !lined.holds((*a + *b) / 2.0, 0.02))
+            .map(|e| e.map(|p| p.as_vec3()))
+            .collect();
+        (self.positions, self.normals, self.indices) = (m.positions, m.normals, m.indices);
     }
 
     fn index(&mut self) {
@@ -709,6 +744,7 @@ pub fn earth(
             }
         }
     }
+    out.keep_out(&t.rooms);
     out.index();
     out
 }
@@ -777,7 +813,7 @@ fn over_mouth(
             for t in cell(i, k) {
                 // Only what lies over the ground somewhere.
                 let over = t.map(|x| grid[x.0][x.1].over());
-                if over.iter().all(|o| *o < 0.02) || over.iter().any(|o| o.is_nan()) {
+                if over.iter().all(|o| *o < DRAWN_M) || over.iter().any(|o| o.is_nan()) {
                     continue;
                 }
                 let of = t.map(|x| &grid[x.0][x.1]);
@@ -902,6 +938,7 @@ fn grid(
         p.bare = p.tube.is_some_and(|t| y < t - 0.01 && y > p.ground);
     }
     lean(rows, above, &mut grid);
+    tuck_in(pkg, &mut grid);
     grid
 }
 
@@ -996,9 +1033,66 @@ fn face(r: &Row, points: &[Point], out: &mut MeshArrays) {
                     let u = (STEP_M * (k as f64 + f64::from(j as u32 / 2)) / 4.0) as f32;
                     out.uvs.push([u, p.y / 4.0]);
                 }
-                out.indices.extend([0, 1, 2, 1, 3, 2].map(|i| base + i));
+                // Wound the way it faces, on both sides of the tunnel: the
+                // material turns the normal round by the side seen, and
+                // every second wall was lit from below, a black stub on the
+                // hill (Tenerife way 1154534472, the Steg tunnel).
+                let of = |i: usize| Vec3::from(out.positions[base as usize + i]);
+                let up = (of(1) - of(0)).cross(of(2) - of(0));
+                let turns = match up.dot(n) >= 0.0 {
+                    true => [0, 1, 2, 1, 3, 2],
+                    false => [0, 2, 1, 1, 2, 3],
+                };
+                out.indices.extend(turns.map(|i| base + i));
             }
         }
+    }
+}
+
+/// Puts the earth's end under the ground between its points too. They lie
+/// [`HIDDEN_M`] under it, but where the terrain's triangles meet in a dip
+/// the straight line from one to the next came out over it: a gap with a
+/// black shadow in it, a metre long (the Steg tunnel's upper end, Tenerife
+/// way 27375517).
+fn tuck_in(pkg: &WorldPackage, grid: &mut [Vec<Point>]) {
+    const LOOKS: usize = 4;
+    let under = |p: &Point| !p.bare && p.ground.is_finite() && p.over() < DRAWN_M;
+    let (n, w) = (grid.len(), grid[0].len());
+    let mut down: HashMap<(usize, usize), f64> = HashMap::new();
+    for i in 0..n {
+        for k in 0..w {
+            // (Its cells' edges: along, across, and the diagonal.)
+            let next = [
+                (i + 1 < n).then_some((i + 1, k)),
+                (k + 1 < w).then_some((i, k + 1)),
+                (i + 1 < n && k > 0).then(|| (i + 1, k - 1)),
+            ];
+            for o in next.into_iter().flatten() {
+                let (a, b) = (&grid[i][k], &grid[o.0][o.1]);
+                if !under(a) || !under(b) {
+                    continue;
+                }
+                let over = (1..LOOKS)
+                    .filter_map(|j| {
+                        let q = a.at.lerp(b.at, j as f32 / LOOKS as f32);
+                        let g = pkg.surface_height(f64::from(q.x), f64::from(q.z))?;
+                        Some(f64::from(q.y) - g)
+                    })
+                    .fold(f64::NEG_INFINITY, f64::max);
+                if over > -TUCKED_M {
+                    for at in [(i, k), o] {
+                        let d = down.entry(at).or_default();
+                        *d = d.max(over + TUCKED_M);
+                    }
+                }
+            }
+        }
+    }
+    for ((i, k), d) in down {
+        let p = &mut grid[i][k];
+        let y = f64::from(p.at.y) - d;
+        // (Not down into the tube.)
+        p.at.y = p.tube.map_or(y, |t| y.max(t.min(f64::from(p.at.y)))) as f32;
     }
 }
 
@@ -1045,13 +1139,31 @@ pub fn bare_m2(pkg: &WorldPackage, t: &PackageTunnel, m: &Mouth, earth: &Earth) 
     out
 }
 
+/// What the earth over `t` may lie on at `p`: the ground, or the tube.
+fn lies_on(pkg: &WorldPackage, t: &PackageTunnel, p: [f64; 3]) -> f64 {
+    let ground = pkg.surface_height(p[0], p[2]).unwrap_or(f64::INFINITY);
+    let near = (t.samples.iter())
+        .map(|x| ((x.p[0] - p[0]).hypot(x.p[1] - p[2]), x))
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let tube = near.and_then(|(_, x)| {
+        let l = (p[2] - x.p[1]) * x.dir[0] - (p[0] - x.p[0]) * x.dir[1];
+        let kind = (t.sections.iter())
+            .filter(|k| roofed(k.kind))
+            .find(|k| (k.from - FRAME_OUT_M..=k.to + FRAME_OUT_M).contains(&x.s))?
+            .kind;
+        // (Against its wall as well as on its roof.)
+        (l.abs() < x.half + 0.3).then(|| x.road_y + roof(kind, l, x.half) + SHOULDER_M)
+    });
+    tube.map_or(ground, |t| ground.max(t))
+}
+
 /// Where the earth over the tunnel `t` ends in the air: the middles of its
 /// open edges [`RIM_LEAST_M`] or more over the ground and the tube, with how
 /// far (m), but not at a portal's frame; and of its walls to the front that
 /// are higher than one beside a road on the ground.
 pub fn rims(pkg: &WorldPackage, t: &PackageTunnel, earth: &Earth) -> Vec<([f64; 3], f64)> {
     let mut edges: HashMap<(u32, u32), u32> = HashMap::new();
-    for t in earth.indices.as_chunks::<3>().0 {
+    for t in earth.whole.as_chunks::<3>().0 {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             *edges.entry((a.min(b), a.max(b))).or_default() += 1;
         }
@@ -1065,38 +1177,19 @@ pub fn rims(pkg: &WorldPackage, t: &PackageTunnel, earth: &Earth) -> Vec<([f64; 
             })
         })
     };
-    // What the earth may lie on at `p`: the ground, or the tube.
-    let under = |p: [f64; 3]| {
-        let ground = pkg.surface_height(p[0], p[2]).unwrap_or(f64::INFINITY);
-        let near = (t.samples.iter())
-            .map(|x| ((x.p[0] - p[0]).hypot(x.p[1] - p[2]), x))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        let tube = near.and_then(|(_, x)| {
-            let l = (p[2] - x.p[1]) * x.dir[0] - (p[0] - x.p[0]) * x.dir[1];
-            let kind = (t.sections.iter())
-                .filter(|k| roofed(k.kind))
-                .find(|k| (k.from - FRAME_OUT_M..=k.to + FRAME_OUT_M).contains(&x.s))?
-                .kind;
-            // (Against its wall as well as on its roof.)
-            (l.abs() < x.half + 0.3).then(|| x.road_y + roof(kind, l, x.half) + SHOULDER_M)
-        });
-        tube.map_or(ground, |t| ground.max(t))
-    };
+    let open = (edges.into_iter().filter(|(_, n)| *n == 1))
+        .map(|((a, b), _)| [a, b].map(|i| earth.positions[i as usize]));
+    let ends = earth.ends.iter().map(|e| e.map(|p| p.to_array()));
     let mut out: Vec<([f64; 3], f64)> = Vec::new();
-    for ((a, b), n) in edges {
-        if n != 1 {
-            continue;
-        }
-        let (a, b) = [a, b]
-            .map(|i| earth.positions[i as usize].map(f64::from))
-            .into();
+    for e in open.chain(ends) {
+        let [a, b] = e.map(|p| p.map(f64::from));
         let mid = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
         if at_frame([mid[0], mid[2]]) {
             continue;
         }
         let over = [a, mid, b]
             .iter()
-            .map(|p| p[1] - under(*p))
+            .map(|p| p[1] - lies_on(pkg, t, *p))
             .fold(f64::INFINITY, f64::min);
         if over > RIM_LEAST_M {
             out.push((mid, over));
@@ -1104,10 +1197,14 @@ pub fn rims(pkg: &WorldPackage, t: &PackageTunnel, earth: &Earth) -> Vec<([f64; 
     }
     // (Its foot stands in the ground.)
     let most = tn::BOX_ROOF_M.max(tn::CROWN_M) + DEPTH_M + SHOULDER_M + DEEP_M;
-    for f in earth.face.positions.chunks(4).step_by(3) {
-        let high = f64::from(f[1][1] - f[0][1]) - FACE_FOOT_M - FACE_OVER_M;
-        if high > most {
-            out.push((f[1].map(f64::from), high));
+    for f in earth.face.indices.as_chunks::<3>().0 {
+        let f = f.map(|i| Vec3::from(earth.face.positions[i as usize]));
+        for (a, b) in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+            let high = f64::from((b.y - a.y).abs()) - FACE_FOOT_M - FACE_OVER_M;
+            if high > most && a.xz().distance(b.xz()) < 0.01 {
+                let top = if a.y > b.y { a } else { b };
+                out.push((top.to_array().map(f64::from), high));
+            }
         }
     }
     out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0[0].total_cmp(&b.0[0])));

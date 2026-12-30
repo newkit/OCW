@@ -701,6 +701,64 @@ fn a_pond_comes_down_before_it_dries_up() {
     assert!(path.iter().all(|p| !grid_water_over(&pkg, *p)));
 }
 
+/// What dries up leaves no hollow, but the ground filled in rises over no
+/// road beside it; a second fill does nothing.
+#[test]
+fn a_dried_bed_is_filled_but_not_over_a_road() {
+    let mut pkg = pond(16.0, 0.0);
+    let path = road(50.0, 399.6);
+    let mut mem = Shores::default();
+    mem.note_beds(&pkg);
+    let t = (pkg.landuse.as_mut().unwrap().tiles).get_mut(&TileKey { x: 0, z: 0 });
+    t.unwrap().water.clear();
+    let st = fill_dried(&mut pkg, &mut mem, &|_, _| path.clone());
+    assert!(st.raised > 20 && st.max_raised_m > 0.8, "{st:?}");
+    let h = |x: f64| pkg.surface_height(x, 50.0).unwrap();
+    assert!((399.4..399.56).contains(&h(50.0)), "{}", h(50.0));
+    assert!(
+        (path.iter().filter(|p| (p[2] - 50.0).abs() < 11.0))
+            .all(|p| pkg.surface_height(p[0], p[2]).unwrap() < p[1])
+    );
+    assert!(h(38.0) > 399.6, "{}", h(38.0));
+    let again = fill_dried(&mut pkg, &mut mem, &|_, _| path.clone());
+    assert_eq!(again, FillStats::default());
+}
+
+/// Beside a house what dries up is filled by half a metre at most: its walls
+/// and doors stand on the ground as it was.
+#[test]
+fn a_dried_bed_rises_little_beside_a_house() {
+    let key = TileKey { x: 0, z: 0 };
+    let filled = |houses: Vec<Building>| {
+        let mut pkg = pond(16.0, 0.0);
+        pkg.buildings = Some([(key, houses)].into());
+        let mut mem = Shores::default();
+        mem.note_beds(&pkg);
+        let lu = pkg.landuse.as_mut().unwrap();
+        lu.tiles.get_mut(&key).unwrap().water.clear();
+        let st = fill_dried(&mut pkg, &mut mem, &|_, _| Vec::new());
+        assert!(st.raised > 20, "{st:?}");
+        move |x: f64, z: f64| pkg.surface_height(x, z).unwrap()
+    };
+    let house = Building {
+        outline: vec![[48.0, 48.0], [58.0, 48.0], [58.0, 58.0], [48.0, 58.0]],
+        kind: BuildingKind::House,
+        holes: Vec::new(),
+        base_y: 399.0,
+        eave_y: 405.0,
+        roof: Roof::Flat,
+        tags: Default::default(),
+        parts: Default::default(),
+    };
+    let (alone, beside) = (filled(Vec::new()), filled(vec![house]));
+    assert!(alone(50.0, 50.0) > 399.9, "{}", alone(50.0, 50.0));
+    for (x, z) in [(50.0, 50.0), (55.0, 50.0), (50.0, 55.0), (55.0, 55.0)] {
+        let h = beside(x, z);
+        assert!((399.3..399.51).contains(&h), "{x}, {z}: {h}");
+    }
+    assert!(beside(38.0, 50.0) > 399.6, "{}", beside(38.0, 50.0));
+}
+
 /// A tank far over the road does not sink into a pit, and one corner over a
 /// path is no reason to bring a big pond down.
 #[test]
