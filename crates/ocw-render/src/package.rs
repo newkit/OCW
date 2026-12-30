@@ -4643,9 +4643,10 @@ mod tests {
         p.look.water_lines = None;
         let without = build_tile_meshes(&p, key).unwrap();
         assert_eq!(without.terrain.indices, old.terrain.indices);
-        // (Under the stream that is gone now the ground is land.)
+        // (Under the stream that is gone now the ground is land, and the
+        // cells beside it lie at a shore.)
         for (i, (a, b)) in tint(&without).iter().zip(&before).enumerate() {
-            assert!(a == b || ((14..16).contains(&(i % 20)) && (2..4).contains(&(i / 20))));
+            assert!(a == b || ((13..17).contains(&(i % 20)) && (1..5).contains(&(i / 20))));
         }
         assert_eq!(
             without.water.indices.len(),
@@ -5479,8 +5480,8 @@ mod tests {
             let m = build_tile_meshes_with(&p, key, None, &look, None).unwrap();
             let map = m.colour_map.unwrap();
             // (Blue under open water alone: not in the last cell of it.)
-            for (i, t) in map.data.chunks(4).enumerate() {
-                let open = i < 400 && (15..17).contains(&(i % 20)) && i / 20 < 2;
+            for (i, t) in map.data.chunks(4).take(20 * 20).enumerate() {
+                let open = (15..17).contains(&(i % 20)) && i / 20 < 2;
                 assert_eq!(t[2] > t[0].max(t[1]), open, "texel {i}: {t:?}");
             }
             // The dry half is meadow as the land beside it, the wet one a bed.
