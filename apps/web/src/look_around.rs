@@ -91,10 +91,7 @@ pub struct WebLookAroundPlugin;
 
 impl Plugin for WebLookAroundPlugin {
     fn build(&self, app: &mut App) {
-        let view = View {
-            device: crate::here::device(),
-            ..Default::default()
-        };
+        let view = View::new(crate::here::device());
         app.insert_resource(LookIcon::new(view, Box::new(PageSource)))
             .add_plugins(ocw_ui::look_around::LookAroundPlugin);
     }

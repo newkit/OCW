@@ -75,10 +75,18 @@ pub struct View {
     /// The poor compass's hint, closed by the rider.
     hint_read: bool,
     safety_said: bool,
-    pub device: Device,
+    device: Device,
 }
 
 impl View {
+    /// The control on this kind of device (whose settings the texts name).
+    pub fn new(device: Device) -> Self {
+        Self {
+            device,
+            ..Default::default()
+        }
+    }
+
     pub fn is_on(&self) -> bool {
         self.on.is_some()
     }
