@@ -1,6 +1,6 @@
 # OCW: handover of the open work
 
-State: 30 December 2026, 14:30 (CET). Main is `0f688830` (spec 13.23, version 0.2.18, not released); GitHub's checks of it passed.
+State: 30 December 2026, 15:00 (CET). Main is `0f688830` (spec 13.23, version 0.2.18, not released); GitHub's checks of it passed.
 This branch (`wip/handover`) holds only these notes on top of main. Never merge it.
 
 ## How to take over
@@ -15,26 +15,28 @@ This branch (`wip/handover`) holds only these notes on top of main. Never merge 
 
 | Job | Branch to start from | State | Next |
 |---|---|---|---|
-| **Location button** in the browser app | `wip/web-my-location` | Written. Last seen: 1 of 5 `ocw-web` tests and 4 of 41 WebKit checks failed; Chromium not seen | See `location-and-look-around.md` |
-| **AR mode**: the view turns with the phone | `wip/web-location-ar`; trial merge with the button: `wip/local-look-trial` | Written, browser part never seen running | See `location-and-look-around.md` |
-| **Enter VR hidden at junctions** | `vr-enter-at-junction` (`c88a5e45`) | Built, both of its new test runs passed | Its own full check, review, queue |
-| **Rider vanishes in the dressing room in Safari's engine** | `webkit-dressing-room` (`fdeddb0e`) | Cause proven: a fault in WebKit's optimising compiler (WebKit bug 316918). Work-around built, review passed | Rest of the full check, queue. Then watch the rebuilt ride page in WebKit for a minute |
-| **Browser frame rate**: Vaduz about 41 to 30 fps since the realistic look (13.13) | no code yet | Cause: work per pixel in the main pass. Without `discard` in the shader that pass takes 8.7 instead of 31.5 ms on the M1, but the picture changes too | Find which materials need `discard`, keep it only there, compare pictures, measure again |
-| **No double payment after a lost answer** | `wip/purchase-key-per-intent` | Being changed to use `crates/ocw-account-api/src/once.rs` from `workshop-simple` | Tests, `make test-workshop-web`, full check, queue |
-| **Bridge parapets** | `bridge-side-parapet` (`0c98b0e3`), newer: `wip/bridge-side-parapet-final` | Review said: not yet. New short walls between lanes (Andorra 42.51402 N 1.55280 E), and double barriers where the footway lies more than 0.6 m higher or lower. Both being fixed | Full check, queue |
-| **Detailed water for the map builds** | `water-detail-builds` (`3e1542e2`) | Option `WATER_DETAIL=1`, off by default. Safe to merge that way. Short plain gaps in streams and raised edges on slopes are being fixed | Full check, queue. Turn it on only when both are fixed |
-| **Tunnel roofs across a road (Tenerife), squares under a hill (Black Forest)** | `wip/tunnel-squares` | In work | Tests, test builds, review, queue |
-| **Steep start of Puerto – Teide** | `wip/tenerife-steep-start` | In work, looking for the cause | Same |
-| **Simpler workshop**, stages 1 to 4 done | `workshop-simple` (`8b2451c8`); stage 5 (small pictures): `wip/ws5` | Stage 5 in work, stage 6 is VR. Spec 4T, questions Q1 to Q11 open | **Push only. Not into main until the user says so** |
+| **Location button** in the browser app | `wip/web-my-location` | Written. Last seen: 1 of 5 `ocw-web` tests and 4 of 41 WebKit checks failed; Chromium not seen | [details](location-and-look-around.md) |
+| **AR mode**: the view turns with the phone | `wip/web-location-ar`; trial merge with the button: `wip/local-look-trial` | Written, browser part never seen running | [details](location-and-look-around.md) |
+| **Enter VR hidden at junctions** | `vr-enter-at-junction` (`c88a5e45`) | Built, full check passed, review running | Take up the review, queue – [details](jobs/vr-enter-at-junction.md) |
+| **Rider vanishes in the dressing room in Safari's engine** | `webkit-dressing-room` (`fdeddb0e`) | Cause proven: a fault in WebKit's optimising compiler (WebKit bug 316918). Work-around built, review passed | Rest of the full check, queue. Then watch the rebuilt ride page in WebKit for a minute – [details](jobs/webkit-dressing-room.md) |
+| **Browser frame rate**: Vaduz about 41 to 30 fps since the realistic look (13.13) | no code yet | Cause: work per pixel in the main pass. Without `discard` in the shader that pass takes 8.7 instead of 31.5 ms on the M1, but the picture changes too | Find which materials need `discard`, keep it only there, compare pictures, measure again – [details](jobs/browser-frame-rate.md) |
+| **No double payment after a lost answer** | `wip/purchase-key-per-intent` | Being changed to use `crates/ocw-account-api/src/once.rs` from `workshop-simple` | Tests, `make test-workshop-web`, full check, queue – [details](jobs/purchase-key-per-intent.md) |
+| **Bridge parapets** | `bridge-side-parapet` (`0c98b0e3`), newer: `wip/bridge-side-parapet-final` | Review said: not yet. New short walls between lanes (Andorra 42.51402 N 1.55280 E), and double barriers where the footway lies more than 0.6 m higher or lower. Worked in, the last full check is waiting | Full check, queue – [details](jobs/bridge-side-parapet.md) |
+| **Detailed water for the map builds** | `water-detail-builds` (`3e1542e2`) | Option `WATER_DETAIL=1`, off by default. Safe to merge that way. Short plain gaps in streams and raised edges on slopes are being fixed | Full check, queue. Turn it on only when both are fixed – [details](jobs/water-detail-builds.md) |
+| **Tunnel roofs across a road (Tenerife), squares under a hill (Black Forest)** | `wip/tunnel-squares` | In work | Tests, test builds, review, queue – [details](jobs/tunnel-squares.md) |
+| **Steep start of Puerto – Teide** | `wip/tenerife-steep-start` | In work, looking for the cause | Same – [details](jobs/tenerife-steep-start.md) |
+| **Simpler workshop**, stages 1 to 4 done | `workshop-simple` (`8b2451c8`); stage 5 (small pictures): `wip/ws5` | Stage 5 in work, stage 6 is VR. Spec 4T, questions Q1 to Q11 open | **Push only. Not into main until the user says so** – [details](jobs/workshop-simple.md) |
 
 `wip/wf_01eca3ac-12a-3` and `wip/wf_356fafe6-30b-2` hold reviewers' measuring tools, not features.
 
 ## What the user is waiting for, in this order
 
 1. **Location button and AR mode on ocw-test**, then the link to try them. Approved for ocw-test.
-2. **Release 0.2.18.** The files were built from `56a68c06`, but not tagged or published: the three browser faults above come first. Then rebuild every file from the new main, test, and **ask the user before publishing**. The Windows installer stays out until somebody has really installed it on a Windows PC.
-3. **Rebuild the maps**, approved by the user: Liechtenstein and Andorra after the bridge and water branches; Tenerife and Black Forest north after the tunnel and steep-start branches (`scripts/two-pass-build.sh`). **Publishing is not approved: ask per region, with pictures.**
+2. **Release 0.2.18.** The files were built from `56a68c06`, but not tagged or published: the three browser faults above come first. Then rebuild every file from the new main, test, and **ask the user before publishing**. The Windows installer stays out until somebody has really installed it on a Windows PC. [Details](jobs/release-0.2.18.md)
+3. **Rebuild the maps**, approved by the user: Liechtenstein and Andorra after the bridge and water branches; Tenerife and Black Forest north after the tunnel and steep-start branches (`scripts/two-pass-build.sh`). **Publishing is not approved: ask per region, with pictures.** [Details](jobs/map-rebuild.md)
 4. **The Malbun stream** that ends with a hard cut: show the same view after the fix and name the cause.
+
+Small and later tasks nobody works on: [list](jobs/later-and-small.md)
 
 ## Regular duties
 
