@@ -378,6 +378,7 @@ fn the_apron_limit_is_the_shortest_distance_from_the_shore() {
     // A long thin pond occupies cells 20..=30. An extra strip runs
     // beside it. All the dry cells are within one step of the pond.
     let mut pkg = earth();
+    pkg.tiles.get_mut(&KEY).unwrap().heights.fill(398.2);
     let plan = ponds(vec![vec![
         [101., 101.],
         [154., 101.],
@@ -495,4 +496,110 @@ fn a_ridge_across_the_stream_costs_only_its_own_stretch() {
             .any(|k| matches!(k, Plain::Unsolved(_))),
         "{report:?}"
     );
+}
+
+/// Highest stand of the water's edge above the ground beside it.
+fn raised(pkg: &WorldPackage) -> f64 {
+    let w = WaterTile::of(pkg, KEY).unwrap();
+    w.cells
+        .values()
+        .flat_map(|c| &c.faces)
+        .filter(|f| f.surface != Surface::Bank)
+        .flat_map(|f| f.indices)
+        .map(|i| w.vertices[i as usize])
+        .filter(|v| v.shore_m.abs() < 0.02)
+        .map(|v| {
+            let [x, _, z] = v.bed.map(f64::from);
+            f64::from(v.level) - pkg.surface_height(x, z).unwrap()
+        })
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// The builder's own splitting left plain gaps of 5 - 10 m in the middle of
+/// clear streams (Ruggell 47.25947,9.53962, 2026-12-30).
+#[test]
+fn a_bump_within_the_limits_leaves_no_break_in_the_stream() {
+    let mut pkg = earth();
+    stream(&mut pkg, [100., 100.], [400., 100.]);
+    let bump = |x: f64| 1.2 * (1. - (x - 250.).abs() / 5.).max(0.);
+    for (i, h) in pkg
+        .tiles
+        .get_mut(&KEY)
+        .unwrap()
+        .heights
+        .iter_mut()
+        .enumerate()
+    {
+        *h += bump((i % 201) as f64 * 5.) as f32;
+    }
+    let ground = |[x, _]: Point| Some(400. - x * 0.02 + bump(x));
+    let net = plan_network([100., 100.], [400., 100.]);
+    let bodies = WaterBodies::default();
+    let levels = WaterLevels::new(&bodies, 5., &ground);
+    let plan = Plan::survey(&net, &levels, &ground, &|_, _, _| false);
+    let report = plan.bake(&mut pkg, &HashSet::new());
+    assert_eq!((report.reaches, report.spans), (1, 60), "{report:?}");
+    assert!(report.breaks.is_empty(), "{report:?}");
+    // A real gap is counted with its reason.
+    let report = plan.bake(&mut pkg, &HashSet::from([(40, 20)]));
+    assert_eq!(report.reaches, 2, "{report:?}");
+    assert_eq!(report.breaks.values().sum::<usize>(), 1, "{report:?}");
+}
+
+/// On cross slopes the water stood up to 1.4 m above the ground on a wall
+/// (Triesen 47.09972,9.53774, 2026-12-30).
+#[test]
+fn water_on_a_cross_slope_lies_in_the_slope_and_not_on_a_wall() {
+    for (slope, fits) in [(0.3, true), (0.8, true), (1.6, false)] {
+        let mut pkg = earth();
+        let plan = stream(&mut pkg, [100., 102.], [200., 102.]);
+        for (i, h) in pkg
+            .tiles
+            .get_mut(&KEY)
+            .unwrap()
+            .heights
+            .iter_mut()
+            .enumerate()
+        {
+            *h += ((i / 201) as f32 * 5. - 102.) * slope - (i % 201) as f32 * 0.4;
+        }
+        let lines = &mut pkg.look.water_lines.as_mut().unwrap().tiles;
+        for p in &mut lines.get_mut(&KEY).unwrap()[0].points {
+            p[1] -= 0.08 * p[0];
+        }
+        let report = plan.bake(&mut pkg, &HashSet::new());
+        assert_eq!(report.reaches > 0, fits, "{slope}: {report:?}");
+        if fits {
+            assert!(raised(&pkg) < 0.55, "{slope}: {}", raised(&pkg));
+        }
+    }
+}
+
+/// A pond in Andorra stood 2.5 m above the hillside below it (42.45211,
+/// 1.46944, 2026-12-30).
+#[test]
+fn a_pond_on_a_slope_does_not_stand_on_a_wall() {
+    // Water at 398 m on ground falling from 398.5 m.
+    for (fall, fits) in [(0.05, true), (0.2, false)] {
+        let mut pkg = earth();
+        for (i, h) in pkg
+            .tiles
+            .get_mut(&KEY)
+            .unwrap()
+            .heights
+            .iter_mut()
+            .enumerate()
+        {
+            *h = 398.5 - ((i % 201) as f32 * 5. - 90.).clamp(0., 40.) * fall;
+        }
+        let report = ponds(vec![square(90., 90., 20.)]).bake(&mut pkg, &HashSet::new());
+        assert_eq!(report.ponds, usize::from(fits), "{report:?}");
+        assert_eq!(report.raised_ponds.len(), usize::from(!fits));
+        if fits {
+            assert!(raised(&pkg) < MAX_POND_RAISED_M);
+        } else {
+            assert_eq!(report.retained.get(&Skip::Raised), Some(&1));
+            assert!((report.raised_ponds[0].1 - 3.5).abs() < 0.1, "{report:?}");
+        }
+    }
 }

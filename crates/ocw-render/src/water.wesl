@@ -212,11 +212,12 @@ fn fragment(
     let foam_n = vnoise(p * 0.9 + vec2<f32>(globals.time * 0.15, 0.0));
     let foam = (1.0 - fitted) * (1.0 - smoothstep(0.02, 0.22, depth)) * smoothstep(0.35, 0.75, foam_n)
         * (1.0 - smoothstep(30.0, 120.0, dist));
-    var foam_rgb = mix(rgb, horizon * 1.6 + vec3<f32>(0.05), foam * 0.35);
     // Broken water is as bright as the light that falls on it: under trees
     // and on a shaded slope no white flecks.
     let luma_of = vec3<f32>(0.2126, 0.7152, 0.0722);
     let fall = dot(lit.rgb, luma_of) / max(dot(body, luma_of), 1e-4);
+    let white = min(vec3<f32>(0.60, 0.62, 0.62) * fall, horizon * 1.6 + vec3<f32>(0.05));
+    var foam_rgb = mix(rgb, white, foam * 0.35);
     foam_rgb = mix(foam_rgb, min(vec3<f32>(0.40, 0.43, 0.42) * fall, horizon * 1.6), glint * 0.30);
     let alpha = smoothstep(-0.02, mix(opaque_depth, 0.162, fitted), depth)
         * mix(0.82, 0.97, smoothstep(0.0, 1.5, d));

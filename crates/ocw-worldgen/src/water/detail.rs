@@ -26,7 +26,13 @@ pub enum Skip {
     Geometry,
     Budget,
     Transition,
+    /// The water would stand on a wall above the ground beside it.
+    Raised,
 }
+
+/// A pond's surface stands at most this far above the ground at its shore.
+/// A bank up to there reads as the dam of a pond on a slope.
+pub const MAX_POND_RAISED_M: f64 = 1.0;
 
 /// Why a stretch of a stream keeps its plain ribbon.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -60,6 +66,11 @@ pub struct Report {
     pub list: Vec<PlainRun>,
     /// Ponds left to the grid, by reason.
     pub plain_ponds: BTreeMap<String, usize>,
+    /// Ponds left to the grid since they stand too high above the ground
+    /// beside them: id, metres and place.
+    pub raised_ponds: Vec<(i64, f64, Point)>,
+    /// Plain pieces under 25 m between two runs of a stream, by reason.
+    pub breaks: BTreeMap<Plain, usize>,
     pub retained: BTreeMap<Skip, usize>,
     pub bytes: usize,
 }
@@ -101,12 +112,17 @@ impl Report {
             .map(|(why, m)| format!("{why:?} {:.1} km", m / 1000.))
             .collect();
         format!(
-            "water detail: {:.1} of {:.1} km of streams have a bed ({:.1} %); plain: {}; ponds left to the grid: {:?}",
+            "water detail: {:.1} of {:.1} km of streams have a bed ({:.1} %); plain: {}; short breaks inside streams: {:?}; ponds left to the grid: {:?}, on a wall above the ground: {:?}",
             self.detailed_m / 1000.,
             (self.detailed_m + plain) / 1000.,
             100. * self.detailed_m / (self.detailed_m + plain).max(1.),
             by.join(", "),
-            self.plain_ponds
+            self.breaks,
+            self.plain_ponds,
+            self.raised_ponds
+                .iter()
+                .map(|p| (p.0, (p.1 * 10.).round() / 10.))
+                .collect::<Vec<_>>()
         )
     }
 }
@@ -315,6 +331,20 @@ impl<'a> Grid<'a> {
         Ok(())
     }
 
+    /// How far a pond's surface stands above the ground at its shore, at
+    /// most, and where.
+    fn raised(&self, p: &Pond) -> (f64, Point) {
+        p.vertices
+            .iter()
+            .filter(|v| v.shore_m == 0.)
+            .filter_map(|v| {
+                let h = self.pkg.surface_height(v.point[0], v.point[1])?;
+                Some((p.level - h, v.point))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap_or((0., p.vertices[0].point))
+    }
+
     fn pond(&self, p: &Pond) -> Result<WaterTile, Skip> {
         let triangles: Vec<_> = p
             .triangles
@@ -334,7 +364,11 @@ impl<'a> Grid<'a> {
                 }),
             })
             .collect();
-        cells::build(self, &triangles, Some(p.level))
+        let tile = cells::build(self, &triangles, Some(p.level))?;
+        if self.raised(p).0 > MAX_POND_RAISED_M {
+            return Err(Skip::Raised);
+        }
+        Ok(tile)
     }
 }
 
@@ -434,12 +468,20 @@ impl Plan {
                 }
                 result.map(|_| ())
             };
+            let mut raised = Vec::new();
             for p in by_tile.get(&key).into_iter().flatten() {
-                let _ = add(g.pond(p));
+                if add(g.pond(p)) == Err(Skip::Raised) {
+                    let (over, at) = g.raised(p);
+                    raised.push((p.id, over, at));
+                }
             }
-            let mut left = Vec::new();
+            let (mut left, mut breaks) = (Vec::new(), BTreeMap::new());
             if let Some(lines) = lines {
-                left = self.streams.add_runs(&g, lines, add);
+                (left, breaks) = self.streams.add_runs(&g, lines, add);
+            }
+            report.raised_ponds.append(&mut raised);
+            for (why, n) in breaks {
+                *report.breaks.entry(why).or_default() += n;
             }
             for (run, detailed) in left {
                 if detailed {

@@ -157,7 +157,7 @@ fn a_protected_corner_is_fixed_and_a_culvert_has_no_open_surface() {
 #[test]
 fn conflicting_or_missing_elevations_do_not_make_a_buried_stream() {
     let d = &[0., 2., 4., 6., 8.];
-    let fit = |h: &[f64]| downhill(h, d, [None, None], false);
+    let fit = |h: &[f64]| downhill(h, d, [None, None], false, &|_| f64::INFINITY);
     let y = fit(&[11., 10.4, 10.8, 10.4, 10.]).unwrap();
     assert_eq!(y[0], 11.);
     assert_eq!(y[4], 10.);
@@ -177,6 +177,31 @@ fn conflicting_or_missing_elevations_do_not_make_a_buried_stream() {
     assert!(fit.skipped.iter().all(|s| s.2 == Exception::MissingHeight));
 }
 
+/// The greedy profile gave up on streams that fit within the limits, and
+/// left a plain gap of 5 - 10 m in the middle of them (Ruggell, 2026-12-30).
+#[test]
+fn a_profile_is_found_whenever_one_keeps_the_limits() {
+    let d: Vec<f64> = (0..12).map(|i| f64::from(i) * 3.).collect();
+    // A bump of 1.4 m behind a slope: the level before it stays high.
+    let h = [10.8, 10.4, 10., 9.7, 9.4, 9.4, 9.4, 10.7, 9.4, 9.3, 9.2, 9.];
+    let y = downhill(&h, &d, [None, None], false, &|_| f64::INFINITY).unwrap();
+    for (i, w) in y.windows(2).enumerate() {
+        assert!(w[0] + 1e-9 >= w[1], "uphill at {i}: {y:?}");
+        assert!(w[0] - w[1] <= 0.9 + 1e-9, "steep at {i}: {y:?}");
+    }
+    assert!(y.iter().zip(h).all(|(y, h)| (y - h).abs() <= 0.75 + 1e-9));
+    // Not above the cap, and refused where the cap leaves no way.
+    let low = downhill(&h, &d, [None, None], false, &|i| {
+        if i == 3 { 9.98 } else { 99. }
+    })
+    .unwrap();
+    assert!(low[3] <= 9.98);
+    let none = downhill(&h, &d, [None, None], false, &|i| {
+        if i == 3 { 9.5 } else { 99. }
+    });
+    assert_eq!(none, Err(Exception::TooDeep));
+}
+
 #[test]
 fn a_mapped_fall_permits_a_drop_only_on_the_first_span() {
     let y = downhill(
@@ -184,6 +209,7 @@ fn a_mapped_fall_permits_a_drop_only_on_the_first_span() {
         &[0., 1., 2., 3.],
         [None, None],
         true,
+        &|_| f64::INFINITY,
     )
     .unwrap();
     assert_eq!(y, [20., 11., 11., 10.8]);
@@ -192,7 +218,8 @@ fn a_mapped_fall_permits_a_drop_only_on_the_first_span() {
             &[20., 19., 11., 10.8],
             &[0., 1., 2., 3.],
             [None, None],
-            true
+            true,
+            &|_| f64::INFINITY,
         ),
         Err(Exception::TooDeep)
     );

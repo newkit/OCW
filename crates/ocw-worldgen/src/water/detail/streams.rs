@@ -19,6 +19,14 @@ pub const MIN_RUN_M: f64 = 50.;
 pub const MIN_END_RUN_M: f64 = 25.;
 /// So near to the end of a reach a run counts as reaching it.
 const NATURAL_END_M: f64 = 12.;
+/// A plain piece between two runs shorter than this is a break the rider
+/// sees; the build counts them by reason.
+const SHORT_BREAK_M: f64 = 25.;
+/// A stream's surface stands at most this far above the ground at its lower
+/// shore: on a cross slope it lies in the slope, not on a wall above it.
+pub const MAX_RAISED_M: f64 = 0.5;
+/// The steepest crossfall of the row that meets the plain ribbon.
+const MAX_CROSSFALL: f64 = 1.;
 
 type Key = [u32; 4];
 
@@ -223,14 +231,16 @@ impl Sources {
     }
 
     /// Adds the runs of every line and returns each span's stretch with
-    /// whether it got a bed, else the reason why it stays plain.
+    /// whether it got a bed, else the reason why it stays plain; and the
+    /// short breaks between two runs of a stream by their first reason.
     pub(super) fn add_runs(
         &self,
         g: &Grid,
         lines: &[WaterLine],
         mut add: impl FnMut(Result<WaterTile, Skip>) -> Result<(), Skip>,
-    ) -> Vec<(PlainRun, bool)> {
+    ) -> (Vec<(PlainRun, bool)>, BTreeMap<Plain, usize>) {
         let mut out = Vec::new();
+        let mut breaks = BTreeMap::new();
         for (id, line) in lines.iter().enumerate() {
             // The wide rivers have a surface of their own.
             if f64::from(line.width_m) >= crate::landuse::SURFACE_MIN_WIDTH_M {
@@ -321,6 +331,9 @@ impl Sources {
                     });
                     if let Some(hi) = done {
                         state[lo..hi].fill(Ok(()));
+                        if hi < j {
+                            state[hi] = Err(Plain::Rejected(why));
+                        }
                         lo = hi + 1;
                     } else {
                         state[lo] = Err(Plain::Rejected(why));
@@ -330,6 +343,21 @@ impl Sources {
                 }
                 if let Some(why) = refused {
                     let _ = add(Err(why));
+                }
+            }
+            let length = |i: usize| {
+                DVec2::from(centre(line.points[i])).distance(centre(line.points[i + 1]).into())
+            };
+            let mut at = 0;
+            for part in state.chunk_by(|a, b| a.is_ok() == b.is_ok()) {
+                let (from, to) = (at, at + part.len());
+                at = to;
+                if let Err(why) = part[0]
+                    && from > 0
+                    && to < state.len()
+                    && (from..to).map(length).sum::<f64>() < SHORT_BREAK_M
+                {
+                    *breaks.entry(why).or_default() += 1;
                 }
             }
             for (w, state) in line.points.windows(2).zip(state) {
@@ -345,7 +373,7 @@ impl Sources {
                 ));
             }
         }
-        out
+        (out, breaks)
     }
 }
 
@@ -402,6 +430,10 @@ fn join(g: &Grid, old: [[f32; 3]; 3], station: f64) -> Result<Row, Skip> {
         // in dry triangle diagonals across a rolling hillside.
         s.bed = h - 0.02;
     }
+    // The ribbon climbs a rock wall here: no place to run out.
+    if (samples[1].level - samples[3].level).abs() > MAX_CROSSFALL * edge.length() {
+        return Err(Skip::Transition);
+    }
     samples[2].bed = samples[2].level - 0.35;
     for (bank, edge) in [(0, 1), (4, 3)] {
         let p = samples[bank].p;
@@ -409,6 +441,12 @@ fn join(g: &Grid, old: [[f32; 3]; 3], station: f64) -> Result<Row, Skip> {
         samples[bank].bed = g.pkg.surface_height(p.x, p.y).ok_or(Skip::Border)? - 0.02;
     }
     Ok(samples)
+}
+
+/// How much of the bed shows `at` metres into a run of `length` metres.
+fn taper(at: f64, length: f64) -> f64 {
+    let t = (at.min(length - at) / f64::from(TAPER_M)).min(1.);
+    t * t * (3. - 2. * t)
 }
 
 fn channel(
@@ -426,23 +464,34 @@ fn channel(
     let begin = r.sections.partition_point(|s| s.distance_m <= from + 1.5);
     let finish = r.sections.partition_point(|s| s.distance_m < to - 1.5);
     let middle = &r.sections[begin..finish];
+    let ground = |[x, z]: [f64; 2]| g.pkg.surface_height(x, z).ok_or(Skip::Border);
     let mut raw = vec![start[2].level];
     let mut distance = vec![0.];
+    // On a cross slope the lower bank must not become a wall.
+    let mut cap = vec![f64::INFINITY];
     for s in middle {
-        let [x, z] = s.centre;
-        let h = g.pkg.surface_height(x, z).ok_or(Skip::Border)? - INSET_M;
+        let h = ground(s.centre)? - INSET_M;
         raw.push(s.level.clamp(h - 0.1, h + 0.1));
         distance.push(s.distance_m - from);
+        let sides = [ground(s.at(-s.half_width))?, ground(s.at(s.half_width))?];
+        // Off the last row the shore still lies on the ground.
+        let share = taper(s.distance_m - from, to - from);
+        cap.push(sides[0].min(sides[1]) + MAX_RAISED_M / share.max(0.01));
     }
     raw.push(end[2].level);
     distance.push(to - from);
-    let levels = downhill(&raw, &distance, [None, None], false).map_err(|_| Skip::Transition)?;
+    let fit = |cap: &dyn Fn(usize) -> f64| downhill(&raw, &distance, [None, None], false, cap);
+    let levels = fit(&|i| cap[i]).map_err(|_| {
+        if fit(&|_| f64::INFINITY).is_ok() {
+            Skip::Raised
+        } else {
+            Skip::Transition
+        }
+    })?;
     let mut rows = vec![start];
     for (i, &section) in middle.iter().enumerate() {
         // Off the last row the bed deepens and the banks rise gradually.
-        let near = distance[i + 1].min(to - from - distance[i + 1]);
-        let t = (near / f64::from(TAPER_M)).min(1.);
-        let share = t * t * (3. - 2. * t);
+        let share = taper(distance[i + 1], to - from);
         let mut s = section;
         s.level = levels[i + 1];
         let slope = (levels[i] - levels[i + 2]) / (distance[i + 2] - distance[i]);

@@ -1044,7 +1044,7 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                             {
                                 continue;
                             }
-                            if ctx.solid.top_at(x, z).is_some() || ctx.ground.wet(x, z) {
+                            if ctx.solid.top_at(x, z).is_some() {
                                 continue;
                             }
                             if matches!(
@@ -1062,6 +1062,11 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                             // Patches lie beyond the shoulder (their rims
                             // would bend over its edge).
                             if kind.patch() && dist - 1.2 * size < sh.width {
+                                continue;
+                            }
+                            // Nor does a patch's rim lap over the water.
+                            let rim = if kind.patch() { 1.2 * size } else { 0.0 };
+                            if ctx.ground.wet(x, z, rim) {
                                 continue;
                             }
                             let yaw = h01(qx, qz, seed(slot, 4)) * std::f32::consts::TAU;

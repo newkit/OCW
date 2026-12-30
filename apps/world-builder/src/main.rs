@@ -5044,7 +5044,8 @@ fn package(args: PackageArgs) {
 }
 
 /// Every stretch of a stream that `package --water-detail` left plain, with
-/// its place, length and reason: `OUT.water-detail.tsv` beside the package.
+/// its place, length and reason, and the ponds left to the grid because they
+/// stand above the ground: `OUT.water-detail.tsv` beside the package.
 fn water_detail_list(
     pkg: &ocw_world::WorldPackage,
     r: &ocw_worldgen::water::detail::Report,
@@ -5060,6 +5061,13 @@ fn water_detail_list(
             text,
             "{way}\t{:?}\t{:.0}\t{lat:.5}\t{lon:.5}",
             p.why, p.length_m
+        );
+    }
+    for &(id, over, at) in &r.raised_ponds {
+        let (lat, lon) = proj.unproject(at);
+        let _ = writeln!(
+            text,
+            "{id}\tpond {over:.1} m above the ground\t0\t{lat:.5}\t{lon:.5}"
         );
     }
     let path = out.with_extension("water-detail.tsv");

@@ -279,7 +279,7 @@ impl Network {
         survey: &Survey<'_>,
     ) -> Result<(Vec<Section>, Vec<bool>), Exception> {
         let radius = half + MARGIN_M;
-        let levels = downhill(raw, station, ends, fall)?;
+        let levels = downhill(raw, station, ends, fall, &|_| f64::INFINITY)?;
         let mut sections = Vec::with_capacity(path.len());
         for (i, &centre) in path.iter().enumerate() {
             let incoming = centre - path[i.saturating_sub(1)];
@@ -319,11 +319,17 @@ impl Network {
     }
 }
 
+/// The levels of a stream over its stations: never uphill, no steeper than
+/// [`MAX_GRADE`], within [`MAX_ADJUSTMENT_M`] of the ground and nowhere
+/// above `cap`. Finds a profile whenever there is one: what the rest of the
+/// stream still needs bounds each level, so one bump never breaks a run
+/// that could go on through it.
 pub(super) fn downhill(
     raw: &[f64],
     distance: &[f64],
     ends: [Option<f64>; 2],
     fall: bool,
+    cap: &dyn Fn(usize) -> f64,
 ) -> Result<Vec<f64>, Exception> {
     let last = raw.len() - 1;
     let top = ends[0].unwrap_or(raw[0]);
@@ -337,27 +343,38 @@ pub(super) fn downhill(
     if !fall && top - bottom > MAX_GRADE * (distance[last] - distance[0]) {
         return Err(Exception::TooSteep);
     }
-    let mut fitted = vec![top];
-    for (i, h) in super::non_increasing(&raw[1..last]).into_iter().enumerate() {
-        // Stay within reach of both fixed endpoints. Only a drop just
-        // downstream of a mapped fall can exceed the grade limit.
-        let prev = fitted[i];
-        let floor = if i == 0 && fall {
-            bottom
-        } else {
-            (prev - MAX_GRADE * (distance[i + 1] - distance[i])).max(bottom)
-        };
-        let ceiling = prev.min(bottom + MAX_GRADE * (distance[last] - distance[i + 1]));
-        fitted.push(h.max(floor).min(ceiling));
-    }
-    fitted.push(bottom);
-    if fitted
-        .iter()
-        .zip(raw)
-        .any(|(y, x)| (y - x).abs() > MAX_ADJUSTMENT_M)
-    {
+    if (top - raw[0]).abs().max((bottom - raw[last]).abs()) > MAX_ADJUSTMENT_M {
         return Err(Exception::TooDeep);
     }
+    // Only a drop just downstream of a mapped fall can exceed the grade.
+    let drop = |i: usize| {
+        if i == 0 && fall {
+            f64::INFINITY
+        } else {
+            MAX_GRADE * (distance[i + 1] - distance[i])
+        }
+    };
+    let mut wanted = vec![top];
+    let mut range = vec![[top; 2]];
+    for (i, &h) in raw.iter().enumerate().take(last).skip(1) {
+        wanted.push(h.min(cap(i)));
+        range.push([h - MAX_ADJUSTMENT_M, (h + MAX_ADJUSTMENT_M).min(cap(i))]);
+    }
+    range.push([bottom; 2]);
+    for i in (0..last).rev() {
+        let [low, high] = range[i + 1];
+        range[i][0] = range[i][0].max(low);
+        range[i][1] = range[i][1].min(high + drop(i));
+        if range[i][0] > range[i][1] + 1e-9 {
+            return Err(Exception::TooDeep);
+        }
+    }
+    let mut fitted = vec![top];
+    for (i, h) in super::non_increasing(&wanted[1..]).into_iter().enumerate() {
+        let (prev, [low, high]) = (fitted[i], range[i + 1]);
+        fitted.push(h.max(low).max(prev - drop(i)).min(high).min(prev));
+    }
+    fitted.push(bottom);
     Ok(fitted)
 }
 
