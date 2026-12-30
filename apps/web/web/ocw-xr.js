@@ -133,7 +133,7 @@
     pending: new Map(), queued: new Map(), nextId: 1,
     t0: 0, lastWork: 0, frames: 0, copy: "", copies: 0, insidePresents: 0, outsidePresents: 0, error: "",
     testFbo: null, workMs: [],
-    beacon: {sent: 0, last: "", error: "", timer: null}, pairTimer: null, pairClose: 0, pairDone: false, placeTimer: null,
+    beacon: {sent: 0, last: "", error: "", timer: null}, pairTimer: null, pairClose: 0, pairedCode: null, placeTimer: null,
     level: null, pads: 0,
     shots: {sent: 0, error: "", bytes: 0, next: 0, now: false, last: null},
     // The copy's GL objects (the canvas's texture, the triangle's program)
@@ -185,6 +185,7 @@
   // How long the bridge's panel says "paired" before it closes, and how
   // often the buttons' place is looked at (ms).
   const PAIRED_MS = 2000, PLACE_MS = 250;
+  const PAIR_HELP = "Desktop: Settings → Devices → Trainer → Share with a browser shows the code.";
   // The left-eye pictures over the bridge: the first after FIRST_SHOT_MS,
   // then every SHOT_MS; at most SHOT_B64 characters of base64 (the
   // bridge's report is at most 16 KB with its JSON).
@@ -281,7 +282,9 @@
     if (n.hidden) return;
     n.style.bottom = "auto";
     n.style.transform = "none";
-    if (!screen.placeNote(n)) for (const k of ["left", "top", "bottom", "transform", "maxWidth"]) n.style[k] = "";
+    // On the narrowest phones the note fits between the chevrons if it wraps.
+    if (screen.placeNote(n) || screen.placeNote(n, null, 176)) return;
+    for (const k of ["left", "top", "bottom", "transform", "maxWidth"]) n.style[k] = "";
   }
 
   // The sensor bridge's button beside Enter VR: opens and closes the panel,
@@ -295,17 +298,23 @@
     b.hidden = true;
     b.textContent = "Pair trainer";
     b.title = "Trainer from the desktop app";
+    b.setAttribute("aria-controls", "ocw-xr-pair");
+    b.setAttribute("aria-expanded", "false");
     b.onclick = () => openPair(pairPanel().hidden);
     doc.body.appendChild(b);
     return b;
   }
 
-  function openPair(on) {
+  function setPairOpen(on) {
     pairPanel().hidden = !on;
     st.pairClose = 0;
-    const b = pairButton();
-    if (b.setAttribute) b.setAttribute("aria-expanded", String(on));
+    pairButton().setAttribute("aria-expanded", String(on));
+  }
+
+  function openPair(on) {
+    setPairOpen(on);
     place();
+    if (on && pairPanel().style.visibility === "hidden") return setPairOpen(false);
     const to = doc.getElementById(on ? "ocw-xr-code" : "ocw-canvas");
     if (to && to.focus) to.focus();
   }
@@ -321,11 +330,13 @@
     p.innerHTML =
       '<header><label for="ocw-xr-code">Trainer from the desktop app</label>' +
       '<button type="button" id="ocw-xr-pair-hide" aria-label="Close">×</button></header>' +
-      '<div class="row"><input id="ocw-xr-code" autocomplete="off" autocapitalize="characters" spellcheck="false"' +
+      '<div class="row"><input id="ocw-xr-code" aria-describedby="ocw-xr-pair-state" autocomplete="off" autocapitalize="characters" spellcheck="false"' +
       ' placeholder="code, e.g. 7K2M-Q9XP-4DA" maxlength="20"><button type="submit">Pair</button></div>' +
-      '<div id="ocw-xr-pair-state">Desktop: Settings → Devices → Trainer → Share with a browser shows the code.</div>';
+      '<div id="ocw-xr-pair-state">' + PAIR_HELP + '</div>';
     p.onsubmit = (e) => { e.preventDefault(); pair(doc.getElementById("ocw-xr-code").value); };
-    p.onkeydown = (e) => { if (e.key === "Escape") openPair(false); };
+    p.onkeydown = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); openPair(false); }
+    };
     doc.body.appendChild(p);
     const x = doc.getElementById("ocw-xr-pair-hide");
     if (x) x.onclick = () => openPair(false);
@@ -342,23 +353,26 @@
     const b = j && j.bridge;
     const line = doc.getElementById("ocw-xr-pair-state");
     if (!line || !b) return b;
-    if (b.supported === false) {
-      line.textContent = "This browser has no WebTransport: the sensor bridge cannot work here (virtual power instead).";
-      line.className = "error";
-    } else if (b.code) {
-      const w = j.rider_power_w != null ? ` · ${Math.round(j.rider_power_w)} W` : "";
-      line.textContent = `Bridge ${b.code}: ${b.state || "…"}${b.paired ? w : ""}`;
-      line.className = b.paired ? "ok" : "";
-      const show = pairButton();
-      const label = b.paired ? "Trainer ●" + w.replace(" ·", "") : "Pairing …";
-      if (show.textContent !== label) show.textContent = label;
-      show.className = b.paired ? show.className.replace(/ ?\bok\b|$/, " ok") : show.className.replace(/ ?\bok\b/, "");
-      // Paired: the panel closes by itself after a moment, once.
-      if (b.paired && !st.pairDone && !pairPanel().hidden) {
-        if (!st.pairClose) st.pairClose = performance.now() + PAIRED_MS;
-        else if (performance.now() >= st.pairClose) { st.pairDone = true; openPair(false); }
-      }
+    const show = pairButton(), supported = b.supported !== false;
+    const paired = supported && b.code && b.paired ? b.code : null;
+    const watts = paired && j.rider_power_w != null ? `${Math.round(j.rider_power_w)} W` : "";
+    const detail = !supported ? "This browser has no WebTransport: the sensor bridge cannot work here (virtual power instead)."
+      : b.code ? `Bridge ${b.code}: ${b.state || "…"}` + (watts ? " · " + watts : "") : PAIR_HELP;
+    const label = paired ? "Trainer ●" + (watts ? " " + watts : "") : supported && b.code ? "Pairing …" : "Pair trainer";
+    if (line.textContent !== detail) line.textContent = detail;
+    line.className = !supported ? "error" : paired ? "ok" : "";
+    if (show.textContent !== label) {
+      show.textContent = label;
+      if (!st.session) place();
     }
+    show.classList.toggle("ok", !!paired);
+    // Close only for a new connection made while the panel was open.
+    // A disconnect cancels the timer. Looking at a saved trainer leaves it open.
+    if (paired !== st.pairedCode) {
+      st.pairedCode = paired;
+      st.pairClose = paired && !pairPanel().hidden ? performance.now() + PAIRED_MS : 0;
+    }
+    if (st.pairClose && performance.now() >= st.pairClose) openPair(false);
     return b;
   }
 
@@ -408,7 +422,7 @@
 
   async function offer(app) {
     st.app = app;
-    const {button} = ui();
+    const {button, note: n} = ui();
     const why = blocker();
     let ok = false;
     if (!why) {
@@ -420,12 +434,12 @@
     if (ok) gate();
     // The bridge's button: with a headset (and in the test's emulator).
     pairButton().hidden = !ok;
-    pairPanel().hidden = true;
+    setPairOpen(false);
     if (!st.pairTimer) st.pairTimer = setInterval(pairState, 1000);
     pairState();
     note(ok ? "" : st.why, false);
     if (!st.placeTimer && root.ocwScreen) {
-      st.placeTimer = setInterval(() => { if (!st.session) place(); }, PLACE_MS);
+      st.placeTimer = setInterval(() => { if (!st.session && (!button.hidden || !n.hidden)) place(); }, PLACE_MS);
       root.addEventListener("ocw-junction", place);
       root.addEventListener("resize", place);
     }
@@ -712,7 +726,7 @@
       askFrame(session);
       step("first frame asked", session);
       watchFirstFrame(session);
-      pairPanel().hidden = true;
+      setPairOpen(false);
       st.beacon.timer = setInterval(() => report("periodic"), BEACON_MS);
       st.health.statusAt = performance.now();
       st.statusTimer = setInterval(statusLine, STATUS_MS);

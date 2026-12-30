@@ -25,7 +25,7 @@ apps/web/src/junction_box.rs does. With --app it is the app itself (the Hills
 ride, `dev.junction N`): the arrows are where the app draws them, and a real
 tap on each of 2 to 6 changes the choice.
 
-The VR page (?xr=1, spec 14I *Enter VR is always there*), on the same screens
+The VR page (?xr=1, spec 14I *Enter VR at junctions*), on the same screens
 and a headset's flat browser windows: Enter VR and the bridge's button show
 and take the press all over themselves, riding, at a junction, with the log or
 the Devices panel open, and touch neither the choice nor the numbers, the navi,
@@ -165,7 +165,7 @@ BOX = """(s) => { const e = document.querySelector(s); if (!e) return null;
   const r = e.getBoundingClientRect(); return [getComputedStyle(e).visibility, r.left, r.top, r.right, r.bottom]; }"""
 
 
-# Enter VR on the VR page (spec 14I *Enter VR is always there*): what is
+# Enter VR on the VR page (spec 14I *Enter VR at junctions*): what is
 # wrong with it now ([]: it can be pressed all over and touches nothing of
 # the ride), its box and the bridge's button's. `more`: boxes to keep off.
 ENTER = """(more) => {
@@ -241,7 +241,7 @@ class Page(http.server.SimpleHTTPRequestHandler):
         elif name.endswith(".wasm"):
             body, kind = "", "application/wasm"
         elif name == "config.json":
-            body, kind = '{"channel": "dev"}', "application/json"
+            body, kind = '{"channel": "dev", "server": "", "signin": ""}', "application/json"
         if body is None:
             return super().do_GET()
         self.send_response(200)
@@ -262,6 +262,16 @@ def load(name, file):
     return mod
 
 
+def wait_app(pg, read, seconds=60):
+    """Keep the first matching frame. A second read may see a later frame."""
+    end = time.monotonic() + seconds
+    while True:
+        value = read()
+        if value or time.monotonic() >= end:
+            return value
+        pg.wait_for_timeout(100)
+
+
 class Run:
     def __init__(self, a):
         self.a, self.bad, self.n = a, [], 0
@@ -280,6 +290,8 @@ class Run:
             device_scale_factor=1, is_mobile=touch, has_touch=touch,
             **({"user_agent": IPHONE if engine == "webkit" else ANDROID} if touch else {}))
         ctx.set_default_timeout(120000 if self.a.app else 20000)
+        # A local, signed-out ride, even with a preview build's config.
+        ctx.route("**/*", lambda r: r.continue_() if r.request.url.startswith(self.root) else r.abort())
         if block:
             ctx.route("**/ocw-junction.js", lambda r: r.fulfill(status=200, content_type="text/javascript", body=""))
         pg = ctx.new_page()
@@ -287,13 +299,17 @@ class Run:
             pg.add_init_script(HEADSET)
         self.said = []
         pg.on("console", lambda m: self.said.append(m.text[:300]))
-        q = "route=hills&bots=2&gpu=webgl2&quality=low&touch=" + ("on" if touch else "auto") + ("&xr=1&xrwarm=0" if vr else "")
+        q = "route=hills&bots=2&gpu=webgl2&quality=low&auth=off&touch=" + ("on" if touch else "auto") + ("&xr=1&xrwarm=0" if vr else "")
         pg.goto(f"{self.root}?{q}&safe-insets=" + ",".join(map(str, insets)))
         try:
-            pg.wait_for_function("window.ocw && document.getElementById('ocw-status').hidden")
+            # A software renderer may still be compiling the initial shaders
+            # at 120 s. Allow it the same start limit as test-web-xr.py.
+            pg.wait_for_function("window.ocw && document.getElementById('ocw-status').hidden",
+                                 timeout=300000 if self.a.app and self.a.software else None)
         except Exception:
             text = pg.evaluate("document.getElementById('ocw-status').innerText")
             print(f"{engine} {screen}: the page did not start: {text}", *self.said[-12:], sep="\n")
+            ctx.close()
             raise
         return ctx, pg
 
@@ -363,6 +379,38 @@ class Run:
         self.until(pg, "() => ocwJunction.top === null")
         left = pg.evaluate("document.querySelectorAll('[data-junction-aside]').length")
         self.check(f"{what}: a silent app holds nothing back", held > 0 and left == 0, (held, left))
+        # A long frame can delay the timer by several seconds too. Replay
+        # its first overdue tick just before the app reports the next frame.
+        slow = pg.evaluate("""async b => {
+          const interval = window.setInterval, old = performance.now() - 2000;
+          let tick;
+          try {
+            window.setInterval = (f, ms) => { tick ||= f; return interval(f, ms); };
+            performance.now = () => old;
+            ocwJunction(JSON.stringify(b));
+          } finally {
+            window.setInterval = interval;
+            delete performance.now;
+          }
+          tick();
+          const during = ocwJunction.top;
+          ocwJunction(JSON.stringify(b));
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          const after = ocwJunction.top;
+          try {
+            Object.defineProperty(document, "hidden", {configurable: true, value: true});
+            performance.now = () => old;
+            ocwJunction(JSON.stringify(b));
+            delete performance.now;
+            tick();
+            return [during, after, ocwJunction.top];
+          } finally {
+            delete document.hidden;
+            delete performance.now;
+          }
+        }""", b)
+        self.check(f"{what}: a slow frame keeps the choice clear", slow[:2] == [b[1], b[1]], slow)
+        self.check(f"{what}: a hidden app releases the choice without another frame", slow[2] is None, slow)
         ctx.close()
 
     def devices_panel(self, pg, what, v, insets):
@@ -397,8 +445,125 @@ class Run:
         self.until(pg, "(n) => window.__asked > n", before)
         self.check(f"{what}: a press on Enter VR asks the headset", pg.evaluate("window.__asked") == before + 1)
 
+    def vr_overlays(self, pg, what, size):
+        """A narrow display during warm-up, then the rider's own overlays.
+        No room beside a menu: the two buttons may wait until it closes."""
+        pg.evaluate("""() => {
+          const b = document.getElementById("ocw-xr-enter");
+          b.disabled = true;
+          b.textContent = "Preparing the headset view … (128)";
+          window.dispatchEvent(new Event("resize"));
+        }""")
+        warming = pg.evaluate(ENTER)
+        self.check(f"{what}: the warm-up message fits beside the ride",
+                   warming.get("preparing") and not warming["bad"] and "pair" in warming, warming)
+        pg.evaluate("""() => {
+          const b = document.getElementById("ocw-xr-enter");
+          b.disabled = false;
+          b.textContent = "Enter VR";
+          window.dispatchEvent(new Event("resize"));
+        }""")
+        home = pg.evaluate(ENTER)["enter"]
+        width, height = size
+        menu_w = min(560, width - 28)
+        row = [(width - menu_w) // 2, 40, menu_w, height - 80]
+        for name, rect in [("menu", row), ("console", [0, 0, width, 324]), ("Devices panel", None)]:
+            box = pg.evaluate("""([name, row]) => {
+              window.ocw = {...window.ocw,
+                menu: () => JSON.stringify({open: name === "menu", rows: [row]}),
+                consoleState: () => JSON.stringify({open: name === "console"})};
+              const devices = document.getElementById("ocw-devices");
+              if (name === "Devices panel") document.getElementById("ocw-devices-show").click();
+              window.dispatchEvent(new Event("resize"));
+              const r = devices.getBoundingClientRect();
+              return [r.left, r.top, r.width, r.height];
+            }""", [name, row])
+            got = pg.evaluate(ENTER, {name: rect or box})
+            hidden = pg.evaluate("""() => ["ocw-xr-enter", "ocw-xr-pair-show"].every(
+              id => getComputedStyle(document.getElementById(id)).visibility === "hidden")""")
+            if rect is None:
+                self.check(f"{what}: the Devices panel opened", box[2] > 0 and box[3] > 0, box)
+            self.check(f"{what}: no VR button covers the {name}",
+                       (hidden and width < 1000) or (not got["bad"] and "pair" in got), got)
+            pg.evaluate("""() => {
+              window.ocw = {...window.ocw, menu: () => "{}", consoleState: () => "{}"};
+              document.getElementById("ocw-devices-hide").click();
+              window.dispatchEvent(new Event("resize"));
+            }""")
+            back = self.enter(pg, f"{what}, after the {name}")
+            self.check(f"{what}: Enter VR returns to its place after the {name}", back["enter"] == home, (home, back))
+        if width == 320:
+            # A phone control, its note and another button under it. A
+            # tight fit must never put Enter VR on a button of the page.
+            controls = {"control": [236, 85, 48, 48], "note": [12, 141, 296, 120],
+                        "toggle": [236, 269, 48, 48], "reset": [119, 269, 109, 48]}
+            pg.evaluate("""(controls) => {
+              for (const [name, [x, y, w, h]] of Object.entries(controls)) {
+                const e = document.createElement("button");
+                e.setAttribute("data-ride-control", "");
+                e.className = "mock-control";
+                e.textContent = name;
+                Object.assign(e.style, {position: "fixed", left: x+"px", top: y+"px", width: w+"px", height: h+"px"});
+                document.body.append(e);
+              }
+              window.dispatchEvent(new Event("resize"));
+            }""", controls)
+            self.enter(pg, f"{what}, phone controls open", controls)
+            pg.evaluate("""() => {
+              document.querySelectorAll(".mock-control").forEach(e => e.remove());
+              window.dispatchEvent(new Event("resize"));
+            }""")
+
+    def vr_trainer(self, pg, what):
+        """Type a code in the real form. A made-up bridge reports four
+        digits of power to exercise the button's width on a small phone."""
+        pg.evaluate("""async () => {
+          window.__bridge = {supported: true, code: null, paired: false};
+          await ocwXr.offer({...window.ocw,
+            devices: () => JSON.stringify({bridge: __bridge, rider_power_w: 1050}),
+            console: (line) => {
+              if (line === "bridge.pair TEST") Object.assign(__bridge, {code: "TEST", paired: true});
+            }});
+        }""")
+        pg.click("#ocw-xr-pair-show")
+        pg.fill("#ocw-xr-code", "TEST")
+        pg.click("#ocw-xr-pair button[type=submit]")
+        self.until(pg, "() => document.getElementById('ocw-xr-pair').hidden")
+        self.check(f"{what}: a new connection closes the panel and shows the power",
+                   pg.evaluate("""() => document.getElementById("ocw-xr-pair-show").textContent === "Trainer ● 1050 W"
+                     && document.getElementById("ocw-xr-pair-show").getAttribute("aria-expanded") === 'false'"""))
+        self.enter(pg, f"{what}, with a trainer")
+        pg.evaluate("() => Object.assign(__bridge, {code: null, paired: false})")
+        self.until(pg, """() => document.getElementById("ocw-xr-pair-show").textContent === 'Pair trainer'""")
+        self.check(f"{what}: stopping clears the power",
+                   pg.text_content("#ocw-xr-pair-show") == "Pair trainer" and "TEST" not in pg.text_content("#ocw-xr-pair-state"))
+
+    def vr_keyboard(self, pg, what):
+        """A keyboard shortens the viewport with the code field focused.
+        Move the junction up by the same amount as the bottom edge."""
+        pg.click("#ocw-xr-pair-show")
+        for height in (430, 300):
+            dy = height - pg.viewport_size["height"]
+            pg.set_viewport_size({"width": 320, "height": height})
+            pg.evaluate("""(dy) => {
+              const b = JSON.parse(__box);
+              b[1] += dy; b[3] += dy; __box = JSON.stringify(b);
+              for (const k of ["junction_fan", "profile"]) if (__hud.hud[k]) __hud.hud[k][1] += dy;
+              ocwJunction(__box); window.dispatchEvent(new Event("resize"));
+            }""", dy)
+            pg.wait_for_timeout(400)
+            if height == 430:
+                self.enter(pg, f"{what}, keyboard open", panel=True)
+                self.check(f"{what}: the code field still takes input", pg.evaluate("""() => {
+                  const e = document.getElementById("ocw-xr-code"), r = e.getBoundingClientRect();
+                  return document.activeElement === e && document.elementFromPoint(r.x + 8, r.y + r.height / 2) === e;
+                }"""))
+            else:
+                self.check(f"{what}: no focus in a hidden form when even the buttons cannot fit",
+                           pg.evaluate("""() => !document.getElementById("ocw-xr-pair").contains(document.activeElement)"""))
+
     def vr_alone(self, browser, engine, screen):
-        size, insets, _ = VR_SCREENS[screen]
+        size = VR_SCREENS[screen][0]
         what = f"{engine} {screen} VR page"
         ctx, pg = self.page(browser, engine, screen, vr=True)
         self.until(pg, "() => { const b = document.getElementById('ocw-xr-enter'); return b && !b.hidden && !b.disabled; }")
@@ -420,11 +585,15 @@ class Run:
         self.check(f"{what}: Enter VR stays in its place at a junction", at["enter"] == rides["enter"], (rides, at))
         if self.a.shots:
             pg.screenshot(path=f"{self.a.shots}/vr-alone-{engine}-{screen}.png")
+        self.vr_overlays(pg, what, size)
         self.press(pg, f"{what}, at a junction", screen)
         # It was refused: the reason shows, clear of the choice too.
         self.until(pg, "() => !document.getElementById('ocw-xr-note').hidden")
         pg.wait_for_timeout(300)
         self.enter(pg, f"{what}, with a note")
+        note = pg.evaluate(BOX, "#ocw-xr-note")
+        self.check(f"{what}: the headset's answer is visible", note and note[0] == "visible"
+                   and 0 <= note[1] < note[3] <= size[0] and 0 <= note[2] < note[4] <= size[1], note)
         got = pg.evaluate(OVER, b)
         self.check(f"{what}: nothing is over the arrows", not got["bad"] and got["points"] > 80, got)
         # The bridge's panel: opened by its button, whole, closed again.
@@ -435,6 +604,15 @@ class Run:
         self.check(f"{what}: the trainer's panel is not over the arrows", not got["bad"], got)
         pg.click("#ocw-xr-pair-hide")
         self.enter(pg, f"{what}, the trainer's panel closed")
+        pg.click("#ocw-xr-pair-show")
+        pg.keyboard.press("Escape")
+        self.check(f"{what}: Escape closes the trainer's panel",
+                   pg.evaluate("""() => document.getElementById('ocw-xr-pair').hidden
+                     && document.getElementById('ocw-xr-pair-show').getAttribute('aria-expanded') === 'false'"""))
+        if screen in ("phone-320", "desktop"):
+            self.vr_trainer(pg, what)
+        if screen == "phone-320":
+            self.vr_keyboard(pg, what)
         # What the rider opens over the ride. (On a low or narrow screen
         # the log's text takes all of it.)
         if size[1] >= 700 and size[0] >= 600:
@@ -448,12 +626,7 @@ class Run:
         ctx, pg = self.page(browser, engine, screen, vr=True)
         ask = lambda n: json.loads(pg.evaluate(f"window.ocw.{n}()") or "{}")  # noqa: E731
 
-        def until(f, seconds=60):
-            end = time.time() + seconds
-            while not f() and time.time() < end:
-                pg.wait_for_timeout(100)
-            return f()
-        self.check(f"{what}: the ride draws", until(lambda: ask("hudLayout").get("top_panel"), 180))
+        self.check(f"{what}: the ride draws", wait_app(pg, lambda: ask("hudLayout").get("top_panel"), 180))
         # (The first-ride tip has its seconds.)
         pg.wait_for_timeout(12000)
         keep = lambda: {"hud": {k: v for k, v in ask("hudLayout").items() if isinstance(v, (list, float, int)) and k != "top_right_lines"}, "map": {k: v for k, v in ask("hudMap").items()  # noqa: E731
@@ -464,7 +637,11 @@ class Run:
             pg.screenshot(path=f"{self.a.shots}/vr-{engine}-{screen}-ride.png")
         for n in (3, 2, 6):
             pg.evaluate("(n) => window.ocw.console(`dev.junction ${n}`)", n)
-            until(lambda: len(ask("hudLayout").get("junction_taps") or []) == n and pg.evaluate("window.ocwJunction.top !== null"))
+            shown = wait_app(pg, lambda: len(ask("hudLayout").get("junction_taps") or []) == n
+                             and pg.evaluate("window.ocwJunction.top !== null"))
+            self.check(f"{what}: {n} arrows show", shown, ask("hudLayout").get("junction_taps"))
+            if not shown:
+                continue
             pg.wait_for_timeout(600)
             if n == 3:
                 record.update(junction=keep(), choice=pg.evaluate("window.ocwJunction.box"))
@@ -475,7 +652,7 @@ class Run:
                 if VR_SCREENS[screen][2]:
                     pg.touchscreen.tap(x, y)
                     self.check(f"{what}: a tap on arrow {i + 1} of {n} chooses it",
-                               until(lambda: ask("hudLayout").get("junction_selected") == i, 20))
+                               wait_app(pg, lambda: ask("hudLayout").get("junction_selected") == i, 20))
         if self.a.huds:
             f = Path(self.a.huds)
             f.write_text(json.dumps({**(json.loads(f.read_text()) if f.exists() else {}), screen: record}) + "\n")
@@ -515,16 +692,11 @@ class Run:
         def hud():
             return json.loads(pg.evaluate("window.ocw.hudLayout()") or "{}")
 
-        def until(f, seconds=60):
-            end = time.time() + seconds
-            while not f() and time.time() < end:
-                pg.wait_for_timeout(100)
-            return f()
-        self.check(f"{what}: the ride draws", until(lambda: hud().get("top_panel"), 180), hud())
+        self.check(f"{what}: the ride draws", wait_app(pg, lambda: hud().get("top_panel"), 180), hud())
         for n in (3, 2, 4, 5, 6):
             pg.evaluate("(n) => window.ocw.console(`dev.junction ${n}`)", n)
-            ok = until(lambda: len(hud().get("junction_taps") or []) == n
-                       and pg.evaluate("window.ocwJunction.top !== null"))
+            ok = wait_app(pg, lambda: len(hud().get("junction_taps") or []) == n
+                          and pg.evaluate("window.ocwJunction.top !== null"))
             self.check(f"{what}: {n} arrows show", ok, hud().get("junction_taps"))
             if n == 3 and self.a.shots:
                 pg.wait_for_timeout(1500)
@@ -533,7 +705,7 @@ class Run:
             for i, (x, y) in enumerate(hud()["junction_taps"]):
                 if pg.evaluate("matchMedia('(pointer: coarse)').matches") or SCREENS[screen][2]:
                     pg.touchscreen.tap(x, y)
-                    took = until(lambda: hud().get("junction_selected") == i, 20)
+                    took = wait_app(pg, lambda: hud().get("junction_selected") == i, 20)
                     self.check(f"{what}: a tap on arrow {i + 1} of {n} chooses it", took,
                                (x, y, hud().get("junction_selected")))
             if n == 3:
@@ -545,7 +717,7 @@ class Run:
             if n == 3 and self.a.shots:
                 pg.screenshot(path=f"{self.a.shots}/app-{engine}-{screen}-everything.png")
         pg.evaluate("window.ocw.console('dev.junction off')")
-        self.check(f"{what}: all is back after it", until(
+        self.check(f"{what}: all is back after it", wait_app(pg,
             lambda: pg.evaluate("document.querySelectorAll('[data-junction-aside]').length") == 0))
         ctx.close()
 
@@ -617,6 +789,10 @@ def main():
     p.add_argument("--shots", default="")
     p.add_argument("--huds", default="", help="with --vr --app: writes the HUD's boxes there (scripts/web_vr_huds.json)")
     a = p.parse_args()
+    screens = SCREENS if a.app and not a.vr else VR_SCREENS
+    unknown = set(a.screens.split(",")) - screens.keys() if a.screens else set()
+    if unknown:
+        p.error("unknown screen(s): " + ", ".join(sorted(unknown)))
     try:
         import playwright  # noqa: F401
     except ImportError:

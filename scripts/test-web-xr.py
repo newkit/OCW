@@ -115,7 +115,7 @@ the first frame from ever being asked for; 14I *A start that hung*):
   d. `hidden`: granted behind a system dialog for longer than the limit –
      not ended, said in the log, and the ride comes when it is visible.
 
-Then Enter VR over the flat ride (14I *Enter VR is always there*;
+Then Enter VR over the flat ride (14I *Enter VR at junctions*;
 `--only enter` runs just this, with --query also on the earth map): a rider
 standing at a junction (without one there `dev.junction 3`) and one riding
 for --seconds, in a desktop window, a headset's flat browser windows and a
@@ -488,11 +488,15 @@ def enter_cases(run, cdp, url, a, iwer, base, w, h, s, checks):
     def ride(power, touch=False):
         run.ticking = False
         cdp.call("Page.navigate", {"url": f"{url}&power={power}&xrwarm=0&touch={'on' if touch else 'auto'}"})
-        run.until(lambda: run.ticking, 180)
+        if not run.until(lambda: run.ticking, STARTED_S):
+            raise RuntimeError("the VR page never started the ride")
         for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
             run.js(f"window.ocw.console({json.dumps(line)})")
-        run.until(lambda: run.page_xr().get("state") == "offered" and run.js("document.getElementById('ocw-status').hidden")
-                  and (run.json("JSON.parse(window.ocw.hudLayout() || '{}')") or {}).get("top_panel"), 240)
+        ready = run.until(lambda: run.page_xr().get("state") == "offered"
+                          and run.js("document.getElementById('ocw-status').hidden")
+                          and (run.json("JSON.parse(window.ocw.hudLayout() || '{}')") or {}).get("top_panel"), DRAWN_S)
+        if not ready:
+            raise RuntimeError("the VR page never offered the headset over the ride")
         run.wait(14.0)
 
     out = s["enter"] = {"standing": {}}
@@ -511,12 +515,14 @@ def enter_cases(run, cdp, url, a, iwer, base, w, h, s, checks):
         out["standing"][name] = looks[-1]
         bad = sorted({b for x in looks for b in x["bad"]})
         out["standing"][name]["bad"] = bad
-        checks[f"enter_vr_standing_at_a_junction_{name}"] = not bad and all(x.get("junction") and "pair" in x for x in looks)
+        checks[f"enter_vr_standing_at_a_junction_{name}"] = not bad and all(
+            x.get("junction") and not x.get("preparing") and "pair" in x for x in looks)
         s["shots"][f"enter_{name}"] = run.shot(f"{base}-enter-{name}-standing.jpg")
         run.click("ocw-xr-pair-show")
         run.wait(1.0)
         panel = look()
-        checks[f"enter_vr_beside_the_open_panel_{name}"] = not panel["bad"] and "panel" in panel
+        checks[f"enter_vr_beside_the_open_panel_{name}"] = (
+            not panel["bad"] and "panel" in panel and "pair" in panel and panel.get("junction", False))
         out["standing"][name]["with_panel"] = panel
         s["shots"][f"enter_{name}_panel"] = run.shot(f"{base}-enter-{name}-panel.jpg")
     # The press at the junction starts the session.
@@ -529,30 +535,40 @@ def enter_cases(run, cdp, url, a, iwer, base, w, h, s, checks):
     run.click("ocw-xr-enter")
     started = run.until(lambda: (run.page_xr().get("frames") or 0) > 10, ENTERED_S)
     out["pressed"] = {"at": pressed_at, "page": run.page_xr().get("state")}
-    checks["enter_vr_pressed_at_a_junction_starts_the_session"] = bool(pressed_at.get("junction")) and bool(started)
+    checks["enter_vr_pressed_at_a_junction_starts_the_session"] = (
+        not pressed_at["bad"] and not pressed_at.get("preparing") and bool(pressed_at.get("junction")) and bool(started))
     s["shots"]["enter_session"] = run.shot(f"{base}-enter-session.jpg")
     # (The emulator lays the canvas over the whole page during a session: no
     # press reaches the page's button.)
     run.js("window.ocwXr.exit()")
-    run.until(lambda: run.page_xr().get("state") == "ended", ENDED_S)
+    ended = run.until(lambda: run.page_xr().get("state") == "ended", ENDED_S)
     run.wait(2.5)
     back = out["after_the_session"] = look()
-    checks["enter_vr_there_after_the_session_and_the_panel_closed"] = not back["bad"] and "pair" in back and "panel" not in back
+    checks["enter_vr_there_after_the_session_and_the_panel_closed"] = (
+        bool(ended) and not back["bad"] and "pair" in back and "panel" not in back)
     # Riding: how much of the time it is there, and how often it moves.
     ride(200)
+    distance = "JSON.parse(window.ocw.devices() || '{}').distance_m"
+    first = run.js(distance)
     end, n, bad, places, arrows = time.time() + a.seconds, 0, {}, [], 0
     while time.time() < end:
         x = look()
         n += 1
         arrows += bool(x.get("junction"))
+        if "pair" not in x:
+            x["bad"].append("no trainer button")
+        if x.get("preparing"):
+            x["bad"].append("Enter VR is disabled")
         for b in x["bad"]:
             bad[b] = bad.get(b, 0) + 1
         if x.get("enter") and (not places or places[-1] != x["enter"][:2]):
             places.append(x["enter"][:2])
         run.wait(0.25)
-    out["riding"] = {"looks": n, "with_the_arrows": arrows, "bad": bad, "places": places}
+    last = run.js(distance)
+    out["riding"] = {"looks": n, "with_the_arrows": arrows, "bad": bad, "places": places, "distance_m": [first, last]}
+    checks["enter_vr_the_ride_moves"] = first is not None and last is not None and last > first
     checks["enter_vr_there_all_the_time_riding"] = n > 20 and not bad
-    checks["enter_vr_stays_in_its_place_riding"] = len(places) <= 2
+    checks["enter_vr_stays_in_its_place_riding"] = 1 <= len(places) <= 2
     s["shots"]["enter_riding"] = run.shot(f"{base}-enter-riding.jpg")
     cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
 
@@ -874,8 +890,9 @@ def main():
     log = open(base + ".log", "w")
     proc, cdp = tw.start_browser(a.chromium, flags, log)
     lines = []
+    headsets = "metaQuest3" if a.only else "oculusQuest1 and metaQuest3"
     s = {"url": url, "ok": False, "browser": web_browser.describe(a.chromium), "checks": {}, "memory": None,
-         "emulator": "iwer 2.7.0 (Immersive Web Emulation Runtime), oculusQuest1, stereo", "shots": {}}
+         "emulator": f"iwer 2.7.0 (Immersive Web Emulation Runtime), {headsets}, stereo", "shots": {}}
     checks = s["checks"]
     run = Run(tw, cdp, lines, a.dir)
     try:

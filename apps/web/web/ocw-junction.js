@@ -25,7 +25,7 @@
 (function () {
   "use strict";
   var MARK = "data-junction-aside", QUIET_MS = 1500, TICK_MS = 100, SCREEN = 0.98;
-  var box = null, told = "null", heard = 0, timer = 0, watch = null, due = false;
+  var box = null, told = "null", heard = 0, timer = 0, watch = null, due = false, waiting = false;
 
   // Computed colours: "rgba(r, g, b, a)" or "name(... / a)"; without an
   // alpha they are opaque ("rgb(204, 0, 0)").
@@ -90,6 +90,20 @@
     due = true;
     Promise.resolve().then(look);
   }
+  function tick() {
+    if (performance.now() - heard <= QUIET_MS) { look(); return; }
+    // A long frame can hold up this timer as well. A visible app gets
+    // one chance to draw again before we declare it stopped. A hidden
+    // tab may never get another animation frame.
+    if (document.hidden) { told = ""; set(null); return; }
+    if (waiting) return;
+    waiting = true;
+    var last = heard;
+    requestAnimationFrame(function () {
+      waiting = false;
+      if (box && heard === last) { told = ""; set(null); }
+    });
+  }
   function set(next) {
     box = next;
     window.ocwJunction.box = box;
@@ -97,9 +111,7 @@
     var up = box ? Math.max(0, Math.round(innerHeight - box[1] + 8)) : 0;
     document.documentElement.style.setProperty("--junction-bottom", up + "px");
     if (box && !timer) {
-      timer = setInterval(function () {
-        if (performance.now() - heard > QUIET_MS) { told = ""; set(null); } else look();
-      }, TICK_MS);
+      timer = setInterval(tick, TICK_MS);
       watch = new MutationObserver(soon);
       watch.observe(document.body, {childList: true, subtree: true, attributes: true,
         attributeFilter: ["hidden", "style", "class"]});
