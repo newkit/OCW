@@ -245,6 +245,20 @@ impl TreeArrays {
         Self::split(m, SPLIT_ALPHA)
     }
 
+    /// Finish the native worker's mesh after the split has read the raw
+    /// colours and feet. Only the handles and the visibility data are
+    /// needed when the result reaches the main thread.
+    pub(crate) fn for_upload(m: MeshArrays) -> Self {
+        let mut arrays = Self::of(m);
+        if !cfg!(target_arch = "wasm32") {
+            arrays.mesh.pack();
+            if let Some(thin) = &mut arrays.thin {
+                thin.pack();
+            }
+        }
+        arrays
+    }
+
     fn split(mut mesh: MeshArrays, split_alpha: bool) -> Self {
         let mut info = TreeInfo::of(&mesh);
         let mut thin = None;
@@ -273,8 +287,8 @@ impl TreeArrays {
     }
 
     pub fn vertices(&self) -> usize {
-        let thin = self.thin.as_ref().map_or(0, |m| m.positions.len());
-        self.mesh.positions.len() + thin
+        let thin = self.thin.as_ref().map_or(0, |m| m.places().len());
+        self.mesh.places().len() + thin
     }
 
     /// The components of the mesh's entity.

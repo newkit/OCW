@@ -459,6 +459,9 @@ def main():
         httpd.shutdown()
     failed_shaders = scene_check.shader_errors(lines)
     check("no shader failed", not failed_shaders, failed_shaders[:3])
+    # (Unlit blocks in the picture on WebGL 2: crates/ocw-render/src/webgl.rs.)
+    dropped = [l for l in lines if "lights dropped" in l]
+    check("no light was dropped", not dropped, dropped[:3])
     summary["ok"] = bool(checks) and all(c["ok"] for c in checks)
     summary["checks"] = checks
     summary["screenshots"] = shots
