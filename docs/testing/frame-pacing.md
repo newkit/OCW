@@ -6,6 +6,9 @@ join endpoint for each build. The server and desktop should agree on the
 world root. Record the version and build IDs with the result. Keep
 certificates, account data, raw logs and captured images private.
 
+For a moving camera that quickly crosses several tile boundaries,
+see the [Alb valley streaming test](streamed-flight.md).
+
 ## Repeating the test
 
 The reference ride uses the northern Black Forest start near Bad Herrenalb,

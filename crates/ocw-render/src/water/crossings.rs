@@ -11,6 +11,14 @@ use crate::road_mesh::{Kind, decode_b};
 
 const UNDER_M: f32 = 0.05;
 const OVER_M: f32 = 4.5;
+/// What a road is made of across its whole width: the lanes, squares and
+/// junction surfaces, the shoulders beside them, kerbs and sidewalks.
+const COVERS: [u8; 4] = [
+    Kind::Surface as u8,
+    Kind::Shoulder as u8,
+    Kind::Kerb as u8,
+    Kind::Sidewalk as u8,
+];
 
 /// Vertical drop needed at the worst point of the overlap. Both surfaces
 /// are planar, so it suffices to check the vertices of their intersection.
@@ -88,16 +96,36 @@ fn cells(t: [Vec3; 3]) -> Option<impl Iterator<Item = (i32, i32)>> {
     Some((x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z))))
 }
 
-/// Index the small ribbon mesh and walk the road mesh once. Combine the
-/// limits before moving shared vertices so road order cannot affect them.
+/// Lowers the water under the drawn roads. Where roads lie over each other
+/// the way from under the upper one may end on the lower one, so what has
+/// moved is looked at again until nothing moves.
 pub fn under_roads(water: &mut MeshArrays, roads: &MeshArrays) {
     if water.indices.is_empty() || roads.indices.is_empty() {
         return;
     }
+    let all = water.indices.as_chunks::<3>().0.to_vec();
+    let mut faces = all.clone();
+    for _ in 0..MOST_ROUNDS {
+        let moved = lower(water, &faces, roads);
+        let touched = |t: &&[u32; 3]| t.iter().any(|&i| moved[i as usize]);
+        faces = all.iter().filter(touched).copied().collect();
+        if faces.is_empty() {
+            return;
+        }
+    }
+}
+
+/// On a steep bank over a hairpin a lowered piece takes its neighbour down
+/// to the road below, and that one the next: a round for each of them.
+const MOST_ROUNDS: usize = 64;
+
+/// One round for the faces `all`: which vertices it moved. Index the small
+/// ribbon mesh and walk the road mesh once. Combine the limits before
+/// moving shared vertices so road order cannot affect them.
+fn lower(water: &mut MeshArrays, all: &[[u32; 3]], roads: &MeshArrays) -> Vec<bool> {
     let mut index = HashMap::<_, Vec<[u32; 3]>>::new();
     let mut large = Vec::new();
     let tri = |t: [u32; 3]| t.map(|i| Vec3::from(water.positions[i as usize]));
-    let all = water.indices.as_chunks::<3>().0;
     for &t in all {
         let Some(keys) = cells(tri(t)) else {
             large.push(t);
@@ -111,7 +139,7 @@ pub fn under_roads(water: &mut MeshArrays, roads: &MeshArrays) {
     for t in roads.indices.as_chunks::<3>().0 {
         if let Some(uv) = roads.uvs_b.get(t[0] as usize) {
             let kind = decode_b(uv[0]).1;
-            if kind != Kind::Surface as u8 && kind != Kind::Sidewalk as u8 {
+            if !COVERS.contains(&kind) {
                 continue;
             }
         }
@@ -135,9 +163,12 @@ pub fn under_roads(water: &mut MeshArrays, roads: &MeshArrays) {
             all.iter().for_each(check);
         }
     }
+    // Rounding alone is no move.
+    let moved = lower.iter().map(|&dy| dy > 1e-3).collect();
     for (p, dy) in water.positions.iter_mut().zip(lower) {
         p[1] -= dy;
     }
+    moved
 }
 
 #[cfg(test)]
@@ -160,6 +191,59 @@ mod tests {
         under_roads(&mut stream, &road);
         assert!(stream.positions.iter().all(|p| (p[1] - 9.95).abs() < 1e-5));
         assert_eq!(road.positions[0][1], 10.);
+    }
+
+    /// In Liechtenstein (47.08114 N 9.54811 E) a stream lay on the gravel
+    /// beside a track, up to the edge of the lane.
+    #[test]
+    fn a_stream_keeps_under_the_shoulder_too() {
+        use crate::road_mesh::code_b;
+        for (kind, down) in [
+            (Kind::Surface, true),
+            (Kind::Shoulder, true),
+            (Kind::Kerb, true),
+            (Kind::Sidewalk, true),
+            (Kind::Wall, false),
+        ] {
+            let mut stream = triangle([[0., 11., 0.], [0., 11., 2.], [6., 11., 1.]]);
+            let mut road = triangle([[2., 11., -2.], [2., 11., 4.], [4., 11., 1.]]);
+            road.uvs_b = vec![[code_b(2, kind, 0), 0.]; 3];
+            under_roads(&mut stream, &road);
+            let y = if down { 10.95 } else { 11. };
+            assert!(
+                stream.positions.iter().all(|p| (p[1] - y).abs() < 1e-5),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_from_under_one_road_does_not_end_on_the_one_below() {
+        let mut stream = triangle([[0., 11., 0.], [0., 11., 2.], [6., 11., 1.]]);
+        let mut roads = triangle([[2., 11., -2.], [2., 11., 4.], [4., 11., 1.]]);
+        // Beside it another one, too far below to have mattered before.
+        roads.append(triangle([[0., 6.5, -2.], [0., 6.5, 4.], [1.9, 6.5, 1.]]));
+        under_roads(&mut stream, &roads);
+        assert!(stream.positions.iter().all(|p| (p[1] - 6.45).abs() < 1e-5));
+    }
+
+    #[test]
+    fn pieces_that_pull_each_other_down_all_clear_the_road_below() {
+        // A strip level at 4.6 m over a long road; a second road touches
+        // its first piece, and each lowered piece tilts the next.
+        let mut stream = MeshArrays::default();
+        for i in 0..=20 {
+            stream.positions.push([i as f32, 4.6, 0.]);
+            stream.positions.push([i as f32, 4.6, 1.]);
+        }
+        for i in 0..20 {
+            let a = 2 * i;
+            stream.indices.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
+        }
+        let mut roads = triangle([[-9., 0., -40.], [-9., 0., 40.], [99., 0., 0.]]);
+        roads.append(triangle([[-1., 4.5, 0.], [-1., 4.5, 1.], [0.5, 4.5, 0.5]]));
+        under_roads(&mut stream, &roads);
+        assert!(stream.positions.iter().all(|p| p[1] < -0.049));
     }
 
     #[test]
