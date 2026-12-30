@@ -39,6 +39,7 @@ button, or `systemctl --user restart ocw-build-dashboard.service`).
 
 | Version | Date | Change | Unit changed |
 |---|---|---|---|
+| 1.35.1 | 2026-12-30 | **Workflow reviewers keep separate rows and agent slots** (spec 11.2.1). The eight characters in the diary can be the same for every reviewer in a workflow. The dashboard uses the numbered reviewer name so that one report finishes only that review. | no |
 | 1.35.0 | 2026-12-28 | **The jobs of a second build account on a machine are seen and counted** (spec 11.2 *Two build accounts on one machine*): the task files of every account are read (`/tmp/ocw-tasks` and `/tmp/ocw-tasks-UID`), by the janitor and `remote-gc.sh` too; jobs and branches of the other account carry "(second account)"; a merge slot held by a run without a task file is busy. The unit is unchanged. |
 | 1.34.1 | 2026-12-27 | *GitHub CI*: a run whose jobs never got a runner at GitHub is amber ("no runner") without an alert, not red; green with a pass of `scripts/ci-mac-local.sh` on our own Mac, red with a failure there | no |
 | 1.34.0 | 2026-12-26 | **The build log's `servers.jsonl` is small: 11 MB a day instead of 1.1 GB** (*The build log's status lines* below): a line holds the fields its readers use and what changed since the line before; the first line of a day and of a start is whole. Nothing is lost: `server_log.py cat FILE` prints every line with its whole status, old logs too. `server_log.py shrink FILE…` says how much smaller old files would get; it replaces them only with `--replace`. The unit is unchanged. |
@@ -345,6 +346,13 @@ the coordinator thread; git at most every 2 min.
   `abandoned` in the last 24 h behind the "finished" toggle. Lines whose
   `task` holds the agent id are understood too (the branch then names the
   task).
+- **Workflow reviewers:** For branches such as `wf_abcde123-456-2` and
+  `wip/wf_abcde123-456-2`, the diary's eight-character abbreviation loses
+  the final reviewer number. The dashboard and `scripts/agent-slots.sh`
+  use the numbered name for these entries. An explicit ordinary agent id
+  still works. Activity requires an exact match for a numbered name, so
+  reviewer 1 cannot pick up reviewer 10's activity. A worktree alone
+  supplies no start or finish event.
 - **Liveness:** Claude Code keeps each background task's transcript as
   `/tmp/claude-<uid>/<project>/<session>/tasks/<task id>.output` (found
   with the glob `/tmp/claude-*/*/*/tasks/`, so also for the `claude` user).
