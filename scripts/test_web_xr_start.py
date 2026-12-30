@@ -10,19 +10,57 @@ of GitHub's CI. Without Node.js the cases are skipped and said so; with
 OCW_NEED_NODE=1 (GitHub's CI) a missing Node.js is a failure, so that they
 run at least there for everything that lands.
 """
+import contextlib
+import importlib.util
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE.parent / "apps/web/web/ocw-xr.js"
 
 
 class XrStart(unittest.TestCase):
+    def test_enter_only_fails_on_a_page_exception_even_if_the_buttons_are_clear(self):
+        spec = importlib.util.spec_from_file_location("web_xr", HERE / "test-web-xr.py")
+        xr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(xr)
+        web, cdp = mock.Mock(), mock.Mock()
+        server = web.web_serve.return_value
+        server.missing_build.return_value = None
+        server.server.return_value.server_address = ("127.0.0.1", 1)
+        web.start_browser.return_value = mock.Mock(), cdp
+        cdp.call.return_value = {"targetInfos": [{"type": "page", "targetId": "p"}], "sessionId": "s"}
+
+        def enter(run, cdp, url, args, iwer, base, w, h, summary, checks):
+            checks["buttons_clear"] = True
+            cdp.events = [{"method": "Runtime.exceptionThrown", "params": {"exceptionDetails": {"text": "broken"}}}]
+
+        xr.test_web = mock.Mock(return_value=web)
+        xr.enter_cases = enter
+        xr.web_browser = mock.Mock()
+        xr.web_browser.describe.return_value = "fake"
+        xr.subprocess = mock.Mock()
+        xr.subprocess.run.return_value.stdout = "iwer"
+        with tempfile.TemporaryDirectory() as out, contextlib.redirect_stdout(io.StringIO()) as result:
+            argv = ["test-web-xr.py", "--only", "enter", "--out", out, "--chromium", "fake"]
+            with mock.patch.object(sys, "argv", argv), self.assertRaises(SystemExit) as stopped:
+                xr.main()
+        self.assertEqual(stopped.exception.code, 1)
+        got = json.loads(result.getvalue())
+        self.assertFalse(got["ok"])
+        self.assertTrue(got["checks"]["buttons_clear"])
+        self.assertFalse(got["checks"]["no_errors"])
+        self.assertEqual(got["errors"], ["broken"])
+
     def test_no_open_question_stops_the_start(self):
         node = shutil.which("node") or shutil.which("nodejs")
         if not node:

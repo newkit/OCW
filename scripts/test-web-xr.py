@@ -119,7 +119,9 @@ Then Enter VR over the flat ride (14I *Enter VR at junctions*;
 `--only enter` runs just this, with --query also on the earth map): a rider
 standing at a junction (without one there `dev.junction 3`) and one riding
 for --seconds, in a desktop window, a headset's flat browser windows and a
-phone held either way. The button and the bridge's are there at every look,
+phone held either way. The built-in routes have no junctions, so the ride
+shows and clears a choice once. A ride on a map keeps its own choices.
+The button and the bridge's are there at every look,
 whole, pressable all over themselves, and touch neither the choice nor the
 numbers, the navi or the elevation profile; a press while the arrows show
 starts the session – `-enter-<window>-standing.jpg`, `-enter-riding.jpg`.
@@ -129,7 +131,7 @@ world drawn, entered, the verdict), with generous limits; a state that
 never comes is named on stderr and in the summary ("never").
 
 OUT/web-xr-<time>.json / .log: the summary, the console. Exits 0 when all
-of it holds.
+of it holds. Uncaught page errors fail both full and single-case runs.
 """
 
 import argparse
@@ -550,11 +552,22 @@ def enter_cases(run, cdp, url, a, iwer, base, w, h, s, checks):
     ride(200)
     distance = "JSON.parse(window.ocw.devices() || '{}').distance_m"
     first = run.js(distance)
+    test_route = "world=" not in a.query
+    choices = []
     end, n, bad, places, arrows = time.time() + a.seconds, 0, {}, [], 0
     while time.time() < end:
         x = look()
         n += 1
-        arrows += bool(x.get("junction"))
+        shown = bool(x.get("junction"))
+        arrows += shown
+        if not choices or choices[-1] != shown:
+            choices.append(shown)
+        # Sample the approach, the arrows and the ride beyond in one
+        # uninterrupted run. Keep observing while the layout changes.
+        if test_route and n == 4:
+            run.js("window.ocw.console('dev.junction 3')")
+        elif test_route and shown and arrows == 8:
+            run.js("window.ocw.console('dev.junction off')")
         if "pair" not in x:
             x["bad"].append("no trainer button")
         if x.get("preparing"):
@@ -565,7 +578,10 @@ def enter_cases(run, cdp, url, a, iwer, base, w, h, s, checks):
             places.append(x["enter"][:2])
         run.wait(0.25)
     last = run.js(distance)
-    out["riding"] = {"looks": n, "with_the_arrows": arrows, "bad": bad, "places": places, "distance_m": [first, last]}
+    out["riding"] = {"looks": n, "with_the_arrows": arrows, "choices": choices, "bad": bad,
+                     "places": places, "distance_m": [first, last]}
+    if test_route:
+        checks["enter_vr_choice_comes_and_goes_riding"] = choices == [False, True, False] and arrows >= 8
     checks["enter_vr_the_ride_moves"] = first is not None and last is not None and last > first
     checks["enter_vr_there_all_the_time_riding"] = n > 20 and not bad
     checks["enter_vr_stays_in_its_place_riding"] = 1 <= len(places) <= 2
@@ -919,6 +935,7 @@ def main():
             cdp.call("Emulation.setDeviceMetricsOverride",
                      {"width": w, "height": h, "deviceScaleFactor": 1, "mobile": False})
         if a.only:
+            run.drain()
             raise Done()
         script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
                           {"source": emulator_script(iwer, a.eye_height)})["identifier"]
@@ -1388,12 +1405,9 @@ def main():
         finally:
             vr_site.shutdown()
             shutil.rmtree(site, ignore_errors=True)
-        checks["no_errors"] = not run.errors
-        s["errors"] = run.errors
-        s["ok"] = all(checks.values())
+        run.drain()
     except Done:
-        checks["no_errors"] = True
-        s["ok"] = all(checks.values())
+        pass
     except Exception as e:  # noqa: BLE001 – reported in the summary
         s["error"] = repr(e)
     finally:
@@ -1404,6 +1418,11 @@ def main():
             proc.kill()
         httpd.shutdown()
         shutil.rmtree(profile, ignore_errors=True)
+    # A page exception fails a single case (--only) just as it fails a
+    # complete ride, even when every button was where it belonged.
+    checks["no_errors"] = not run.errors
+    s["errors"] = run.errors
+    s["ok"] = "error" not in s and all(checks.values())
     log.write("\n--- console ---\n" + "\n".join(lines) + "\n")
     log.write("\n--- summary ---\n" + json.dumps(s, indent=2) + "\n")
     log.close()
