@@ -365,6 +365,10 @@
   <!-- The choice at a junction is never covered (spec 2.2.1): what of the
        page would lie on its arrows makes way. -->
   <script src="ocw-junction.js" crossorigin="anonymous"></script>
+  <!-- Where I am (spec 3.2.9): the location button of the button row. -->
+  <script src="ocw-here.js" crossorigin="anonymous"></script>
+  <!-- Look around with the phone (spec 3.2.9). -->
+  <script src="ocw-look.js" crossorigin="anonymous"></script>
   <!-- The GPU choice and the WebGPU watchdog (B7, B8a). -->
   <script src="ocw-gpu.js" crossorigin="anonymous"></script>
   <!-- Waiting for a hosted ride's room (spec 6.2): the page's copy of
@@ -917,6 +921,13 @@
         for (const c of hud.chevrons || []) boxes.push(c);
         for (const b of hud.buttons || []) boxes.push(b);
         for (const b of hud.zone_bands || []) boxes.push(b);
+        // Phone controls can stand outside the app's row, particularly
+        // with the HUD hidden. Keep the screen tips away from them too.
+        for (const el of document.querySelectorAll("[data-ride-control]:not([hidden])")) {
+          if (el === skip) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width) boxes.push([r.left, r.top, r.width, r.height]);
+        }
         if (mp.shown && mp.rect) boxes.push(mp.rect);
         if (mp.bar) boxes.push(mp.bar);
         if (mp.workout) boxes.push(mp.workout);

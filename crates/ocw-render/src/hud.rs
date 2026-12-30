@@ -458,7 +458,12 @@ fn fit_top_panel(
     let left_handed = touch.is_some_and(|t| t.left_handed);
     let at = touch.and(touch_layout.as_deref());
     let console = at.and_then(|l| l.console).map(in_ui);
-    let devices = at.and_then(|l| l.devices).map(in_ui);
+    // (The page's own buttons after it, as one box.)
+    let devices = at.and_then(|l| {
+        let mut it = [l.devices, l.here].into_iter().flatten().map(in_ui);
+        let first = it.next()?;
+        Some(it.fold(first, |a, b| a.union(b)))
+    });
     // The console button while the page's log is open (UI px).
     let log = console.filter(|_| touch.is_some_and(|t| t.console == Some(true)));
     let make_room = |home: Rect| {
@@ -526,8 +531,8 @@ fn clear_of_row(home: Rect, console: Rect, left_handed: bool) -> bool {
     }
 }
 
-/// The left edge (UI px) of the top panel `home` with the page's Devices
-/// button at `devices`, right after the console button (a phone held
+/// The left edge (UI px) of the top panel `home` with the page's own
+/// buttons (Devices, *Where I am*) at `devices`, right after the console button (a phone held
 /// sideways, the panel beside the row): it moves on just enough to stand
 /// clear of the button, a gap apart, where its room (`room`:
 /// [`top_panel_max_px`] from the left margin) allows, else it stays (and

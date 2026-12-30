@@ -21,11 +21,13 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import Mock
 
 sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import web_browser as wb  # noqa: E402
+import web_phone as phone  # noqa: E402
 import shot_check as sc  # noqa: E402
 
 
@@ -44,6 +46,48 @@ rim = load("test_web_room_image", "test-web-room-image.py")
 tw = load("test_web", "test-web.py")
 wf = load("wasm_features", "wasm_features.py")
 KEY = "ab" * 32
+
+
+class PhoneMaps(unittest.TestCase):
+    def test_motion_readings_do_not_match_perf_timestamps(self):
+        readings = {180.349, -73.198, 9.88}
+        self.assertFalse(phone.reading_in("+ 180.371 P memory: wasm 263 MB", readings))
+        self.assertTrue(phone.reading_in("?angle=180.3492069", readings))
+        self.assertTrue(phone.reading_in("[-73.19799,20]", readings))
+        self.assertTrue(phone.reading_in("heading=9.88", readings))
+
+    def test_only_local_or_static_test_files(self):
+        page = "http://127.0.0.1:8080/"
+        self.assertEqual(phone.map_site(None, page), page.rstrip("/"))
+        for site in ("http://localhost:8000", phone.TEST_SITE):
+            self.assertEqual(phone.map_site(site + "/", page), site)
+        for site in ("https://files.invalid", "http://name@localhost", "http://localhost.invalid",
+                     phone.TEST_SITE + ".invalid", "http://localhost/?example=1"):
+            with self.assertRaises(ValueError):
+                phone.map_site(site, page)
+
+    def test_map_proxy_sends_only_paths_and_ranges_to_the_fixture(self):
+        context, request = Mock(), Mock()
+        page = "http://127.0.0.1:8080/"
+        phone.route_maps(context, page, phone.TEST_SITE)
+        handle = context.route.call_args.args[1]
+        request.request.method = "GET"
+        request.request.headers = {"range": "bytes=0-15", "cookie": "private"}
+        request.request.url = "https://ocw-files.newk.it/worlds/earth/root.json?private=1"
+        response = context.request.get.return_value
+        response.status, response.headers = 206, {}
+        handle(request)
+        context.request.get.assert_called_once_with(
+            phone.TEST_SITE + "/worlds/earth/root.json", headers={"range": "bytes=0-15"}, max_redirects=0)
+        self.assertIs(request.fulfill.call_args.kwargs["response"], response)
+        response.status = 302
+        handle(request)
+        request.abort.assert_called_once()
+        context.request.get.reset_mock()
+        request.request.url = "https://example.invalid/anything"
+        handle(request)
+        self.assertEqual(request.abort.call_count, 2)
+        context.request.get.assert_not_called()
 
 
 class ShaderImports(unittest.TestCase):
@@ -1408,6 +1452,8 @@ class OldMaps(unittest.TestCase):
         self.assertNotIn('"/worlds/grid/"', page)
         for f in ("build-web.sh", "web-remote.sh", "web-preview-site.py"):
             self.assertIn("ocw-old-maps.js", (HERE / f).read_text(), f)
+            self.assertIn("ocw-here.js", (HERE / f).read_text(), f)
+            self.assertIn("ocw-look.js", (HERE / f).read_text(), f)
 
 
 class RoomImage(unittest.TestCase):

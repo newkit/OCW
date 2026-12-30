@@ -178,7 +178,10 @@ fn drive(
     mut hud: ResMut<VoiceHud>,
     mut console: ResMut<ConsoleState>,
     mut driver: Local<VoiceDriver>,
-    echo_link: Option<ResMut<ocw_ui::echo_test::EchoServerLink>>,
+    (rides, echo_link): (
+        Option<Res<crate::plugin::RideCount>>,
+        Option<ResMut<ocw_ui::echo_test::EchoServerLink>>,
+    ),
 ) {
     let mut c = voice.0.lock().expect("not poisoned");
     // The echo test page's server test (spec 7.1.14).
@@ -189,8 +192,7 @@ fn drive(
     let frame = driver.frame(
         &mut c,
         session.as_deref().map(|s| &s.0.client),
-        // One session per page load.
-        1,
+        1 + rides.map_or(0, |r| r.0),
         std::mem::take(&mut grants.0),
         view.as_deref(),
         time.elapsed_secs_f64(),

@@ -80,10 +80,12 @@ pub mod god;
 pub mod gpu_memory;
 pub mod gpx;
 pub mod heap;
+pub mod here;
 #[cfg(test)]
 mod input_effect;
 pub mod junction_box;
 pub mod loading;
+pub mod look_around;
 pub mod materials;
 pub mod memory;
 #[cfg(test)]
@@ -93,7 +95,7 @@ pub mod netconn;
 pub mod page_config;
 pub mod photo_wall;
 #[cfg(test)]
-mod place_link_tests;
+pub(crate) mod place_link_tests;
 pub mod plugin;
 pub mod profile;
 pub mod reports;
@@ -1652,6 +1654,22 @@ pub fn page_xr_shot(json: &str) -> String {
         Ok(data) => bridge::report("xr-shot", data).err().unwrap_or_default(),
         Err(e) => format!("not JSON: {e}"),
     }
+}
+
+/// `window.ocw.lookEvent(kind, values)`: what the look-around control and
+/// the orientation sensors said (spec 3.2.9, `ocw-look.js`).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = lookEvent)]
+pub fn look_event(kind: &str, values: &[f64]) {
+    look_around::say(kind, values);
+}
+
+/// `window.ocw.hereEvent(kind, lat, lon, accuracy)`: what the location
+/// button heard (spec 3.2.9, `ocw-here.js`).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = hereEvent)]
+pub fn here_event(kind: &str, lat: f64, lon: f64, accuracy_m: f64) {
+    here::say(kind, lat, lon, accuracy_m);
 }
 
 /// `window.ocw.wasmMemory()`: the wasm memory in bytes.
