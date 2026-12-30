@@ -492,6 +492,18 @@ impl PackageTunnel {
         i: u32,
         next: [Option<ocw_world::tunnels::mouth::Next>; 2],
     ) -> Option<Self> {
+        let nearby = crate::tunnel_clear::Nearby::new(pkg, g, &[(i, next)].into());
+        Self::beside(pkg, g, &nearby, i, next)
+    }
+
+    /// [`Self::of`] for one of many: with what lies beside all of them.
+    pub fn beside(
+        pkg: &ocw_world::WorldPackage,
+        g: &ocw_world::graph::RoadGraph,
+        nearby: &crate::tunnel_clear::Nearby<'_>,
+        i: u32,
+        next: [Option<ocw_world::tunnels::mouth::Next>; 2],
+    ) -> Option<Self> {
         use ocw_world::tunnels as tn;
         let e = &g.edges[i as usize];
         let ground = |x: f64, z: f64| pkg.surface_height(x, z);
@@ -535,7 +547,7 @@ impl PackageTunnel {
             width: e.width_m,
             lanes: tn::lamp_lanes(e.class, e.width_m, tagged),
             roads_drawn: stored.is_some_and(|t| t.edges.contains_key(&e.id.0)),
-            rooms: crate::tunnel_clear::rooms(pkg, g, i, next),
+            rooms: crate::tunnel_clear::rooms(nearby, i, next),
         })
     }
 
@@ -614,7 +626,7 @@ impl PackageTunnel {
         let strips = Cutter::new(&self.rooms.own, 0.0);
         let (cut, hung) = (self.rooms.cutter(0.0), self.rooms.cutter(HUNG_M));
         for m in [&mut out.tube, &mut out.lit] {
-            cut.cut_mesh(m, &|t| match own.is_floor(t) {
+            cut.cut_mesh(m, Some(&strips), &|t| match own.is_floor(t) {
                 true => Keep::Floor {
                     lanes: &lanes,
                     own: &own.over,
@@ -623,8 +635,16 @@ impl PackageTunnel {
                 false => Keep::Nothing,
             });
         }
+        // The holes that roads close over it cut into its roof.
+        let lids = self.rooms.lids(&self.samples, &self.sections);
+        if !lids.is_empty() {
+            let mut m = crate::tunnel_mesh::concrete_faces(&lids);
+            own.clear.cut_mesh(&mut m, None, &|_| Keep::Nothing);
+            cut.cut_mesh(&mut m, None, &|_| Keep::Nothing);
+            out.lit.append(m);
+        }
         for m in [&mut out.fittings, &mut out.glow] {
-            hung.cut_mesh(m, &|_| Keep::Nothing);
+            hung.cut_mesh(m, None, &|_| Keep::Nothing);
         }
         out
     }
@@ -927,8 +947,10 @@ fn package_tunnels_near(
             continue;
         }
         let mut junctions = None;
-        for (ei, next) in ocw_world::tunnels::mouth::goes_on(g, &near) {
-            let Some(t) = PackageTunnel::of(pkg, g, ei, next) else {
+        let near = ocw_world::tunnels::mouth::goes_on(g, &near);
+        let nearby = crate::tunnel_clear::Nearby::new(pkg, g, &near);
+        for (ei, next) in near {
+            let Some(t) = PackageTunnel::beside(pkg, g, &nearby, ei, next) else {
                 continue;
             };
             // Roads crossing over its open stretches: with stored sections

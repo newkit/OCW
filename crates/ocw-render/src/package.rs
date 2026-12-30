@@ -4562,8 +4562,9 @@ mod tests {
                 classes[i] != lu.classes[i],
                 fitted && crate::water::detail::banks_enabled()
             );
-            // (The pond lies under the ground here, which is land already.)
-            assert!(fitted || before[i] == after[i]);
+            // (The cells beside it lie at the shore now, not in open water.)
+            let beside = (13..17).contains(&(i % 20)) && (1..5).contains(&(i / 20));
+            assert!(beside || before[i] == after[i], "cell {i}");
         }
         // The rest of the tile's water is known still.
         assert!(banks.is_none_or(|b| b.water == lu.water));
@@ -5390,6 +5391,50 @@ mod tests {
         assert!(!m.houses.is_empty());
     }
 
+    /// A river mapped wider than its ribbon keeps its colour to its banks
+    /// where its bed lies little higher than the ribbon, also where the ground
+    /// lies over the river's stored level (the Gran Valira in Andorra turned
+    /// to sand, 2026-12-29); its banks are land.
+    #[test]
+    fn a_wide_river_keeps_its_colour() {
+        let key = TileKey { x: 0, z: 0 };
+        let mut p = landuse_package();
+        // The west bank rises: 20 m wide river from x = 10 to 30, its level
+        // at 3 m, the ground at 4.2 m, west of x = 16 at 6 m.
+        let t = p.tiles.get_mut(&key).unwrap();
+        for (i, h) in t.heights.iter_mut().enumerate() {
+            *h = if i % 11 < 2 { 6.0 } else { 4.2 };
+        }
+        let lu = p.landuse.as_mut().unwrap().tiles.get_mut(&key).unwrap();
+        for r in 10..20 {
+            for c in 2..6 {
+                lu.classes[r * 20 + c] = LandClass::Water;
+            }
+        }
+        let river = ocw_world::water_lines::WaterLine {
+            width_m: 4.0,
+            points: vec![[22.0, 3.0, 50.0, 4.0], [22.0, 3.0, 100.0, 4.0]],
+        };
+        let lines = ocw_world::water_lines::WaterLines::from_lines(&[river], 100.0);
+        p.look.water_lines = Some(lines);
+        let (lu, cells) = tile_landuse(&p, key).unwrap();
+        let classes = ocw_world::looks::ground_map::ground_classes(&p, &p.tiles[&key], lu, cells);
+        let map = build_tile_meshes_with(&p, key, None, &TileLook::default(), None)
+            .unwrap()
+            .colour_map
+            .unwrap();
+        let blue = |c: usize, r: usize| {
+            let t = &map.data[(r * 20 + c) * 4..(r * 20 + c) * 4 + 3];
+            t[2] > t[0].max(t[1])
+        };
+        for r in 11..19 {
+            assert!(blue(4, r), "row {r}");
+            assert!((0..20).all(|c| c == 4 || !blue(c, r)), "row {r}");
+            let water = |c: usize| classes[r * 20 + c] == LandClass::Water;
+            assert!(water(3) && water(5) && !water(2), "row {r}");
+        }
+    }
+
     /// Dry ground was painted blue where a pond had dried up, on a canal's
     /// banks and round every shore (Tenerife 15438,-12318; Liechtenstein's
     /// canal; the Valira, 2026-12-28): the map calls those cells water.
@@ -5398,11 +5443,15 @@ mod tests {
         let key = TileKey { x: 0, z: 0 };
         let mut p = landuse_package();
         // The north half of the pond (z under 20 m) has a bed, the south
-        // half's rises through it; and a river runs through the west, its
-        // mapped area wider than its water.
+        // half's rises through it; and a canal runs through the west, 2 m
+        // under its banks, its mapped area wider than its water.
         let t = p.tiles.get_mut(&key).unwrap();
         for (i, h) in t.heights.iter_mut().enumerate() {
-            *h = if i / 11 < 2 { 1.0 } else { 5.0 };
+            *h = match i {
+                _ if i / 11 < 2 => 1.0,
+                _ if i % 11 == 2 => 3.0,
+                _ => 5.0,
+            };
         }
         let lu = p.landuse.as_mut().unwrap().tiles.get_mut(&key).unwrap();
         for r in 10..20 {
@@ -5412,7 +5461,7 @@ mod tests {
         }
         let river = ocw_world::water_lines::WaterLine {
             width_m: 6.0,
-            points: vec![[20.0, 4.0, 50.0, 6.0], [20.0, 4.0, 100.0, 6.0]],
+            points: vec![[20.0, 3.2, 50.0, 6.0], [20.0, 3.2, 100.0, 6.0]],
         };
         p.look.water_lines = Some(ocw_world::water_lines::WaterLines::from_lines(
             &[river],
@@ -5429,8 +5478,10 @@ mod tests {
         }] {
             let m = build_tile_meshes_with(&p, key, None, &look, None).unwrap();
             let map = m.colour_map.unwrap();
-            for t in map.data.chunks(4) {
-                assert!(t[2] < t[0].max(t[1]), "a blue texel: {t:?}");
+            // (Blue under open water alone: not in the last cell of it.)
+            for (i, t) in map.data.chunks(4).enumerate() {
+                let open = i < 400 && (15..17).contains(&(i % 20)) && i / 20 < 2;
+                assert_eq!(t[2] > t[0].max(t[1]), open, "texel {i}: {t:?}");
             }
             // The dry half is meadow as the land beside it, the wet one a bed.
             let texel = |c: usize, r: usize| {
@@ -5440,7 +5491,7 @@ mod tests {
             let off = |a: [i32; 3], b: [i32; 3]| (0..3).map(|k| (a[k] - b[k]).abs()).max();
             assert!(off(texel(16, 6), texel(12, 6)) < Some(24));
             assert!(off(texel(15, 1), texel(12, 1)) > Some(24));
-            // Beside the river's water: forest, as the land west of it.
+            // On the canal's banks: forest, as the land west of them.
             assert!(off(texel(2, 15), texel(1, 15)) < Some(24));
             // The materials say the same: no gravel and sand there.
             if let Some(s) = m.splat {

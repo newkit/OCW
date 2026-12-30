@@ -461,3 +461,37 @@ fn the_app_draws_the_earth() {
     app.update();
     assert_eq!(drawn(&mut app), parts.len());
 }
+
+/// The earth is judged as it is drawn: cut open at the road of another way
+/// it ends in the air there, and only the lining of another tunnel closes it.
+#[test]
+fn earth_cut_open_at_a_road_ends_in_the_air() {
+    use crate::tunnel_clear::{Rooms, opening};
+    let pkg = pulled_down(&Shape::default());
+    let t = tunnel(&pkg);
+    let whole = earth(&pkg, None, TUNNEL as u32, &t);
+    assert!(rims(&pkg, &t, &whole).is_empty());
+    // A road along the tube's side, in the slope of the earth.
+    let x = t.mouths[0].road[0];
+    let at = |back: f64| {
+        let q = x.at(x.half + 1.5);
+        [q[0] - x.dir[0] * back, q[1] - x.dir[1] * back]
+    };
+    let y = x.road_y + 1.0;
+    let road = [(at(2.0), y), (at(9.0), y)];
+    let class = ocw_world::graph::RoadClass::Service;
+    let rooms = opening(&road, 1.0, class);
+    let mut cut = whole.clone();
+    cut.keep_out(&Rooms {
+        lanes: rooms.clone(),
+        ..Default::default()
+    });
+    assert!(cut.indices != whole.indices, "nothing cut");
+    assert!(!rims(&pkg, &t, &cut).is_empty(), "the cut is not found");
+    let mut lined = whole.clone();
+    lined.keep_out(&Rooms {
+        tubes: rooms,
+        ..Default::default()
+    });
+    assert!(rims(&pkg, &t, &lined).is_empty());
+}

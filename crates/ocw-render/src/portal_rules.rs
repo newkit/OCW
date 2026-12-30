@@ -86,10 +86,10 @@ pub struct Scene<'a> {
     pub volumes: Vec<Volume>,
     /// Their mouths, with their tunnel's edge: a ray may leave through any.
     pub mouths: Vec<(u32, Mouth)>,
-    /// The carriageways of the other ways beside them, up to their headroom:
-    /// where one lies in the open in a tunnel's side, that is open too
-    /// ([`crate::tunnel_clear`]).
-    pub lanes: crate::tunnel_clear::Cutter,
+    /// The rooms in front of the portals that share an opening
+    /// ([`shared_openings`]): a ray may leave the one's tube through the
+    /// other's.
+    pub shared: crate::tunnel_clear::Cutter,
     pub ground: &'a dyn Fn(f64, f64) -> Option<f64>,
 }
 
@@ -135,8 +135,14 @@ impl Scene<'_> {
     /// Whether `p` lies in a tunnel, behind that tunnel's mouths' planes
     /// (the volumes have round ends that reach a little past them).
     fn in_tube(&self, p: Vec3) -> bool {
+        self.in_tube_but(None, p)
+    }
+
+    /// The same without the tunnel of edge `but`.
+    fn in_tube_but(&self, but: Option<u32>, p: Vec3) -> bool {
         let q = [f64::from(p.x), f64::from(p.y), f64::from(p.z)];
-        self.volumes.iter().any(|v| {
+        let of = self.volumes.iter().filter(|v| Some(v.edge) != but);
+        of.into_iter().any(|v| {
             // (Its round ends reach past a bend, no further.)
             let (l, t) = {
                 let (x, z) = (v.b[0] - v.a[0], v.b[1] - v.a[1]);
@@ -204,7 +210,7 @@ impl Scene<'_> {
                     open = open.or(Some((Leak::Ground, p, t)));
                 }
                 (Place::Tube, Place::Air)
-                    if !self.at_mouth(p) && !self.lanes.holds(p.as_dvec3(), 0.2) =>
+                    if !self.at_mouth(p) && !self.shared.holds(p.as_dvec3(), 0.0) =>
                 {
                     open = open.or(Some((Leak::Tube, p, t)));
                 }
@@ -431,6 +437,67 @@ fn closed(v: &Volume) -> bool {
     }
 }
 
+/// A portal shares its opening with another tunnel over so much of its road
+/// at most (m).
+const SHARED_M: f64 = 15.0;
+
+/// The rooms over the roads right in front of the portals near portal `m`
+/// that come out inside another one of `tunnels` (`inside`: whether a place
+/// is in the roofed part of one other than `t`): tunnels that lie in each
+/// other where they come out, one a few metres before the other (a fork). The
+/// longer one's side is open there, as far as the shorter one's road is
+/// free: that is the way out, no gap. Only the pieces of the road that do lie
+/// in the other tunnel, no wider and no higher than the road's clear profile:
+/// everywhere else, and beside and over it, an open side is a gap.
+fn shared_openings<'a>(
+    m: &Mouth,
+    tunnels: impl Iterator<Item = (&'a PackageTunnel, u32, ocw_world::graph::RoadClass)>,
+    inside: &dyn Fn(u32, Vec3) -> bool,
+) -> crate::tunnel_clear::Cutter {
+    let Some(x) = m.road.first() else {
+        return Default::default();
+    };
+    let mut rooms = Vec::new();
+    for (t, i, class) in tunnels {
+        for o in t.mouths.iter().filter(|o| roofed(o.kind)) {
+            let near = |y: &ocw_world::tunnels::AxisSample| {
+                (y.p[0] - x.p[0]).hypot(y.p[1] - x.p[1]) < 2.0 * SHARED_M
+            };
+            let Some(y) = o.road.first().filter(|y| near(y)) else {
+                continue;
+            };
+            // (The mouth's own road is a few metres long.)
+            let mut on: Vec<_> = (t.samples.iter())
+                .filter(|q| (0.0..=SHARED_M).contains(&((q.s - o.s) * o.out)))
+                .collect();
+            on.sort_by(|a, b| ((a.s - b.s) * o.out).total_cmp(&0.0));
+            let road: Vec<_> = match on.len() > o.road.len() / 2 {
+                true => std::iter::once(y).chain(on).collect(),
+                false => o.road.iter().collect(),
+            };
+            for w in road.windows(2) {
+                let at = |k: f64, l: f64| {
+                    let [a, b] = [w[0], w[1]].map(|q| (q.at(l), q.road_y));
+                    let mix = |a: f64, b: f64| (a + (b - a) * k) as f32;
+                    Vec3::new(
+                        mix(a.0[0], b.0[0]),
+                        mix(a.1, b.1) + EYE_UP_M as f32,
+                        mix(a.0[1], b.0[1]),
+                    )
+                };
+                let l = t.width / 2.0;
+                let looked =
+                    [0.0, 0.5, 1.0].map(|k| [-l, -l / 2.0, 0.0, l / 2.0, l].map(|l| at(k, l)));
+                if looked.into_iter().flatten().any(|p| inside(i, p)) {
+                    let piece = [w[0], w[1]].map(|q| (q.p, q.road_y));
+                    rooms.extend(crate::tunnel_clear::opening(&piece, t.width, class));
+                }
+            }
+        }
+    }
+    crate::tunnel_clear::Cutter::new(&rooms, 0.0)
+}
+
 /// The tunnels of a package as both apps draw them, by edge.
 struct Tunnels {
     next: BTreeMap<u32, [Option<Next>; 2]>,
@@ -475,8 +542,9 @@ pub(crate) fn portal_sweep<'a>(
         drawn: HashMap::new(),
     };
     let mut portals: BTreeMap<TileKey, Vec<(u32, usize)>> = BTreeMap::new();
+    let nearby = crate::tunnel_clear::Nearby::new(pkg, g, &all.next);
     for (&i, &next) in &all.next {
-        let Some(t) = PackageTunnel::of(pkg, g, i, next) else {
+        let Some(t) = PackageTunnel::beside(pkg, g, &nearby, i, next) else {
             continue;
         };
         for (k, m) in t.mouths.iter().enumerate().filter(|(_, m)| roofed(m.kind)) {
@@ -642,7 +710,7 @@ pub(crate) fn portal_sweep<'a>(
                 &ground,
                 at,
             );
-            let scene = Scene {
+            let mut scene = Scene {
                 tris,
                 cut: TunnelCut::new(&crate::tunnel_cut::nearest_pieces(
                     pieces.into_iter().chain(openings.iter().copied()),
@@ -657,11 +725,15 @@ pub(crate) fn portal_sweep<'a>(
                     .iter()
                     .flat_map(|(i, (t, _))| t.mouths.iter().map(|m| (**i, m.clone())))
                     .collect(),
-                lanes: crate::tunnel_clear::Cutter::roads_of(
-                    near.iter().map(|(_, (t, _))| &t.rooms),
-                ),
+                shared: Default::default(),
                 ground: &ground,
             };
+            scene.shared = shared_openings(
+                m,
+                near.iter()
+                    .map(|(j, (t, _))| (t, **j, g.edges[**j as usize].class)),
+                &|i, p| scene.in_tube_but(Some(i), p),
+            );
             let (gaps, rays) = scene.gaps(t, m);
             let Some(&(_, p, _)) = gaps.first().filter(|_| gaps.len() >= LEAST_RAYS) else {
                 continue;

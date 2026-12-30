@@ -112,9 +112,11 @@ pub struct Earth {
     /// The concrete wall beside the frames.
     pub face: MeshArrays,
     /// Its triangles before they were cut out of the rooms of other ways
-    /// ([`Self::keep_out`]), for [`rims`]: where it ends at such a room it
-    /// meets that one's walls.
+    /// ([`Self::keep_out`]), and the edges along which it ends at one of
+    /// those now, where no lining of another tunnel closes it: both for
+    /// [`rims`].
     whole: Vec<u32>,
+    ends: Vec<[Vec3; 2]>,
     /// The triangles over each cell of 2 m, for [`Self::height`].
     cells: HashMap<(i32, i32), Vec<u32>>,
 }
@@ -157,8 +159,13 @@ impl Earth {
             indices: std::mem::take(&mut self.indices),
             ..Default::default()
         };
-        cut.cut_mesh(&mut m, &|_| Keep::Nothing);
-        cut.cut_mesh(&mut self.face, &|_| Keep::Nothing);
+        cut.cut_mesh(&mut m, None, &|_| Keep::Nothing);
+        cut.cut_mesh(&mut self.face, None, &|_| Keep::Nothing);
+        let lined = rooms.insides();
+        self.ends = (cut.ends(&m).into_iter())
+            .filter(|[a, b]| !lined.holds((*a + *b) / 2.0, 0.02))
+            .map(|e| e.map(|p| p.as_vec3()))
+            .collect();
         (self.positions, self.normals, self.indices) = (m.positions, m.normals, m.indices);
     }
 
@@ -1132,6 +1139,24 @@ pub fn bare_m2(pkg: &WorldPackage, t: &PackageTunnel, m: &Mouth, earth: &Earth) 
     out
 }
 
+/// What the earth over `t` may lie on at `p`: the ground, or the tube.
+fn lies_on(pkg: &WorldPackage, t: &PackageTunnel, p: [f64; 3]) -> f64 {
+    let ground = pkg.surface_height(p[0], p[2]).unwrap_or(f64::INFINITY);
+    let near = (t.samples.iter())
+        .map(|x| ((x.p[0] - p[0]).hypot(x.p[1] - p[2]), x))
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let tube = near.and_then(|(_, x)| {
+        let l = (p[2] - x.p[1]) * x.dir[0] - (p[0] - x.p[0]) * x.dir[1];
+        let kind = (t.sections.iter())
+            .filter(|k| roofed(k.kind))
+            .find(|k| (k.from - FRAME_OUT_M..=k.to + FRAME_OUT_M).contains(&x.s))?
+            .kind;
+        // (Against its wall as well as on its roof.)
+        (l.abs() < x.half + 0.3).then(|| x.road_y + roof(kind, l, x.half) + SHOULDER_M)
+    });
+    tube.map_or(ground, |t| ground.max(t))
+}
+
 /// Where the earth over the tunnel `t` ends in the air: the middles of its
 /// open edges [`RIM_LEAST_M`] or more over the ground and the tube, with how
 /// far (m), but not at a portal's frame; and of its walls to the front that
@@ -1152,38 +1177,19 @@ pub fn rims(pkg: &WorldPackage, t: &PackageTunnel, earth: &Earth) -> Vec<([f64; 
             })
         })
     };
-    // What the earth may lie on at `p`: the ground, or the tube.
-    let under = |p: [f64; 3]| {
-        let ground = pkg.surface_height(p[0], p[2]).unwrap_or(f64::INFINITY);
-        let near = (t.samples.iter())
-            .map(|x| ((x.p[0] - p[0]).hypot(x.p[1] - p[2]), x))
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        let tube = near.and_then(|(_, x)| {
-            let l = (p[2] - x.p[1]) * x.dir[0] - (p[0] - x.p[0]) * x.dir[1];
-            let kind = (t.sections.iter())
-                .filter(|k| roofed(k.kind))
-                .find(|k| (k.from - FRAME_OUT_M..=k.to + FRAME_OUT_M).contains(&x.s))?
-                .kind;
-            // (Against its wall as well as on its roof.)
-            (l.abs() < x.half + 0.3).then(|| x.road_y + roof(kind, l, x.half) + SHOULDER_M)
-        });
-        tube.map_or(ground, |t| ground.max(t))
-    };
+    let open = (edges.into_iter().filter(|(_, n)| *n == 1))
+        .map(|((a, b), _)| [a, b].map(|i| earth.positions[i as usize]));
+    let ends = earth.ends.iter().map(|e| e.map(|p| p.to_array()));
     let mut out: Vec<([f64; 3], f64)> = Vec::new();
-    for ((a, b), n) in edges {
-        if n != 1 {
-            continue;
-        }
-        let (a, b) = [a, b]
-            .map(|i| earth.positions[i as usize].map(f64::from))
-            .into();
+    for e in open.chain(ends) {
+        let [a, b] = e.map(|p| p.map(f64::from));
         let mid = std::array::from_fn(|i| (a[i] + b[i]) / 2.0);
         if at_frame([mid[0], mid[2]]) {
             continue;
         }
         let over = [a, mid, b]
             .iter()
-            .map(|p| p[1] - under(*p))
+            .map(|p| p[1] - lies_on(pkg, t, *p))
             .fold(f64::INFINITY, f64::min);
         if over > RIM_LEAST_M {
             out.push((mid, over));

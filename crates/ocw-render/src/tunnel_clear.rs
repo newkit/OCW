@@ -11,6 +11,10 @@
 //! [`crate::tunnel::PackageTunnel`] holds its rooms, so both apps and every
 //! check see the same meshes.
 
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
+
 use bevy::math::DVec3;
 use ocw_world::graph::RoadGraph;
 use ocw_world::package::WorldPackage;
@@ -38,7 +42,7 @@ const FLOOR_M: f64 = 0.12;
 const REACH_M: f64 = 6.0;
 /// The way a tunnel goes on as may turn off right at its portal, and others
 /// meet it there: so far from its end (m) that is its own road.
-const TURNS_M: f64 = 15.0;
+pub(crate) const TURNS_M: f64 = 15.0;
 /// A way this far over the tunnel's road crosses over it (m) …
 const CROSSES_M: f64 = 2.2;
 /// … and its room begins this far over it (m): the walls before a portal
@@ -48,6 +52,12 @@ const CROSSED_OVER_M: f64 = 0.12;
 const OWN_OVER_M: f64 = 0.2;
 /// Nothing stands closer to another way's carriageway than this (m).
 const BESIDE_M: f64 = 0.15;
+/// The lid of a tunnel under a road that cuts into its roof lies this far
+/// under that road (m); it is only looked for this far over the tunnel's own.
+const UNDER_WAY_M: f64 = 0.06;
+const LIDS_FROM_M: f64 = 2.0;
+/// The most headroom a way has (m).
+const HEADROOM_M: f64 = 4.5 + OVER_M;
 /// Where a floor is cut its edge is closed so far down (m).
 const EDGE_M: f64 = 0.1;
 /// Pieces smaller than this are dropped (m²).
@@ -169,6 +179,27 @@ impl Room {
         out
     }
 
+    /// Its lower side and its two upright ones, a hair out.
+    fn under_and_sides(&self) -> [[DVec3; 4]; 3] {
+        let at = |s: f64, [l, h]: [f64; 2]| {
+            DVec3::new(
+                self.a[0] + self.dir[0] * s - self.dir[1] * l,
+                self.y + self.slope * s + h,
+                self.a[1] + self.dir[1] * s + self.dir[0] * l,
+            )
+        };
+        let wide = |l: f64| l + l.signum() * 2.0 * THIN_M;
+        let o = |i: usize| [wide(self.outline[i][0]), self.outline[i][1]];
+        [(0, 1), (1, 2), (3, 0)].map(|(i, k)| {
+            [
+                at(0.0, o(i)),
+                at(self.len, o(i)),
+                at(self.len, o(k)),
+                at(0.0, o(k)),
+            ]
+        })
+    }
+
     fn bounds(&self) -> [DVec3; 2] {
         let mut lo = DVec3::INFINITY;
         let mut hi = DVec3::NEG_INFINITY;
@@ -241,6 +272,28 @@ impl Slab {
         out
     }
 
+    /// As [`Room::under_and_sides`].
+    fn under_and_sides(&self) -> Vec<Vec<DVec3>> {
+        let up = |p: DVec3, h: f64| p + DVec3::Y * h;
+        let [a, b, c] = self.p;
+        let side = |[p, q]: [DVec3; 2]| {
+            let off = (q - p).cross(DVec3::Y).normalize_or_zero() * 2.0 * THIN_M;
+            let (p, q) = (p + off, q + off);
+            vec![
+                up(p, self.low),
+                up(q, self.low),
+                up(q, self.high),
+                up(p, self.high),
+            ]
+        };
+        let under = [a, b, c].map(|p| up(p, self.low)).to_vec();
+        [[a, b], [b, c], [c, a]]
+            .into_iter()
+            .map(side)
+            .chain([under])
+            .collect()
+    }
+
     fn bounds(&self) -> [DVec3; 2] {
         let [a, b, c] = self.p;
         [
@@ -265,6 +318,32 @@ fn gap(v: &Volume, next: &Volume) -> f64 {
         true => v.half * (cos.acos() / 2.0).tan(),
         false => 0.0,
     }
+}
+
+/// The opening in front of a portal: the room over the road that goes on
+/// there (`road`: points and heights), `width` metres wide, up to the
+/// headroom of a `class`.
+pub fn opening(
+    road: &[([f64; 2], f64)],
+    width: f64,
+    class: ocw_world::graph::RoadClass,
+) -> Vec<Room> {
+    let v: Vec<Volume> = (road.windows(2))
+        .map(|w| Volume {
+            a: w[0].0,
+            b: w[1].0,
+            ya: w[0].1,
+            yb: w[1].1,
+            half: width / 2.0 + BESIDE_M,
+            roof: Roof::Sky,
+            class,
+            edge: 0,
+        })
+        .collect();
+    let high = ocw_world::passages::headroom_m(class) + OVER_M;
+    let mut out = Vec::new();
+    rooms_of(&v, &|v| Room::lane(v, -UNDER_M, high), &mut out);
+    out
 }
 
 fn rooms_of(volumes: &[Volume], room: &dyn Fn(&Volume) -> Option<Room>, out: &mut Vec<Room>) {
@@ -295,6 +374,12 @@ pub struct Rooms {
     /// Its own carriageway at a sharp bend: the lining of the way on from
     /// there lies over it.
     pub bends: Vec<Room>,
+    /// The roads that cross over it (in [`Self::lanes`] too), from
+    /// [`UNDER_WAY_M`] under their surface: where one cuts its roof or the
+    /// top of its walls away, [`Self::lids`] close it.
+    pub over: Vec<Room>,
+    /// The squares and junctions that cross over it, the same.
+    pub over_squares: Vec<Slab>,
 }
 
 impl Rooms {
@@ -315,13 +400,83 @@ impl Rooms {
             squares: (self.squares.into_iter()).map(|q| q.framed(f)).collect(),
             own: all(self.own),
             bends: all(self.bends),
+            over: all(self.over),
+            over_squares: (self.over_squares.into_iter())
+                .map(|q| q.framed(f))
+                .collect(),
         }
+    }
+
+    /// What closes a tunnel (`samples`, `sections`) under the roads that cross
+    /// it so low that they cut into its roof: the underside of the road, and
+    /// the faces of what is left of the roof beside it. The roof is a flat
+    /// slab or the vault, as thick as the lining. Without them the sun and
+    /// the houses behind showed under the road (Andorra, way 308706383).
+    pub fn lids(&self, samples: &[tn::AxisSample], sections: &[tn::Section]) -> Vec<Vec<DVec3>> {
+        let mut out = Vec::new();
+        for w in samples.windows(2) {
+            let mid = (w[0].s + w[1].s) / 2.0;
+            let of = |k: &&tn::Section| (k.from..=k.to).contains(&mid);
+            let Some(kind) = sections.iter().find(of).map(|k| k.kind) else {
+                continue;
+            };
+            let h = w[0].half.max(w[1].half) + tn::LINING_M;
+            let flat = |top: f64| vec![[-h, LIDS_FROM_M], [h, LIDS_FROM_M], [h, top], [-h, top]];
+            let outline = match kind {
+                tn::SectionKind::Open => continue,
+                tn::SectionKind::Gallery { .. } => flat(tn::GALLERY_ROOF_M + tn::GALLERY_SLAB_M),
+                tn::SectionKind::Box => flat(tn::BOX_ROOF_M + tn::BOX_SLAB_M),
+                tn::SectionKind::Bored => {
+                    let mut o = vec![[-h, LIDS_FROM_M], [h, LIDS_FROM_M]];
+                    o.extend((0..=14).map(|k| {
+                        let a = std::f64::consts::PI * f64::from(k) / 14.0;
+                        let up = (tn::CROWN_M + tn::LINING_M - tn::WALL_M) * a.sin();
+                        [h * a.cos(), tn::WALL_M + up]
+                    }));
+                    o
+                }
+            };
+            let v = Volume {
+                a: w[0].p,
+                b: w[1].p,
+                ya: w[0].road_y,
+                yb: w[1].road_y,
+                half: h,
+                roof: Roof::Sky,
+                class: ocw_world::graph::RoadClass::Path,
+                edge: 0,
+            };
+            let Some(shell) = Room::new(&v, outline) else {
+                continue;
+            };
+            let ([lo, hi], planes) = (shell.bounds(), shell.planes(0.0));
+            let near = |b: [DVec3; 2]| !lo.cmpgt(b[1]).any() && !hi.cmplt(b[0]).any();
+            let ways = (self.over.iter().filter(|r| near(r.bounds())))
+                .flat_map(|r| r.under_and_sides().map(|f| f.to_vec()));
+            let squares = (self.over_squares.iter().filter(|q| near(q.bounds())))
+                .flat_map(Slab::under_and_sides);
+            for face in ways.chain(squares) {
+                let mut poly: Piece = face.iter().map(|p| (*p, DVec3::ZERO)).collect();
+                for p in &planes {
+                    poly = split(&poly, *p).1;
+                }
+                if poly.len() > 2 && area(&poly) > LEAST_M2 {
+                    out.push(poly.into_iter().map(|c| c.0).collect());
+                }
+            }
+        }
+        out
     }
 
     /// To cut walls with: all of them, `less` metres inside.
     pub fn cutter(&self, less: f64) -> Cutter {
         let all = self.tubes.iter().chain(&self.lanes).chain(&self.bends);
         Cutter::new(all, less).and(&self.squares, less)
+    }
+
+    /// The same of the other tunnels' insides alone.
+    pub fn insides(&self) -> Cutter {
+        Cutter::new(&self.tubes, 0.0)
     }
 
     /// The same of the other ways' roads alone: what a floor is cut with.
@@ -336,6 +491,8 @@ pub struct OwnRoad {
     road: Vec<DVec3>,
     /// A little under and over its carriageway.
     pub over: Cutter,
+    /// Its clear profile.
+    pub clear: Cutter,
     /// The carriageway itself with its closed edge ([`EDGE_M`]).
     slab: Cutter,
 }
@@ -343,7 +500,7 @@ pub struct OwnRoad {
 impl OwnRoad {
     pub fn of(t: &crate::tunnel::PackageTunnel) -> Self {
         let point = |x: &tn::AxisSample| DVec3::new(x.p[0], x.road_y, x.p[1]);
-        let (mut out, mut slab) = (Vec::new(), Vec::new());
+        let (mut out, mut slab, mut clear) = (Vec::new(), Vec::new(), Vec::new());
         let mut road = Vec::new();
         let lines = std::iter::once(&t.samples).chain(t.mouths.iter().map(|m| &m.road));
         for line in lines {
@@ -360,12 +517,14 @@ impl OwnRoad {
                 })
                 .collect();
             rooms_of(&v, &|v| Room::lane(v, -1.0, 1.0), &mut out);
+            rooms_of(&v, &|v| Room::lane(v, -1.0, HEADROOM_M), &mut clear);
             rooms_of(&v, &|v| Room::lane(v, -1.5 * EDGE_M, 0.0), &mut slab);
             road.extend(line.iter().map(point));
         }
         Self {
             road,
             over: Cutter::new(&out, 0.0),
+            clear: Cutter::new(&clear, 0.0),
             slab: Cutter::new(&slab, 0.0),
         }
     }
@@ -388,16 +547,21 @@ impl OwnRoad {
     }
 }
 
-/// The open ways that meet tunnel `edge` at one of its ends, with that end.
-pub(crate) fn meet_at_ends(g: &RoadGraph, edge: u32) -> impl Iterator<Item = (u32, [f64; 2])> + '_ {
+/// The open ones of `ways` that meet tunnel `edge` at one of its ends, with
+/// that end.
+pub(crate) fn meet_at_ends<'g>(
+    g: &'g RoadGraph,
+    edge: u32,
+    ways: impl Iterator<Item = u32> + 'g,
+) -> impl Iterator<Item = (u32, [f64; 2])> + 'g {
     let e = &g.edges[edge as usize];
     let ends = [(e.from, e.points[0]), (e.to, e.points[e.points.len() - 1])];
-    (g.edges.iter().enumerate())
+    (ways.map(|i| (i, &g.edges[i as usize])))
         .filter(|(_, o)| !o.tunnel)
         .flat_map(move |(i, o)| {
             ends.into_iter()
                 .filter(move |(v, _)| o.from == *v || o.to == *v)
-                .map(move |(_, p)| (i as u32, p))
+                .map(move |(_, p)| (i, p))
         })
 }
 
@@ -441,74 +605,223 @@ fn span_volumes(
         .collect()
 }
 
-/// The rooms beside tunnel `edge`; the ways it goes on as (`next`) and the
-/// open ones that meet it at an end are its own road there ([`TURNS_M`]),
-/// not another's.
-pub fn rooms(pkg: &WorldPackage, g: &RoadGraph, edge: u32, next: [Option<Next>; 2]) -> Rooms {
+/// A box on the map: the least x and z, the greatest.
+type Area = [f64; 4];
+
+fn area_of(points: &[[f64; 2]], r: f64) -> Area {
+    let none = f64::INFINITY;
+    points.iter().fold([none, none, -none, -none], |b, p| {
+        [
+            b[0].min(p[0] - r),
+            b[1].min(p[1] - r),
+            b[2].max(p[0] + r),
+            b[3].max(p[1] + r),
+        ]
+    })
+}
+
+fn both(a: Area, b: Area) -> Area {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+fn meet(a: &Area, b: &Area) -> bool {
+    a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
+}
+
+/// The cells of `size` metres that a box from `lo` to `hi` meets.
+fn cells(lo: [f64; 2], hi: [f64; 2], size: f64) -> impl Iterator<Item = (i32, i32)> {
+    let at = |v: f64| (v / size).floor() as i32;
+    let z = at(lo[1])..=at(hi[1]);
+    (at(lo[0])..=at(hi[0])).flat_map(move |x| z.clone().map(move |z| (x, z)))
+}
+
+/// Where a tunnel's rooms are looked for: beside its own line, and beside the
+/// ways in front of its portals, along which its walls and floor go on.
+fn round_of(g: &RoadGraph, edge: u32, next: [Option<Next>; 2]) -> Vec<Area> {
     let e = &g.edges[edge as usize];
-    let ends = [e.points[0], e.points[e.points.len() - 1]];
-    let own_road: Vec<(u32, [f64; 2])> = (next.into_iter().zip(ends))
-        .filter_map(|(n, end)| Some((n?, end)))
-        .flat_map(|(n, end)| n.chain().map(move |x| (x.0, end)))
-        .chain(meet_at_ends(g, edge))
-        .collect();
-    let bounds = |points: &[[f64; 2]], r: f64| {
-        points.iter().fold(
-            [
-                f64::INFINITY,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::NEG_INFINITY,
-            ],
-            |b, p| {
-                [
-                    b[0].min(p[0] - r),
-                    b[1].min(p[1] - r),
-                    b[2].max(p[0] + r),
-                    b[3].max(p[1] + r),
-                ]
-            },
-        )
-    };
-    let meet =
-        |a: &[f64; 4], b: &[f64; 4]| a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
-    // (Its walls and floor go on along the ways in front of its portals.)
     let reach = tn::half_width(e.width_m) + REACH_M;
+    let near = area_of(&e.points, tn::mouth::APPROACH_M + REACH_M);
     let on = (next.into_iter().flatten())
         .flat_map(|n| n.chain())
         .flat_map(|x| g.edges[x.0 as usize].points.windows(2));
-    let own: Vec<[f64; 4]> = (e.points.windows(2).chain(on))
-        .map(|w| bounds(w, reach))
-        .filter(|b| {
-            let r = tn::mouth::APPROACH_M + REACH_M;
-            meet(b, &bounds(&e.points, r))
-        })
+    (e.points.windows(2).chain(on))
+        .map(|w| area_of(w, reach))
+        .filter(|b| meet(b, &near))
+        .collect()
+}
+
+/// A square's surface in pieces, each with its room's height.
+type Square = Rc<(Vec<[DVec3; 3]>, f64)>;
+type Edges = BTreeMap<u32, [Option<Next>; 2]>;
+
+/// The ways and squares beside some tunnels, looked up once for all of them:
+/// each tunnel for itself went through all the roads of the world (Tenerife,
+/// 394 tunnels: 10 s).
+pub struct Nearby<'a> {
+    pkg: &'a WorldPackage,
+    g: &'a RoadGraph,
+    /// By cell of [`Self::CELL_M`].
+    ways: HashMap<(i32, i32), Vec<u32>>,
+    places: HashMap<(i32, i32), Vec<u32>>,
+    /// How the tunnels among them go on.
+    next: Edges,
+    volumes: RefCell<HashMap<u32, Rc<Vec<Volume>>>>,
+    squares: RefCell<HashMap<u32, Option<Square>>>,
+}
+
+impl<'a> Nearby<'a> {
+    const CELL_M: f64 = 32.0;
+
+    /// What lies beside `tunnels`, each with how it goes on.
+    pub fn new(pkg: &'a WorldPackage, g: &'a RoadGraph, tunnels: &Edges) -> Self {
+        let mut wanted: HashSet<(i32, i32)> = HashSet::new();
+        let mut all = area_of(&[], 0.0);
+        for (&i, &next) in tunnels {
+            for b in round_of(g, i, next) {
+                wanted.extend(cells([b[0], b[1]], [b[2], b[3]], Self::CELL_M));
+                all = both(all, b);
+            }
+        }
+        let mut ways: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        let mut inside = Vec::new();
+        for (i, e) in g.edges.iter().enumerate().filter(|_| !wanted.is_empty()) {
+            if e.profile.is_empty() {
+                continue;
+            }
+            let half = tn::half_width(e.width_m);
+            let mut here = false;
+            for w in e.points.windows(2) {
+                let b = area_of(w, half);
+                if !meet(&all, &b) {
+                    continue;
+                }
+                for c in cells([b[0], b[1]], [b[2], b[3]], Self::CELL_M) {
+                    if wanted.contains(&c) {
+                        let of = ways.entry(c).or_default();
+                        if of.last() != Some(&(i as u32)) {
+                            of.push(i as u32);
+                        }
+                        here = true;
+                    }
+                }
+            }
+            if here && e.tunnel {
+                inside.push(i as u32);
+            }
+        }
+        /// No square is wider than this (m).
+        const WIDE_M: f64 = 400.0;
+        let mut places: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        if let Some(index) = pkg.junctions.as_ref().and_then(|j| j.index.as_ref()) {
+            let of = &index.places;
+            for i in 0..of.len() {
+                if !(of.centre(i)).is_some_and(|c| meet(&all, &area_of(&[c], WIDE_M))) {
+                    continue;
+                }
+                let Some(p) = of.scan(i).filter(|p| p.solved) else {
+                    continue;
+                };
+                if !meet(&all, &[p.lo[0], p.lo[1], p.hi[0], p.hi[1]]) {
+                    continue;
+                }
+                for c in cells(p.lo, p.hi, Self::CELL_M) {
+                    if wanted.contains(&c) {
+                        places.entry(c).or_default().push(i as u32);
+                    }
+                }
+            }
+        }
+        Self {
+            pkg,
+            g,
+            ways,
+            places,
+            next: tn::mouth::goes_on(g, &inside),
+            volumes: RefCell::default(),
+            squares: RefCell::default(),
+        }
+    }
+
+    /// Those of `of` in the cells of `own`, in their order.
+    fn within(of: &HashMap<(i32, i32), Vec<u32>>, own: &[Area]) -> Vec<u32> {
+        let mut out: Vec<u32> = (own.iter())
+            .flat_map(|b| cells([b[0], b[1]], [b[2], b[3]], Self::CELL_M))
+            .filter_map(|c| of.get(&c))
+            .flatten()
+            .copied()
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// The inside of tunnel `i`.
+    fn volumes(&self, i: u32) -> Rc<Vec<Volume>> {
+        let mut all = self.volumes.borrow_mut();
+        let of = || {
+            let next = self.next.get(&i).copied().unwrap_or_default();
+            ocw_world::road_clear::tunnel_volumes(self.pkg, self.g, i, next).into()
+        };
+        all.entry(i).or_insert_with(of).clone()
+    }
+
+    /// The surface of square `i` with the headroom over it.
+    fn square(&self, i: u32) -> Option<Square> {
+        let of = || {
+            let index = self.pkg.junctions.as_ref()?.index.as_ref()?;
+            let p = index.places.get(i as usize)?;
+            let surface = ocw_world::junction::place::PlaceSurface::of(&p)?;
+            let high = (p.members.iter())
+                .filter_map(|m| self.g.edges.get(m.edge as usize))
+                .map(|e| ocw_world::passages::headroom_m(e.class))
+                .fold(2.5, f64::max)
+                + OVER_M;
+            let tris = (surface.triangles.iter())
+                .map(|t| t.map(|i| DVec3::from(surface.vertices[i as usize])))
+                .collect();
+            Some(Rc::new((tris, high)))
+        };
+        (self.squares.borrow_mut().entry(i))
+            .or_insert_with(of)
+            .clone()
+    }
+}
+
+/// The rooms beside tunnel `edge`; the ways it goes on as (`next`) and the
+/// open ones that meet it at an end are its own road there ([`TURNS_M`]),
+/// not another's.
+pub fn rooms(of: &Nearby<'_>, edge: u32, next: [Option<Next>; 2]) -> Rooms {
+    let (pkg, g) = (of.pkg, of.g);
+    let e = &g.edges[edge as usize];
+    let ends = [e.points[0], e.points[e.points.len() - 1]];
+    let own = round_of(g, edge, next);
+    let ways = Nearby::within(&of.ways, &own);
+    let own_road: Vec<(u32, [f64; 2])> = (next.into_iter().zip(ends))
+        .filter_map(|(n, end)| Some((n?, end)))
+        .flat_map(|(n, end)| n.chain().map(move |x| (x.0, end)))
+        .chain(meet_at_ends(g, edge, ways.iter().copied()))
         .collect();
-    let all = (own.iter()).fold(bounds(&e.points, reach), |a, b| {
-        [
-            a[0].min(b[0]),
-            a[1].min(b[1]),
-            a[2].max(b[2]),
-            a[3].max(b[3]),
-        ]
-    });
+    let all = (own.iter()).fold(area_of(&[], 0.0), |a, b| both(a, *b));
     let near = |a: [f64; 2], b: [f64; 2], half: f64| {
-        let b = bounds(&[a, b], half);
+        let b = area_of(&[a, b], half);
         meet(&all, &b) && own.iter().any(|o| meet(o, &b))
     };
     let (mut tunnels, mut lanes) = (Vec::new(), Vec::new());
-    for (i, o) in g.edges.iter().enumerate() {
-        if i as u32 == edge || o.profile.is_empty() {
-            continue;
-        }
+    for i in ways.into_iter().filter(|i| *i != edge) {
+        let o = &g.edges[i as usize];
         let half = tn::half_width(o.width_m);
         if !(o.points.windows(2)).any(|w| near(w[0], w[1], half)) {
             continue;
         }
         if o.tunnel {
-            tunnels.push(i as u32);
+            tunnels.push(i);
         }
-        lanes.push(i as u32);
+        lanes.push(i);
     }
     let close = |v: &Volume| {
         near(v.a, v.b, v.half)
@@ -516,9 +829,8 @@ pub fn rooms(pkg: &WorldPackage, g: &RoadGraph, edge: u32, next: [Option<Next>; 
                 .any(|(i, p)| *i == v.edge && (v.a[0] - p[0]).hypot(v.a[1] - p[1]) < TURNS_M)
     };
     let mut out = Rooms::default();
-    for (i, next) in tn::mouth::goes_on(g, &tunnels) {
-        let v: Vec<Volume> = ocw_world::road_clear::tunnel_volumes(pkg, g, i, next)
-            .into_iter()
+    for i in tunnels {
+        let v: Vec<Volume> = (of.volumes(i).iter().copied())
             .filter(|v| v.roof != Roof::Sky && close(v))
             .collect();
         rooms_of(&v, &Room::tube, &mut out.tubes);
@@ -550,9 +862,12 @@ pub fn rooms(pkg: &WorldPackage, g: &RoadGraph, edge: u32, next: [Option<Next>; 
             false => -UNDER_M,
         };
         rooms_of(&v, &|v| Room::lane(v, low(v), high), &mut out.lanes);
+        let over = |v: &Volume| v.ya - road_at(v.a) > CROSSES_M && !o.tunnel;
+        let lid = |v: &Volume| over(v).then(|| Room::lane(v, -UNDER_WAY_M, high))?;
+        rooms_of(&v, &lid, &mut out.over);
     }
-    out.squares = squares(pkg, g, &all, &|p| {
-        let on = own.iter().any(|b| meet(b, &bounds(&[p], 0.0)));
+    [out.squares, out.over_squares] = squares(of, &own, &|p| {
+        let on = own.iter().any(|b| meet(b, &area_of(&[p], 0.0)));
         let at_end = (ends.iter()).any(|q| (p[0] - q[0]).hypot(p[1] - q[1]) < TURNS_M);
         (on && !at_end).then(|| road_at(p))
     });
@@ -607,46 +922,21 @@ fn beyond(from: ([f64; 2], f64), to: ([f64; 2], f64), past: f64) -> ([f64; 2], f
     )
 }
 
-/// The rooms over the squares in the box `all`, where `road_at` gives the
+/// The rooms over the squares in the boxes `own`, where `road_at` gives the
 /// height of the tunnel's road beside a point of one.
+/// Also those over the tunnel as [`Rooms::over_squares`].
 fn squares(
-    pkg: &WorldPackage,
-    g: &RoadGraph,
-    all: &[f64; 4],
+    of: &Nearby<'_>,
+    own: &[Area],
     road_at: &dyn Fn([f64; 2]) -> Option<f64>,
-) -> Vec<Slab> {
-    /// No square is wider than this (m).
-    const WIDE_M: f64 = 400.0;
-    let Some(places) = (pkg.junctions.as_ref())
-        .and_then(|j| j.index.as_ref())
-        .map(|i| &i.places)
-    else {
-        return Vec::new();
-    };
-    let near = |lo: [f64; 2], hi: [f64; 2]| {
-        lo[0] <= all[2] && hi[0] >= all[0] && lo[1] <= all[3] && hi[1] >= all[1]
-    };
-    let mut out = Vec::new();
-    for i in 0..places.len() {
-        let wide = |c: [f64; 2]| near(c.map(|x| x - WIDE_M), c.map(|x| x + WIDE_M));
-        if !places.centre(i).is_some_and(wide)
-            || !(places.scan(i)).is_some_and(|p| p.solved && near(p.lo, p.hi))
-        {
-            continue;
-        }
-        let Some(p) = places.get(i) else {
+) -> [Vec<Slab>; 2] {
+    let (mut out, mut over) = (Vec::new(), Vec::new());
+    for i in Nearby::within(&of.places, own) {
+        let Some(square) = of.square(i) else {
             continue;
         };
-        let Some(surface) = ocw_world::junction::place::PlaceSurface::of(&p) else {
-            continue;
-        };
-        let high = (p.members.iter())
-            .filter_map(|m| g.edges.get(m.edge as usize))
-            .map(|e| ocw_world::passages::headroom_m(e.class))
-            .fold(2.5, f64::max)
-            + OVER_M;
-        for t in &surface.triangles {
-            let t = t.map(|i| DVec3::from(surface.vertices[i as usize]));
+        let (tris, high) = &*square;
+        for &t in tris {
             let c = (t[0] + t[1] + t[2]) / 3.0;
             // (A big piece counts by its corners too.)
             let Some(road) = [c, t[0], t[1], t[2]]
@@ -656,13 +946,16 @@ fn squares(
                 continue;
             };
             let low = match c.y - road > CROSSES_M {
-                true => CROSSED_OVER_M,
+                true => {
+                    over.extend(Slab::new(t, -UNDER_WAY_M, *high));
+                    CROSSED_OVER_M
+                }
                 false => -UNDER_M,
             };
-            out.extend(Slab::new(t, low, high));
+            out.extend(Slab::new(t, low, *high));
         }
     }
-    out
+    [out, over]
 }
 
 /// A corner of a piece: where it is, and its weights of the triangle's.
@@ -701,6 +994,10 @@ fn area(poly: &[Corner]) -> f64 {
         .sum()
 }
 
+fn bounds([a, b, c]: [DVec3; 3]) -> [DVec3; 2] {
+    [a.min(b).min(c), a.max(b).max(c)]
+}
+
 fn thin([a, b, c]: [DVec3; 3]) -> bool {
     let longest = a.distance(b).max(b.distance(c)).max(c.distance(a));
     (b - a).cross(c - a).length() < THIN_M * longest
@@ -708,30 +1005,70 @@ fn thin([a, b, c]: [DVec3; 3]) -> bool {
 
 type Piece = Vec<Corner>;
 
+/// A room ready to cut with: where it lies, and its sides.
+type Ready = ([DVec3; 2], Vec<Plane>);
+
 /// The rooms ready to cut with.
-pub struct Cutter(Vec<([DVec3; 2], Vec<Plane>)>);
+#[derive(Default)]
+pub struct Cutter {
+    rooms: Vec<Ready>,
+    /// Those over each cell of [`Self::CELL_M`].
+    cells: HashMap<(i32, i32), Vec<u32>>,
+}
 
 impl Cutter {
+    const CELL_M: f64 = 8.0;
+
     /// `less`: this far inside the rooms' walls and roofs only (m).
     pub fn new<'a>(rooms: impl IntoIterator<Item = &'a Room>, less: f64) -> Self {
-        Self(
+        Self::of(
             (rooms.into_iter())
                 .map(|r| (r.bounds(), r.planes(less)))
                 .collect(),
         )
     }
 
+    fn of(rooms: Vec<Ready>) -> Self {
+        let mut at: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
+        for (i, ([lo, hi], _)) in rooms.iter().enumerate() {
+            for c in cells([lo.x, lo.z], [hi.x, hi.z], Self::CELL_M) {
+                at.entry(c).or_default().push(i as u32);
+            }
+        }
+        Self { rooms, cells: at }
+    }
+
     /// The roads and squares of `all`.
     pub fn roads_of<'a>(all: impl IntoIterator<Item = &'a Rooms>) -> Self {
-        (all.into_iter()).fold(Self(Vec::new()), |c, r| {
+        let of = |r: &Rooms| -> Vec<Ready> {
             let lanes = r.lanes.iter().map(|r| (r.bounds(), r.planes(0.0)));
-            Self(c.0.into_iter().chain(lanes).collect()).and(&r.squares, 0.0)
-        })
+            let squares = r.squares.iter().map(|q| (q.bounds(), q.planes(0.0)));
+            lanes.chain(squares).collect()
+        };
+        Self::of(all.into_iter().flat_map(of).collect())
     }
 
     fn and(mut self, slabs: &[Slab], less: f64) -> Self {
-        (self.0).extend(slabs.iter().map(|q| (q.bounds(), q.planes(less))));
-        self
+        (self.rooms).extend(slabs.iter().map(|q| (q.bounds(), q.planes(less))));
+        Self::of(self.rooms)
+    }
+
+    /// The rooms that may reach into what lies between `lo` and `hi`, in
+    /// their order.
+    fn near(&self, lo: DVec3, hi: DVec3) -> Vec<&Ready> {
+        if self.rooms.is_empty() {
+            return Vec::new();
+        }
+        let mut at: Vec<u32> = cells([lo.x, lo.z], [hi.x, hi.z], Self::CELL_M)
+            .filter_map(|c| self.cells.get(&c))
+            .flatten()
+            .copied()
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        (at.into_iter().map(|i| &self.rooms[i as usize]))
+            .filter(|(b, _)| !lo.cmpgt(b[1]).any() && !hi.cmplt(b[0]).any())
+            .collect()
     }
 
     /// `pieces` of what lies between `lo` and `hi`: what of them is outside
@@ -739,10 +1076,7 @@ impl Cutter {
     fn part(&self, pieces: Vec<Piece>, [lo, hi]: [DVec3; 2]) -> (Vec<Piece>, Vec<Piece>) {
         let mut left = pieces;
         let mut within = Vec::new();
-        for (b, planes) in &self.0 {
-            if lo.cmpgt(b[1]).any() || hi.cmplt(b[0]).any() {
-                continue;
-            }
+        for (_, planes) in self.near(lo, hi) {
             let mut next = Vec::new();
             for poly in left {
                 let mut outside = Vec::new();
@@ -773,10 +1107,7 @@ impl Cutter {
     /// What is left of `tri` outside all rooms, but for what lies in the first
     /// of `keep`, and that outside the second: `None` if all of it.
     fn cut(&self, tri: [DVec3; 3], keep: Option<(&Self, &Self)>) -> Option<Vec<Piece>> {
-        let bounds = [
-            tri[0].min(tri[1]).min(tri[2]),
-            tri[0].max(tri[1]).max(tri[2]),
-        ];
+        let bounds = bounds(tri);
         let whole = vec![vec![
             (tri[0], DVec3::X),
             (tri[1], DVec3::Y),
@@ -793,26 +1124,51 @@ impl Cutter {
         (!gone.is_empty() || !under.is_empty()).then_some(left)
     }
 
-    /// Whether the line from `a` to `b` lies in an upright side of a room.
-    fn beside(&self, a: DVec3, b: DVec3) -> bool {
+    /// Whether the line from `a` to `b` lies in a side of a room that leans
+    /// less than `lean` (its normal's height).
+    fn beside(&self, a: DVec3, b: DVec3, lean: f64) -> bool {
         const E: f64 = 1e-3;
-        (self.0.iter()).any(|(_, planes)| {
+        let near = self.near(a.min(b) - DVec3::splat(E), a.max(b) + DVec3::splat(E));
+        near.iter().any(|(_, planes)| {
             (planes.iter())
-                .any(|x| x.n.y.abs() < 0.5 && [a, b].iter().all(|p| (x.n.dot(*p) - x.d).abs() < E))
+                .any(|x| x.n.y.abs() < lean && [a, b].iter().all(|p| (x.n.dot(*p) - x.d).abs() < E))
                 && [a, b]
                     .iter()
                     .all(|p| planes.iter().all(|x| x.n.dot(*p) <= x.d + E))
         })
     }
 
-    /// Whether `p` lies in one of the rooms or `beside` it at most (m).
-    pub fn holds(&self, p: DVec3, beside: f64) -> bool {
-        (self.0.iter()).any(|(_, planes)| planes.iter().all(|x| x.n.dot(p) <= x.d + beside))
+    /// The edges of `m`, cut out of the rooms, where it ends at one.
+    pub fn ends(&self, m: &MeshArrays) -> Vec<[DVec3; 2]> {
+        let mut out = Vec::new();
+        for t in m.indices.as_chunks::<3>().0 {
+            let p = t.map(|i| DVec3::from(m.positions[i as usize].map(f64::from)));
+            let [lo, hi] = bounds(p);
+            let e = DVec3::splat(0.01);
+            if self.near(lo - e, hi + e).is_empty() {
+                continue;
+            }
+            let edges = [[p[0], p[1]], [p[1], p[2]], [p[2], p[0]]];
+            out.extend(edges.into_iter().filter(|[a, b]| self.beside(*a, *b, 2.0)));
+        }
+        out
     }
 
-    /// Cuts the triangles of `m` out of the rooms; of each what lies in
-    /// `keep`'s stays.
-    pub fn cut_mesh<'k>(&self, m: &mut MeshArrays, keep: &dyn Fn([DVec3; 3]) -> Keep<'k>) {
+    /// Whether `p` lies in one of the rooms or `beside` it at most (m).
+    pub fn holds(&self, p: DVec3, beside: f64) -> bool {
+        let r = DVec3::splat(2.0 * beside);
+        (self.near(p - r, p + r).iter())
+            .any(|(_, planes)| planes.iter().all(|x| x.n.dot(p) <= x.d + beside))
+    }
+
+    /// Cuts the triangles of `m` out of the rooms and of `strips`, its floor's
+    /// alone ([`Keep::Floor`]); of each what lies in `keep`'s stays.
+    pub fn cut_mesh<'k>(
+        &self,
+        m: &mut MeshArrays,
+        strips: Option<&Self>,
+        keep: &dyn Fn([DVec3; 3]) -> Keep<'k>,
+    ) {
         if m.indices.is_empty() {
             return;
         }
@@ -820,7 +1176,14 @@ impl Cutter {
         let mut edges: Vec<([u32; 3], [Corner; 2])> = Vec::new();
         for t in std::mem::take(&mut m.indices).as_chunks::<3>().0 {
             let p = t.map(|i| DVec3::from(m.positions[i as usize].map(f64::from)));
-            let pieces = match keep(p) {
+            let [lo, hi] = bounds(p);
+            let beside = |c: &Self| c.near(lo, hi).is_empty();
+            if beside(self) && strips.is_none_or(beside) {
+                indices.extend(t);
+                continue;
+            }
+            let keep = keep(p);
+            let pieces = match &keep {
                 Keep::Nothing => self.cut(p, None),
                 Keep::Floor { lanes, own, strips } => lanes.cut(p, Some((own, strips))),
             };
@@ -833,11 +1196,11 @@ impl Cutter {
                 }
                 continue;
             };
-            if let Keep::Floor { lanes, strips, .. } = keep(p) {
+            if let Keep::Floor { lanes, strips, .. } = &keep {
                 (pieces.iter())
                     .flat_map(|q| (0..q.len()).map(move |i| [q[i], q[(i + 1) % q.len()]]))
                     .filter(|[a, b]| a.0.distance(b.0) > 5.0 * THIN_M)
-                    .filter(|[a, b]| lanes.beside(a.0, b.0) || strips.beside(a.0, b.0))
+                    .filter(|[a, b]| lanes.beside(a.0, b.0, 0.5) || strips.beside(a.0, b.0, 0.5))
                     .for_each(|e| edges.push((*t, e)));
             }
             for poly in pieces {

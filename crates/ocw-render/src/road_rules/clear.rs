@@ -120,6 +120,9 @@ const DRESS_MAX_UP_M: f32 = 2.2;
 const TUNNEL_STEP_M: f64 = 2.0;
 /// A square or joint this near a tunnel's end is where its road goes on (m).
 const AT_END_M: f64 = 15.0;
+/// The rooms of the ways beside a tunnel go by pieces of such a length (m),
+/// and a road's edge lies beside its line.
+const PIECE_M: f64 = ocw_world::graph::PROFILE_STEP_M + 3.0;
 /// A line obstacle's mesh reaches this far from its line (m).
 const LINE_REACH_M: f32 = 0.6;
 
@@ -349,15 +352,21 @@ fn report(
     }
 }
 
-/// Whether a tunnel's part `h` stands on one of `mine`, its own way and those
-/// it goes on as or that meet it at an end, or on a square or joint at one of
-/// the ends of its line `points`.
+/// Whether a tunnel's part `h` stands on its own way (the first of `mine`);
+/// on another of `mine`, those it goes on as or that meet it at an end, as
+/// far as the renderer takes them for its own road
+/// ([`crate::tunnel_clear::TURNS_M`]); or on a square or joint at one of the
+/// ends of its line `points`.
 fn of_its_own(mine: &[u32], points: &[[f64; 2]], h: &Hit) -> bool {
-    if let Who::Edge(e) = h.on {
-        return mine.contains(&e);
+    let within = |m: f64| {
+        let off = |q: &[f64; 2]| (q[0] - f64::from(h.at.x)).hypot(q[1] - f64::from(h.at.z));
+        points.first().is_some_and(|q| off(q) < m) || points.last().is_some_and(|q| off(q) < m)
+    };
+    match h.on {
+        Who::Edge(e) if mine.first() == Some(&e) => true,
+        Who::Edge(e) => mine.contains(&e) && within(crate::tunnel_clear::TURNS_M + PIECE_M),
+        _ => within(AT_END_M),
     }
-    let near = |q: &[f64; 2]| (q[0] - f64::from(h.at.x)).hypot(q[1] - f64::from(h.at.z)) < AT_END_M;
-    points.first().is_some_and(near) || points.last().is_some_and(near)
 }
 
 /// The terrain's cuts near a tile (its tunnels' portals, the openings
@@ -878,7 +887,9 @@ pub(crate) fn clear(
         }
         if let Some((g, next)) = ways.as_ref().filter(|_| !here.is_empty()) {
             let mut mine: Vec<u32> = vec![*ei];
-            mine.extend(crate::tunnel_clear::meet_at_ends(g, *ei).map(|x| x.0));
+            mine.extend(
+                crate::tunnel_clear::meet_at_ends(g, *ei, 0..g.edges.len() as u32).map(|x| x.0),
+            );
             let on = next.get(ei).into_iter().flatten().flatten();
             mine.extend(on.flat_map(|n| n.chain()).map(|x| x.0));
             let ends = &g.edges[*ei as usize].points;

@@ -320,7 +320,7 @@ fn no_wall_stands_on_a_square_beside_a_tunnel() {
         .map(|s| Slab { low: 0.05, ..*s })
         .collect();
     let on_it = |m: MeshArrays| -> f64 {
-        let room = Cutter(Vec::new()).and(&over, 0.05);
+        let room = Cutter::default().and(&over, 0.05);
         (m.indices.as_chunks::<3>().0.iter())
             .map(|x| x.map(|i| DVec3::from(m.positions[i as usize].map(f64::from))))
             .map(|t| {
@@ -375,7 +375,7 @@ fn a_cut_face_is_what_is_left_of_it() {
         indices: vec![0, 1, 2, 0, 2, 3],
         ..Default::default()
     };
-    Cutter::new([&room], 0.0).cut_mesh(&mut m, &|_| Keep::Nothing);
+    Cutter::new([&room], 0.0).cut_mesh(&mut m, None, &|_| Keep::Nothing);
     let area: f64 = (m.indices.as_chunks::<3>().0.iter())
         .map(|t| {
             let p = t.map(|i| DVec3::from(m.positions[i as usize].map(f64::from)));
@@ -408,6 +408,210 @@ fn no_hair_of_a_wall_stays_in_a_lane() {
         indices: (0..6).collect(),
         ..Default::default()
     };
-    Cutter::new([&room], 0.0).cut_mesh(&mut m, &|_| Keep::Nothing);
+    Cutter::new([&room], 0.0).cut_mesh(&mut m, None, &|_| Keep::Nothing);
     assert_eq!(m.indices, [3, 4, 5], "only the one beside the room stays");
+}
+
+/// Where the road turns the lining goes round the corner with a mitre: from
+/// one row to the next its outer wall ran across the lane (Andorra, way
+/// 308706383).
+#[test]
+fn the_outer_wall_goes_round_a_corner() {
+    for degrees in [35.0, 60.0, 90.0] {
+        let mut pkg = world(&Shape::default());
+        let mut g = pkg.graph.as_deref().unwrap().clone();
+        let e = &mut g.edges[TUNNEL];
+        let (sin, cos) = f64::to_radians(degrees).sin_cos();
+        let a = e.points[0];
+        // (Between two rows of the lining, which stand every 2 m.)
+        let b = [a[0] + 41.0, a[1]];
+        e.points = vec![a, b, [b[0] + 40.0 * cos, b[1] + 40.0 * sin]];
+        let n = (81.0 / ocw_world::graph::PROFILE_STEP_M).ceil() as usize + 1;
+        e.profile.truncate(n);
+        let (id, wide) = (e.id.0, e.width_m);
+        pkg.graph = Some(Arc::new(g));
+        let bored = Section {
+            from: 0.0,
+            to: 81.0,
+            kind: SectionKind::Bored,
+        };
+        (pkg.look.tunnels.as_mut().unwrap().edges).insert(id, vec![bored]);
+        let g = pkg.graph.as_deref().unwrap();
+        let i = TUNNEL as u32;
+        let t = PackageTunnel::of(&pkg, g, i, tn::mouth::goes_on(g, &[i])[&i]).unwrap();
+        let m = t.whole_meshes(0);
+        // Out of the corner to its outer side, a metre and a half up: the
+        // wall there stands no nearer than beside the straight road.
+        let (sin, cos) = f64::to_radians(degrees / 2.0).sin_cos();
+        let out = DVec3::new(sin, 0.0, -cos);
+        let y = t.samples[0].road_y + 1.5;
+        let o = DVec3::new(b[0], y, b[1]);
+        let near = (m.tube.indices.as_chunks::<3>().0.iter())
+            .filter_map(|x| {
+                let [p, q, r] = x.map(|i| DVec3::from(m.tube.positions[i as usize].map(f64::from)));
+                let (e1, e2) = (q - p, r - p);
+                let h = out.cross(e2);
+                let det = e1.dot(h);
+                let s = o - p;
+                let u = s.dot(h) / det;
+                let k = s.cross(e1);
+                let v = out.dot(k) / det;
+                let l = e2.dot(k) / det;
+                (det.abs() > 1e-9 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && l > 0.0).then_some(l)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let half = tn::half_width(wide);
+        assert!(
+            (half - 0.05..half / cos + 0.05).contains(&near),
+            "{degrees}: the wall {near} m beside the corner, {half} beside the road"
+        );
+    }
+}
+
+/// Where another way's lane is cut out of a tunnel's floor its edge is
+/// closed: a line of sky showed under it.
+#[test]
+fn the_edge_of_a_cut_floor_is_closed() {
+    let lane = |z: f64| Room {
+        a: [0.0, z],
+        dir: [1.0, 0.0],
+        len: 20.0,
+        y: 0.0,
+        slope: 0.0,
+        outline: vec![[-1.0, -0.05], [1.0, -0.05], [1.0, 3.0], [-1.0, 3.0]],
+    };
+    let lanes = Cutter::new([&lane(0.0)], 0.0);
+    let (own, strips) = (Cutter::default(), Cutter::new([&lane(-6.0)], 0.0));
+    let mut m = MeshArrays {
+        positions: vec![
+            [5.0, 0.0, -8.0],
+            [15.0, 0.0, -8.0],
+            [15.0, 0.0, 4.0],
+            [5.0, 0.0, 4.0],
+        ],
+        indices: vec![0, 2, 1, 0, 3, 2],
+        ..Default::default()
+    };
+    lanes.cut_mesh(&mut m, Some(&strips), &|_| Keep::Floor {
+        lanes: &lanes,
+        own: &own,
+        strips: &strips,
+    });
+    // How long the closed edges are at each z where one is.
+    let mut at = std::collections::BTreeMap::new();
+    for t in m.indices.as_chunks::<3>().0 {
+        let p = t.map(|i| DVec3::from(m.positions[i as usize].map(f64::from)));
+        let n = (p[1] - p[0]).cross(p[2] - p[0]);
+        if n.y.abs() < 1e-9 {
+            // (Two triangles, both sides.)
+            *at.entry((p[0].z * 100.0).round() as i64).or_insert(0.0) +=
+                n.length() / 2.0 / EDGE_M / 2.0;
+        }
+    }
+    assert_eq!(at.len(), 4, "{at:?}");
+    for (z, long) in at {
+        assert!([-700, -500, -100, 100].contains(&z), "{z}");
+        assert!((long - 10.0f64).abs() < 1e-3, "{z}: {long} m");
+    }
+}
+
+/// The ways and squares beside many tunnels are looked up once for all: the
+/// same rooms as for each alone.
+#[test]
+fn the_rooms_of_many_are_the_rooms_of_each() {
+    let pkg = fork(25.0, 12.0);
+    let g = pkg.graph.as_deref().unwrap();
+    let both = [TUNNEL as u32, g.edges.len() as u32 - 1];
+    let next = tn::mouth::goes_on(g, &both);
+    let all = Nearby::new(&pkg, g, &next);
+    for (i, n) in next {
+        let alone = rooms(&Nearby::new(&pkg, g, &[(i, n)].into()), i, n);
+        assert!(!alone.lanes.is_empty() && !alone.tubes.is_empty());
+        assert_eq!(rooms(&all, i, n), alone);
+    }
+}
+
+/// A road beside a tunnel, so low over it that it cuts into its roof: the
+/// roof is closed under it, and nothing of that stands on either road
+/// (Andorra, way 308706383: the sun fell on the road along the wall).
+#[test]
+fn the_roof_is_closed_under_a_road_that_cuts_it() {
+    let mut pkg = world(&Shape::default());
+    let mut g = pkg.graph.as_deref().unwrap().clone();
+    let mut e = g.edges[TUNNEL].clone();
+    let half = tn::half_width(e.width_m);
+    let (id, x) = (e.id.0, e.points[0][0] + 50.0);
+    e.id.0 = 7002;
+    e.osm_way = 7002;
+    (e.from.0, e.to.0) = (4, 5);
+    e.tunnel = false;
+    e.width_m = 3.0;
+    // Its edge over the tunnel's wall, 4.4 m over its road.
+    let z = e.points[0][1] + half + 0.9;
+    let road_y = e.profile[e.profile.len() / 2] as f64;
+    e.points = e.points.iter().map(|p| [p[0], z]).collect();
+    for y in &mut e.profile {
+        *y += 4.4;
+    }
+    g.edges.push(e);
+    pkg.graph = Some(Arc::new(g));
+    let to = 200.0;
+    let kind = SectionKind::Box;
+    let boxed = Section {
+        from: 0.0,
+        to,
+        kind,
+    };
+    (pkg.look.tunnels.as_mut().unwrap().edges).insert(id, vec![boxed]);
+    let g = pkg.graph.as_deref().unwrap();
+    let i = TUNNEL as u32;
+    let mut t = PackageTunnel::of(&pkg, g, i, tn::mouth::goes_on(g, &[i])[&i]).unwrap();
+    assert!(!t.rooms.over.is_empty());
+    let m = t.meshes(0);
+    // Straight up beside the wall: the roof, or what closes it.
+    let over = |m: &crate::tunnel_mesh::TunnelMeshes, x: f64, z: f64| {
+        [&m.tube, &m.lit]
+            .into_iter()
+            .flat_map(|m| m.indices.as_chunks::<3>().0.iter().map(move |t| (m, t)))
+            .filter_map(|(m, t)| {
+                let [a, b, c] = t.map(|i| DVec3::from(m.positions[i as usize].map(f64::from)));
+                let n = (b - a).cross(c - a);
+                let w = |p: DVec3, q: DVec3| (q.x - p.x) * (z - p.z) - (q.z - p.z) * (x - p.x);
+                let s = [w(a, b), w(b, c), w(c, a)];
+                let within = s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0);
+                (within && n.y.abs() > 1e-6)
+                    .then(|| a.y - (n.x * (x - a.x) + n.z * (z - a.z)) / n.y)
+            })
+            .filter(|y| *y > road_y + 1.0)
+            .fold(f64::INFINITY, f64::min)
+    };
+    for k in 0..20 {
+        let up = over(&m, x + f64::from(k) * 0.53, z - 0.9 - 0.2) - road_y;
+        assert!((4.2..4.4).contains(&up), "{k}: closed {up} m over the road");
+    }
+    // Not in the tunnel's own headroom.
+    let (hit, _) = on_road(&t, &m.lit);
+    assert!(hit < 0.01, "{hit} m2 on its road");
+    // A junction or a square there instead, in two pieces.
+    let at = |k: f64, l: f64| DVec3::new(x + 12.0 * k, road_y + 4.4, z - 1.5 + 3.0 * l);
+    let pieces = [
+        [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0)],
+        [at(0.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)],
+    ];
+    let slabs = |low: f64| {
+        pieces
+            .iter()
+            .filter_map(|p| Slab::new(*p, low, 2.5))
+            .collect()
+    };
+    t.rooms = Rooms {
+        squares: slabs(CROSSED_OVER_M),
+        over_squares: slabs(-UNDER_WAY_M),
+        ..Rooms::default()
+    };
+    let m = t.meshes(0);
+    for k in 1..20 {
+        let up = over(&m, x + f64::from(k) * 0.53, z - 0.9 - 0.2) - road_y;
+        assert!((4.2..4.4).contains(&up), "square {k}: closed {up} m over");
+    }
 }

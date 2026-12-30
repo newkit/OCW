@@ -370,6 +370,30 @@ fn a_low_wall_reaches_the_ground_behind_it() {
         }
     }
     assert!(cuts_seen > 100, "{cuts_seen}: no cut looked into");
+    // Its top lies over the ground behind it, past the cut: the lid falls
+    // off to the hill, never to the road.
+    let mut walls = 0;
+    for [a, b, c] in &tris {
+        let level = (*b - *a).cross(*c - *a).normalize_or_zero().y.abs();
+        for p in [a, b, c] {
+            let d = *p - Vec3::new(AT[0] as f32, 0.0, AT[1] as f32);
+            let (on, off) = (d.dot(dir), d.dot(right));
+            let face = (t.runs[0].half + SIDE_M) as f32;
+            // (Under the deck it goes up to that, its foot is in the ground.)
+            if level > 0.1 || !(4.4..5.8).contains(&on.abs()) || (off.abs() - face).abs() > 0.01 {
+                continue;
+            }
+            let q = *p + right * off.signum() * (INTO_WALL_M + LID_M) as f32;
+            let Some(h) = ground(f64::from(q.x), f64::from(q.z)) else {
+                continue;
+            };
+            if f64::from(p.y) > LOWER_Y + 0.1 {
+                assert!(f64::from(p.y) > h, "{p}: the ground behind is {h} m high");
+                walls += 1;
+            }
+        }
+    }
+    assert!(walls > 4, "{walls} tops");
 }
 
 /// Inside a corner no wall runs on onto the way that turns there (Tenerife,

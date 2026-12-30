@@ -67,7 +67,7 @@ fn a_gap_is_found() {
                 &t.mouths,
             ),
             mouths: t.mouths.iter().map(|m| (i, m.clone())).collect(),
-            lanes: crate::tunnel_clear::Cutter::new(&t.rooms.lanes, 0.0),
+            shared: Default::default(),
             ground: &ground,
         }
     };
@@ -219,4 +219,69 @@ fn no_drawn_plant_or_ground_detail_stands_in_a_tunnel_through_a_wood() {
         }
         assert!(bits > 500, "{name}: {bits} bits");
     }
+}
+
+/// Two tunnels that lie in each other where they come out share their
+/// opening: only in front of both portals, over their roads. A portal alone,
+/// one further off, one over it or the other way round shares none.
+#[test]
+fn a_shared_opening_is_in_front_of_both_portals_only() {
+    let pkg = world(&Shape::default());
+    let t = crate::portal_earth::tests::tunnel(&pkg);
+    let class = ocw_world::graph::RoadClass::Tertiary;
+    let m = &t.mouths[0];
+    let x = m.road[0];
+    let (out, side) = (x.dir, [-x.dir[1], x.dir[0]]);
+    let moved = |along: f64, beside: f64, up: f64| {
+        let mut t = t.clone();
+        for m in &mut t.mouths {
+            for q in &mut m.road {
+                for k in 0..2 {
+                    q.p[k] += out[k] * along + side[k] * beside;
+                }
+                q.road_y += up;
+            }
+        }
+        t
+    };
+    // (The tube of the longer one: it comes out 10 m farther on.)
+    let shared = |other: &PackageTunnel, inside: &dyn Fn(u32, Vec3) -> bool| {
+        let both = [(&t, 0, class), (other, 1, class)];
+        shared_openings(m, both.into_iter(), inside)
+    };
+    let at = |along: f64, beside: f64, up: f64| {
+        let p = [0, 1].map(|k| x.p[k] + out[k] * along + side[k] * beside);
+        bevy::math::DVec3::new(p[0], x.road_y + up, p[1])
+    };
+    let long = moved(10.0, 3.0, 0.0);
+    let tube = |i: u32, p: Vec3| {
+        let d = [f64::from(p.x) - x.p[0], f64::from(p.z) - x.p[1]];
+        let [along, beside] = [out, side].map(|v| d[0] * v[0] + d[1] * v[1]);
+        i == 0
+            && along < 10.0
+            && (beside - 3.0).abs() < x.half
+            && (0.0..5.0).contains(&(f64::from(p.y) - x.road_y))
+    };
+    let s = shared(&long, &tube);
+    for along in [0.5, 5.0, 9.0] {
+        assert!(s.holds(at(along, 0.0, 1.0), 0.0), "{along}");
+    }
+    // Not behind the portal, not where the longer one has ended, not beside
+    // or over the road's clear profile.
+    let half = t.width / 2.0;
+    for (along, beside, up) in [
+        (-1.0, 0.0, 1.0),
+        (13.5, 0.0, 1.0),
+        (5.0, -0.4 - half, 1.0),
+        (5.0, 0.4 + half, 1.0),
+        (5.0, 0.0, 5.5),
+    ] {
+        assert!(
+            !s.holds(at(along, beside, up), 0.0),
+            "{along} {beside} {up}"
+        );
+    }
+    // A road that never lies in the other tunnel opens nothing.
+    let s = shared(&long, &|_, _| false);
+    assert!(!s.holds(at(0.5, 0.0, 1.0), 0.0));
 }
