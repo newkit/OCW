@@ -69,22 +69,46 @@ pub struct WaterTile {
 /// into the plain ribbon it goes on as (m).
 pub const TAPER_M: f32 = 10.0;
 
+/// The current of a last row whose stream goes on as a ribbon for a few
+/// metres only, up to its next bed (m/s; [`WaterTile::run_on`]). Too slow to
+/// be drawn as a current.
+const RUN_ON_FLOW: f32 = 1e-3;
+
 /// Where the detailed streams of a tile end: the points of their last rows,
 /// which carry no current ([`WaterTile::ends`]).
 #[derive(Clone, Debug, Default)]
-pub struct Ends(Vec<[f32; 2]>);
+pub struct Ends {
+    at: Vec<[f32; 2]>,
+    /// Those where the stream soon has a bed again.
+    run_on: Vec<[f32; 2]>,
+}
+
+fn fade<'a>(at: impl Iterator<Item = &'a [f32; 2]>, x: f32, z: f32) -> f32 {
+    let near = at
+        .map(|p| (p[0] - x).powi(2) + (p[1] - z).powi(2))
+        .fold(f32::INFINITY, f32::min);
+    let t = (near.sqrt() / TAPER_M).min(1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 impl Ends {
-    /// How much of the detail shows at (x, z): 0 at an end, 1 from
-    /// [`TAPER_M`] on. A pond has no ends.
+    /// How much of the banks and the current shows at (x, z): 0 at an end,
+    /// 1 from [`TAPER_M`] on. A pond has no ends.
     pub fn shows(&self, x: f32, z: f32) -> f32 {
-        let near = self
-            .0
+        fade(self.at.iter().chain(&self.run_on), x, z)
+    }
+
+    /// How much of the clear colour shows at (x, z): it fades out only where
+    /// the stream stays plain, not before a short break.
+    pub fn colour(&self, x: f32, z: f32) -> f32 {
+        fade(self.at.iter(), x, z)
+    }
+
+    /// Whether the run that ends at (x, z) goes on in its colour.
+    pub fn runs_on(&self, x: f32, z: f32) -> bool {
+        self.run_on
             .iter()
-            .map(|p| (p[0] - x).powi(2) + (p[1] - z).powi(2))
-            .fold(f32::INFINITY, f32::min);
-        let t = (near.sqrt() / TAPER_M).min(1.0);
-        t * t * (3.0 - 2.0 * t)
+            .any(|p| (p[0] - x).hypot(p[1] - z) < 0.05)
     }
 }
 
@@ -97,27 +121,45 @@ pub struct Sample {
 }
 
 impl WaterTile {
-    /// The ends of the detailed streams: every other point of their surface
-    /// has a current, only the row that meets the plain ribbon rests.
-    pub fn ends(&self) -> Ends {
-        let mut at: Vec<u32> = self
-            .cells
+    /// The points of the streams' last rows: every other point of their
+    /// surface has a current, only the row that meets the plain ribbon rests.
+    fn end_points(&self) -> BTreeSet<u32> {
+        self.cells
             .values()
             .flat_map(|c| &c.faces)
             .filter(|f| f.surface == Surface::Stream)
             .flat_map(|f| f.indices)
-            .filter(|&i| self.vertices[i as usize].flow == [0.0; 2])
-            .collect();
-        at.sort_unstable();
-        at.dedup();
-        Ends(
-            at.into_iter()
-                .map(|i| {
-                    let [x, _, z] = self.vertices[i as usize].bed;
-                    [x, z]
-                })
-                .collect(),
-        )
+            .filter(|&i| {
+                let [x, z] = self.vertices[i as usize].flow;
+                x.hypot(z) < 2.0 * RUN_ON_FLOW
+            })
+            .collect()
+    }
+
+    /// The ends of the detailed streams.
+    pub fn ends(&self) -> Ends {
+        let mut out = Ends::default();
+        for i in self.end_points() {
+            let v = &self.vertices[i as usize];
+            let to = if v.flow == [0.0; 2] {
+                &mut out.at
+            } else {
+                &mut out.run_on
+            };
+            to.push([v.bed[0], v.bed[2]]);
+        }
+        out
+    }
+
+    /// Marks the row that ends at local (x, z), `half` metres to each side:
+    /// the stream has a bed again after a short break.
+    pub fn run_on(&mut self, x: f32, z: f32, half: f32) {
+        for i in self.end_points() {
+            let v = &mut self.vertices[i as usize];
+            if (v.bed[0] - x).hypot(v.bed[2] - z) <= half + 0.05 {
+                v.flow = [RUN_ON_FLOW, 0.0];
+            }
+        }
     }
 
     /// Whether water lies at local (x, z) or within `r` metres of it (the

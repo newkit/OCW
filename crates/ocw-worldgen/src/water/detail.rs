@@ -71,6 +71,8 @@ pub struct Report {
     pub raised_ponds: Vec<(i64, f64, Point)>,
     /// Plain pieces under 25 m between two runs of a stream, by reason.
     pub breaks: BTreeMap<Plain, usize>,
+    /// Breaks the apps draw in the stream's own colour ([`RUN_ON_M`]).
+    pub run_on: usize,
     pub retained: BTreeMap<Skip, usize>,
     pub bytes: usize,
 }
@@ -112,12 +114,13 @@ impl Report {
             .map(|(why, m)| format!("{why:?} {:.1} km", m / 1000.))
             .collect();
         format!(
-            "water detail: {:.1} of {:.1} km of streams have a bed ({:.1} %); plain: {}; short breaks inside streams: {:?}; ponds left to the grid: {:?}, on a wall above the ground: {:?}",
+            "water detail: {:.1} of {:.1} km of streams have a bed ({:.1} %); plain: {}; short breaks inside streams: {:?}, {} breaks run on in colour; ponds left to the grid: {:?}, on a wall above the ground: {:?}",
             self.detailed_m / 1000.,
             (self.detailed_m + plain) / 1000.,
             100. * self.detailed_m / (self.detailed_m + plain).max(1.),
             by.join(", "),
             self.breaks,
+            self.run_on,
             self.plain_ponds,
             self.raised_ponds
                 .iter()
@@ -496,8 +499,86 @@ impl Plan {
                 pkg.look.water_detail.insert(key, Arc::new(out));
             }
         }
+        report.run_on = run_on(pkg);
         report
     }
+}
+
+/// Up to this far apart two beds of one stream are drawn as one: the ribbon
+/// between them keeps their colour (m).
+pub const RUN_ON_M: f64 = 40.;
+
+/// Marks the ends on both sides of a short break, inside a tile and over
+/// its border, and counts the breaks.
+fn run_on(pkg: &mut WorldPackage) -> usize {
+    struct Open {
+        tile: TileKey,
+        at: [f32; 4],
+        plain_m: f64,
+    }
+    let Some(lines) = pkg.look.water_lines.as_ref() else {
+        return 0;
+    };
+    let mut marks: BTreeMap<TileKey, Vec<[f32; 4]>> = BTreeMap::new();
+    // The spans on a border stand in both tiles.
+    let mut borders: BTreeMap<[u32; 4], Vec<Open>> = BTreeMap::new();
+    let mut count = 0;
+    for (&tile, patch) in &pkg.look.water_detail {
+        for (id, line) in lines.tiles.get(&tile).into_iter().flatten().enumerate() {
+            let p = &line.points;
+            let beds: Vec<usize> = (0..p.len().saturating_sub(1))
+                .filter(|&j| patch.replaced.contains(&[id as u32, j as u32]))
+                .collect();
+            let (Some(&first), Some(&last)) = (beds.first(), beds.last()) else {
+                continue;
+            };
+            let metres = |from: usize, to: usize| -> f64 {
+                p[from..=to]
+                    .windows(2)
+                    .map(|w| f64::from((w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2])))
+                    .sum()
+            };
+            for w in beds.windows(2).filter(|w| w[1] > w[0] + 1) {
+                if metres(w[0] + 1, w[1]) <= RUN_ON_M {
+                    marks
+                        .entry(tile)
+                        .or_default()
+                        .extend([p[w[0] + 1], p[w[1]]]);
+                    count += 1;
+                }
+            }
+            let n = p.len() - 1;
+            for (span, at, plain_m) in [
+                (0, p[first], metres(0, first)),
+                (n - 1, p[last + 1], metres(last + 1, n)),
+            ] {
+                let (a, b) = (p[span], p[span + 1]);
+                borders
+                    .entry([a[0], a[2], b[0], b[2]].map(f32::to_bits))
+                    .or_default()
+                    .push(Open { tile, at, plain_m });
+            }
+        }
+    }
+    for pair in borders.values() {
+        if let [a, b] = pair.as_slice()
+            && a.tile != b.tile
+            && a.plain_m + b.plain_m <= RUN_ON_M
+        {
+            marks.entry(a.tile).or_default().push(a.at);
+            marks.entry(b.tile).or_default().push(b.at);
+            count += 1;
+        }
+    }
+    for (tile, at) in marks {
+        let o = tile.origin(f64::from(pkg.tile_size_m));
+        let patch = Arc::make_mut(pkg.look.water_detail.get_mut(&tile).expect("marked"));
+        for [x, _, z, width] in at {
+            let [x, z] = [f64::from(x) - o[0], f64::from(z) - o[1]].map(|v| v as f32);
+            patch.run_on(x, z, width * 0.5);
+        }
+    }
+    count
 }
 
 fn merge(out: &mut WaterTile, patch: WaterTile) -> Result<usize, Skip> {

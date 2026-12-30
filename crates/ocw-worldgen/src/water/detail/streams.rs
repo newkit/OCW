@@ -424,6 +424,10 @@ fn join(g: &Grid, old: [[f32; 3]; 3], station: f64) -> Result<Row, Skip> {
         s.p = xz(p);
         let h = g.pkg.surface_height(s.p.x, s.p.y).ok_or(Skip::Border)?;
         s.level = f64::from(p[1].max(h as f32 + 0.08));
+        // The plain ribbon itself hangs over the slope here.
+        if s.level - h > MAX_RAISED_M {
+            return Err(Skip::Raised);
+        }
         // Taper into the original ground. A full-height bank here
         // would stick up through the adjacent draped span.
         // Two centimetres of clearance also allow for the change
@@ -473,10 +477,18 @@ fn channel(
         let h = ground(s.centre)? - INSET_M;
         raw.push(s.level.clamp(h - 0.1, h + 0.1));
         distance.push(s.distance_m - from);
-        let sides = [ground(s.at(-s.half_width))?, ground(s.at(s.half_width))?];
+        // The ground beside it, also half way to the next section.
+        let along = -DVec2::from(s.right).perp() * 1.5;
+        let mut side = f64::INFINITY;
+        for offset in [-s.half_width, s.half_width] {
+            for step in [-1., 0., 1.] {
+                let p = DVec2::from(s.at(offset)) + along * step;
+                side = side.min(ground(p.into())?);
+            }
+        }
         // Off the last row the shore still lies on the ground.
         let share = taper(s.distance_m - from, to - from);
-        cap.push(sides[0].min(sides[1]) + MAX_RAISED_M / share.max(0.01));
+        cap.push(side + MAX_RAISED_M / share.max(0.01));
     }
     raw.push(end[2].level);
     distance.push(to - from);

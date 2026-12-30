@@ -11,8 +11,10 @@ use crate::shore::RIBBON_MIN_WIDTH_M;
 
 mod bends;
 
-/// A fit may correct a local DEM bump, but must not cut through a ridge.
+/// A fit may fill a local dip of the DEM by this much, and cut a notch of
+/// up to [`MAX_CUT_M`] through a bump, but not through a ridge.
 pub const MAX_ADJUSTMENT_M: f64 = 0.75;
+pub const MAX_CUT_M: f64 = 1.25;
 /// Maximum drop per horizontal metre away from a mapped fall.
 const MAX_GRADE: f64 = 0.30;
 /// The water surface sits just below the surrounding ground.
@@ -320,8 +322,8 @@ impl Network {
 }
 
 /// The levels of a stream over its stations: never uphill, no steeper than
-/// [`MAX_GRADE`], within [`MAX_ADJUSTMENT_M`] of the ground and nowhere
-/// above `cap`. Finds a profile whenever there is one: what the rest of the
+/// [`MAX_GRADE`], within the adjustment and the cut of the ground and
+/// nowhere above `cap`. Finds a profile whenever there is one: what the rest of the
 /// stream still needs bounds each level, so one bump never breaks a run
 /// that could go on through it.
 pub(super) fn downhill(
@@ -358,7 +360,7 @@ pub(super) fn downhill(
     let mut range = vec![[top; 2]];
     for (i, &h) in raw.iter().enumerate().take(last).skip(1) {
         wanted.push(h.min(cap(i)));
-        range.push([h - MAX_ADJUSTMENT_M, (h + MAX_ADJUSTMENT_M).min(cap(i))]);
+        range.push([h - MAX_CUT_M, (h + MAX_ADJUSTMENT_M).min(cap(i))]);
     }
     range.push([bottom; 2]);
     for i in (0..last).rev() {

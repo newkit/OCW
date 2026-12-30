@@ -544,6 +544,47 @@ fn a_bump_within_the_limits_leaves_no_break_in_the_stream() {
     let report = plan.bake(&mut pkg, &HashSet::from([(40, 20)]));
     assert_eq!(report.reaches, 2, "{report:?}");
     assert_eq!(report.breaks.values().sum::<usize>(), 1, "{report:?}");
+    // There the stream keeps its colour, only the banks fade out.
+    assert_eq!(report.run_on, 1);
+    let w = WaterTile::of(&pkg, KEY).unwrap();
+    let at = |j: usize| {
+        let p = pkg.look.water_lines.as_ref().unwrap().tiles[&KEY][0].points[j];
+        [p[0], p[2]]
+    };
+    let ends = w.ends();
+    let first = (0..60)
+        .find(|&j| !w.replaced.contains(&[0, j as u32]))
+        .unwrap();
+    let [x, z] = at(first);
+    assert!(ends.runs_on(x, z) && ends.shows(x, z) == 0. && ends.colour(x, z) == 1.);
+    // Not where the stream stays plain, here at its own ends.
+    let [x, z] = at(0);
+    assert!(!ends.runs_on(x, z) && ends.colour(x, z) == 0.);
+}
+
+/// Every kilometre a stream turned plain for 15 - 30 m at the border of a
+/// tile (47.267,9.5368, 2026-12-30).
+#[test]
+fn a_stream_keeps_its_colour_over_a_tile_border() {
+    let mut pkg = earth();
+    let east = TileKey { x: 1, z: 0 };
+    let mut next = pkg.tiles[&KEY].clone();
+    next.key = east;
+    next.heights.iter_mut().for_each(|h| *h -= 20.);
+    pkg.tiles.insert(east, next);
+    let plan = stream(&mut pkg, [800., 102.], [1200., 102.]);
+    let report = plan.bake(&mut pkg, &HashSet::new());
+    assert_eq!((report.reaches, report.run_on), (2, 1), "{report:?}");
+    for (key, end) in [(KEY, 995.), (east, 5.)] {
+        let ends = WaterTile::of(&pkg, key).unwrap().ends();
+        let mark = (0..=8)
+            .map(|i| end + (i as f32 * 5.) * if key == KEY { -1. } else { 1. })
+            .find(|&x| ends.runs_on(x, 102.));
+        assert!(mark.is_some(), "{key:?}");
+    }
+    // Nothing goes on where the other tile has no bed.
+    let report = plan.bake(&mut pkg, &(200..=240).map(|i| (i, 20)).collect());
+    assert_eq!((report.reaches, report.run_on), (1, 0), "{report:?}");
 }
 
 /// On cross slopes the water stood up to 1.4 m above the ground on a wall

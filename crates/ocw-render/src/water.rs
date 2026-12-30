@@ -339,7 +339,23 @@ fn ribbon_parts(
         let wide = f64::from(l.width_m) >= 8.0;
         let m = if wide { &mut parts.0 } else { &mut parts.1 };
         let base = m.positions.len() as u32;
-        for row in ocw_world::water_lines::ribbon_rows(&l.points) {
+        let on = detail.filter(|_| !wide).map(|t| {
+            detail::run_on(
+                t,
+                key.origin(f64::from(pkg.tile_size_m)),
+                line as u32,
+                &l.points,
+            )
+        });
+        for (j, row) in ocw_world::water_lines::ribbon_rows(&l.points)
+            .into_iter()
+            .enumerate()
+        {
+            // Between two beds close by the stream keeps their colour.
+            let clear = on
+                .as_ref()
+                .is_some_and(|on| on.get(j).is_some_and(|&v| v) || (j > 0 && on[j - 1]));
+            let kind = if clear { KIND_STREAM } else { KIND_RIVER };
             for (i, [x, level, z]) in row.into_iter().enumerate() {
                 let across = if i == 1 { 1.0 } else { 0.0 };
                 let g = (wide || !levels)
@@ -356,7 +372,7 @@ fn ribbon_parts(
                 m.positions.push([x, y, z]);
                 m.normals.push([0.0, 1.0, 0.0]);
                 m.colors.push([1.0; 4]);
-                m.uvs.push([depth - (1.0 - across) * 0.02, KIND_RIVER]);
+                m.uvs.push([depth - (1.0 - across) * 0.02, kind]);
             }
         }
         for j in 0..n - 1 {

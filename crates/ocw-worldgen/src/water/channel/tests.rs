@@ -189,7 +189,11 @@ fn a_profile_is_found_whenever_one_keeps_the_limits() {
         assert!(w[0] + 1e-9 >= w[1], "uphill at {i}: {y:?}");
         assert!(w[0] - w[1] <= 0.9 + 1e-9, "steep at {i}: {y:?}");
     }
-    assert!(y.iter().zip(h).all(|(y, h)| (y - h).abs() <= 0.75 + 1e-9));
+    assert!(
+        y.iter()
+            .zip(h)
+            .all(|(y, h)| (-1.25 - 1e-9..=0.75 + 1e-9).contains(&(y - h)))
+    );
     // Not above the cap, and refused where the cap leaves no way.
     let low = downhill(&h, &d, [None, None], false, &|i| {
         if i == 3 { 9.98 } else { 99. }
@@ -197,7 +201,7 @@ fn a_profile_is_found_whenever_one_keeps_the_limits() {
     .unwrap();
     assert!(low[3] <= 9.98);
     let none = downhill(&h, &d, [None, None], false, &|i| {
-        if i == 3 { 9.5 } else { 99. }
+        if i == 3 { 9.4 } else { 99. }
     });
     assert_eq!(none, Err(Exception::TooDeep));
 }
