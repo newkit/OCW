@@ -426,6 +426,14 @@ pub fn state(world: &World) -> serde_json::Value {
         "targets": world
             .get_resource::<ocw_render::workshop::WorkshopDrawn>()
             .map(|d| d.targets.iter().cloned().collect::<std::collections::BTreeMap<_, _>>()),
+        // A loading mark must never count as a finished picture in a screenshot.
+        "pictures": world.get_resource::<ocw_render::thumbs::Thumbnails>().map(|t| serde_json::json!({
+            "limit": t.cache.capacity(),
+            "cached": t.cache.len(),
+            "queued": t.cache.queued(),
+            "rendering": t.cache.rendering(),
+            "renders": t.cache.renders,
+        })),
         "shown_number": view
             .and_then(|v| v.rider.as_ref())
             .map(|r| r.look.design.number),
@@ -683,6 +691,12 @@ pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
         app.insert_resource(bevy::light::PointLightShadowMap { size });
     }
     if memory.phone {
+        // The GL renderer also uses this budget on larger devices. A phone
+        // using WebGPU still has the same limit on pictures (4T).
+        app.world_mut()
+            .resource_mut::<ocw_render::thumbs::Thumbnails>()
+            .cache
+            .set_cap(ocw_render::thumbs::CACHE_SIZE_GL);
         app.add_systems(Startup, move || {
             info!(
                 "phone memory: shadow map at most {}², point shadow cube {}²",

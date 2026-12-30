@@ -27,6 +27,18 @@ class SceneCheck(unittest.TestCase):
         self.assertEqual(sorted(sc.cards(targets)), ["choice:0:0", "choice:0:1"])
         self.assertEqual(sc.empty_cards(g, targets), ["choice:0:1"])
 
+    def test_a_loading_mark_is_not_a_picture(self):
+        targets = {"choice:0:0": [0, 0, 100, 100]}
+        dots = picture(100, 100, lambda x, y:
+                       36 if any((x - c) ** 2 + (y - 30) ** 2 <= 9 for c in (38, 50, 62)) else 180)
+        self.assertEqual(sc.empty_cards(dots, targets), ["choice:0:0"])
+
+    def test_check_the_middle_of_a_narrow_subject_and_stay_inside_the_picture(self):
+        targets = {"choice:0:0": [0, 0, 100, 100], "choice:0:1": [0, 100, 100, 100]}
+        narrow = picture(100, 120, lambda x, y: 30 if 44 < x < 56 else 180)
+        self.assertEqual(list(sc.cards(targets, narrow[:2])), ["choice:0:0"])
+        self.assertEqual(sc.empty_cards(narrow, targets), [])
+
     def test_the_rider_changes_with_the_jersey(self):
         a = picture(100, 100, lambda x, y: 30)
         b = picture(100, 100, lambda x, y: 220 if 40 <= x < 60 else 33)

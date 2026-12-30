@@ -33,25 +33,36 @@ def _part(gray, box):
     return [px[y * w + x0:y * w + x1] for y in range(y0, y1)] if x1 > x0 else []
 
 
-def deviation(gray, box):
-    """The standard deviation of the grey values in `box`."""
+def deviation(gray, box, trim=0):
+    """The standard deviation of the grey values in `box`. With `trim`,
+    discard that share of the darkest and lightest pixels first."""
     v = [x for row in _part(gray, box) for x in row]
     if not v:
         return 0.0
+    n = int(len(v) * trim)
+    if n:
+        v = sorted(v)[n:-n]
     mean = sum(v) / len(v)
     return (sum((x - mean) ** 2 for x in v) / len(v)) ** 0.5
 
 
-def cards(targets):
-    """The cards among the page's targets (name -> left, top, width, height)."""
-    return {n: r for n, r in (targets or {}).items() if n.startswith("choice:") and r[3] >= CARD_MIN_H}
+def cards(targets, size=None):
+    """The cards among the page's targets. With a viewport size, require
+    the whole sample above the name to fit in the picture."""
+    def visible(x, y, w, h):
+        return (size is None or (0 <= x + 0.2 * w and x + 0.8 * w <= size[0]
+                                 and 0 <= y + 0.1 * h and y + 0.5 * h <= size[1]))
+    return {n: r for n, r in (targets or {}).items()
+            if n.startswith("choice:") and r[3] >= CARD_MIN_H and visible(*r)}
 
 
 def empty_cards(gray, targets):
     """The cards whose small picture shows nothing. Looked at is the
-    picture's middle, above the name."""
-    return sorted(n for n, (x, y, w, h) in cards(targets).items()
-                  if deviation(gray, (x + 0.2 * w, y + 0.1 * h, 0.6 * w, 0.4 * h)) < EMPTY_DEVIATION)
+    picture above the name. The three loading dots alone cover less
+    than 5 percent of the sample. Keep the centre for narrow subjects."""
+    return sorted(n for n, (x, y, w, h) in cards(targets, gray[:2]).items()
+                  if deviation(gray, (x + 0.2 * w, y + 0.1 * h, 0.6 * w, 0.4 * h), trim=0.05)
+                  < EMPTY_DEVIATION)
 
 
 def changed(a, b, box):

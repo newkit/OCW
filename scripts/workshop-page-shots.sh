@@ -9,7 +9,9 @@
 # the virtual trainer and no sound.
 #   scripts/workshop-page-shots.sh [NAME...]     (default: all)
 #
-# Writes $OCW_SHOTS_OUT/NAME.jpg (default test-output/workshop-pages).
+# Writes $OCW_SHOTS_OUT/NAME.jpg (default test-output/workshop-pages); with
+# OCW_SHOTS_PERF=DIR (an absolute path) also each run's frame times and memory
+# to DIR/NAME/perf.json.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=${OCW_SHOTS_OUT:-test-output/workshop-pages}
@@ -48,7 +50,8 @@ shot() { # NAME WxH RIDER... -- LINE...
   rider_file "$CONFIG/$name" "${rider[@]:0:3}"
   OCW_CONFIG_DIR="$CONFIG/$name" OCW_DATA_DIR="$CONFIG/$name" \
     .claude/skills/run-ocw/drive.sh shot-wayland "$OUT/$name.jpg" "${OCW_SHOTS_DELAY:-55}" -- \
-    --window "$size" --virtual --power 180 --workshop-as $as "${rider[@]:3}" "${lines[@]}"
+    --window "$size" --virtual --power 180 --workshop-as $as "${rider[@]:3}" "${lines[@]}" \
+    ${OCW_SHOTS_PERF:+--perf-log "$OCW_SHOTS_PERF/$name"}
   grep -h "error:\|no page" "$OUT/$name.log" | sed "s/^/$name: /" || true
 }
 WIDE=1280x720 PHONE=390x844
@@ -115,6 +118,17 @@ for s in wide phone side; do
   shot "list-damaged-$s" $size "${BEA[@]}" -- "$RICH" "workshop.damage front_wheel 40" \
     "workshop.damage cockpit 55" "workshop.damage rider 45" "workshop.page bike"
 done
+for s in wide phone side; do
+  case $s in wide) size=$WIDE ;; phone) size=$PHONE ;; side) size=$SIDE ;; esac
+  shot "saddle-$s" $size "${BEA[@]}" -- "$RICH" "workshop.page saddle"
+  shot "handlebar-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page handlebar"
+  shot "gears-$s" $size "${CARL[@]}" -- "$RICH" "workshop.page gears"
+  shot "socks-$s" $size "${BEA[@]}" -- "$RICH" "workshop.page socks"
+  shot "gloves-$s" $size "${CARL[@]}" -- "$RICH" "workshop.page gloves"
+  shot "beard-$s" $size "${CARL[@]}" -- "workshop.page beard"
+  shot "helmet-$s" $size "${DANA[@]}" -- "$RICH" "workshop.page helmet"
+done
+shot "glasses-side" $SIDE "${DANA[@]}" -- "$RICH" "workshop.page glasses"
 shot "jersey-side" $SIDE "${BEA[@]}" -- "$RICH" "workshop.page jersey"
 shot "wheels-side" $SIDE "${CARL[@]}" -- "$RICH" "workshop.page wheels --choose wheels.road-carbon.top"
 shot "number-side" $SIDE "${CARL[@]}" -- "workshop.page jersey --choose value"

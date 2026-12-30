@@ -6,6 +6,7 @@ Project Description and Technical Architecture
 Version 13.23 – December 2026
 | Version | Change |
 |---|---|
+| next | **The workshop shows wheels and gears in full and turns each part or outfit to show what differs** (4T stage 5). Three dots mark a picture loading. Phones keep up to 48 pictures. The rider fills the space above the profile on a phone, and the room’s signs and buttons leave the bikes clear. |
 | next | **The workshop has three tabs and one page per choice** (4T stages 1 to 4). Bike, Clothes and Rider share one panel. My bikes brings together purchases, sales, spare parts and repairs. Trying a part leaves the balance unchanged. Signed-in riders confirm a purchase before paying. The list opens beside the bike and Room shows the whole workshop. The separate editor in the menu and the old rows of tiles are gone. The eleven questions in 4T remain open. |
 | next | **With an account, a purchase, sale or repair whose answer was lost is not booked a second time when the rider presses again** (14 Phase 4, 4O *A lost answer is not paid again (v-next)*). Every sending had its own key, so the account could not tell a repeat from a second purchase. After a lost answer the workshop was already closed for buying until the garage had been fetched again, but a garage read just before the booking still offered the same purchase, and it was paid twice. Now the app asks again by itself after 1 s and 4 s with the same key, then says that nobody knows, and the same button pressed again is the same request; bought again on purpose it is a second purchase as before. A request without an answer ends after 20 s in the browser too. A session that expires during a retry leaves the original request open. While signed in, the browser waits for outstanding workshop writes before refreshing the balance and for the refresh before sending the next write. The app keeps unresolved keys in memory for this sign-in. Also fixed: signed in while the workshop was open, the chosen part of the bike on the stand jumped back to the first one when the account listed its bikes in another order, so E / Q and the arrows reached no other part. |
 | 13.23 | **No tunnel's wall, frame or earth stands on the lane of another way, dry ground is no longer painted blue, and what stood in the way of rebuilding the worlds is fixed** (4.8.6 *Rule: nothing obstructs the road*, stage 4, first part, v13.23). Where tunnels fork or lie in each other they are one cave now, in every world without a rebuild; `walls-check` fails a build where a tunnel stands on the lane of a way that does not meet it at its portal (`clear.tunnel.other`). Ground the map calls water but that shows none takes the colour and the materials of the land beside it, while rivers and lakes stay blue (no rebuild); the bed of a pond that dried up is filled back to the land round it (needs a rebuild). A low wall beside a road under a bridge reaches the ground behind it (Vaduz showed the sky there), the dark slivers and stubs at portals are gone, a road or junction so low over a tunnel that it cuts into its roof leaves no hole there, a gap a hand wide between two carriageways is no torn white line any more, and the floor before a portal in a tight bend ends at the road (Black Forest north, a gate that stopped its rebuild). |
@@ -10225,7 +10226,7 @@ Asked by the user 2026-12-13 ("we also need female characters"). **What the user
 
 **Steps:** F2 → F3 → F4 → F5, one after another (decided 2026-12-13: "do f2-f5 automatically one after another"); each step branches from the previous step's branch, is pushed and shown with before / after pictures, and is merged into `main` only after the user's yes (2026-12-11 rule).
 
-#### 4T – One simple workshop: three tabs, one list, one page per thing (plan 2026-12-25; stages 1 to 4 built, v-next)
+#### 4T – One simple workshop: three tabs, one list, one page per thing (plan 2026-12-25; stages 1 to 5 built, v-next)
 
 **The situation today:** 17 dots without names on the bike and 13 on the rider, a room with 11 things to fly to, one thing in several places (a jersey's colour in the designer, the kit's colours in rows of their own, the character in the dressing room and in the menu), and a purchase that takes a preview, a press and a question. **The plan:** one panel at the left, the bike or the rider free beside it. Three tabs; each has one short list; a row opens one page with everything about that thing. This work stays on its own branch (`workshop-simple`) until it is decided to land.
 
@@ -10291,9 +10292,25 @@ Asked by the user 2026-12-13 ("we also need female characters"). **What the user
 - *Put right with it:* the folding bike's row *Frame & paint* names its colour, "Factory blue" (it said "None"); in *Room* the hearts are the panel's number in the panel's size; on an upright window *Go Ride!* hangs at the bottom, off the bikes, and the ride's small preview is left out; *Name, height, weight* stands beside the rider on a wide window and under them on an upright phone, and its hint is one line.
 - *Tests.* `all_of_the_menus_second_editor_is_on_the_pages`: every line the old editor could send, kept as a list, gives a look that one press of the pages gives. Through the desktop app with an account (`with_an_account_every_payment_happens_once`): a repair, a purchase and a sale pressed twice, answered late, with the answer or the request lost, given up and pressed again, refused, and signed out in between – the account's ledger has each once; signed out (`my_bikes_is_the_one_place_for_the_garage`); the page in the browser (`an_action_whose_answer_got_lost_keeps_its_key`). The scenes that opened the old pages open the new ones.
 
-**For the later stages:** the jersey's small pictures of the four types look nearly alike, and braids and buns need a view from behind (stage 5).
+**Stage 5 – better small pictures (v-next).** Each card shows a 240 × 160 rendering of the model, about 90 × 60 on a phone. The camera fits the part with a small margin. Two point lights show the surface and its edge even on WebGL 2, where the workshop already uses the one directional light.
 
-**Next stages:** 5 better small pictures; 6 VR.
+| Choice | What the picture shows |
+|---|---|
+| Wheels and tyres | The whole wheel beside an enlarged slice of rim and tread. Both wheels for a rear disc |
+| Gears | Cranks and chainrings beside an enlarged cassette and rear derailleur |
+| Bars, tape, saddle, post, pedals and cranks | The part alone, turned to show its shape |
+| Lights, bottle cage, computer and bag | A close view in place on the bike |
+| Bikes and spare frames | The whole bike or just the frame |
+| Helmet, glasses and beard | Head in profile, eyes, or mouth and chin |
+| Hair | From the side or from behind for styles such as braids, buns and tails |
+| Jersey and design | Collar to thighs with both sleeves or a close view of the chest |
+| Gloves, shorts, socks and shoes | Hand, waist to calves, shins or feet |
+
+- The 11-speed road set has bright cranks, the mechanical 12-speed grey ones, the electronic race set dark chainrings and the top gravel set carbon cranks. Their pictures and the bike use the same materials. Part IDs, prices, weights, compatibility and stored selections stay the same.
+- While a picture loads, three dots sit on its background. Visible choices load from the top left, one new picture per frame. Leaving a page drops its waiting requests. A finished picture fades in over 0.12 s. Returning to one still in memory shows it at once. Phones and WebGL 2 keep up to 48 previews (7.4 MB of RGBA pixels). Other devices keep up to 160.
+- On a phone in portrait the rider fills the space above *Name, height, weight*. In *Room* the names fit over the bikes. The ride preview and *Go Ride!* sit over free floor, the stand marker above the top tube, *Back* and the hearts clear of the wall sign. A lost reply says "No answer from your account. Retry in this session."
+
+**Next stage:** 6 VR.
 
 **Open questions** (each being built as its proposal, but for Q11, where nothing was changed yet):
 

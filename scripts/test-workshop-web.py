@@ -186,6 +186,29 @@ def main():
         shots.append(f)
         rows.append((os.path.basename(f), f"{caption} ({'WebGPU' if gpu == 'webgpu' else 'WebGL 2'})"))
 
+    def finished_pictures(s):
+        pictures = s.get("pictures") or {}
+        return (pictures.get("cached", 0) > 0 and pictures.get("rendering") == 0
+                and pictures.get("queued") == 0 and bool(scene_check.cards(s.get("targets"))))
+
+    def check_pictures(pg, label):
+        s = wait(pg, finished_pictures, 120)
+        if finished_pictures(s):
+            # Wait out the 0.12 s fade, then measure the finished frame.
+            pg.wait_for_timeout(250)
+            s = state(pg)
+            gray = shot_check.decode_gray(pg.screenshot(type="jpeg", quality=92))
+        else:
+            gray = None
+        if not gray or not finished_pictures(s):
+            empty = ["unfinished", s.get("pictures")]
+        elif not scene_check.cards(s["targets"], gray[:2]):
+            empty = ["no card in sight"]
+        else:
+            empty = scene_check.empty_cards(gray, s["targets"])
+        check(label, not empty, empty)
+        return s.get("pictures") or {}
+
     def drawn(pg, gpu, look):
         """The scene is really there: the small pictures, the rider and the
         bike (scripts/workshop_scene_check.py)."""
@@ -200,14 +223,6 @@ def main():
         for page, lines_of in (("jersey", lambda c: f"kit.design --jersey {c} --pattern {look['kit']}"),
                                ("frame", lambda c: f"workshop.paint {c}")):
             console(pg, f"workshop.page {page}", 3000)
-            end, empty = time.time() + 60, None
-            while time.time() < end:
-                t = state(pg).get("targets")
-                empty = scene_check.empty_cards(gray(), t) if scene_check.cards(t) else ["no card"]
-                if not empty:
-                    break
-                pg.wait_for_timeout(1000)
-            check(f"{gpu}: every small picture of the page {page} shows something", not empty, empty)
             console(pg, lines_of("#FFFFFF"), 2500)
             a_ = gray()
             console(pg, lines_of("#101010"), 2500)
@@ -216,6 +231,7 @@ def main():
             check(f"{gpu}: the {what} is drawn (another colour changes the picture)", share > 0.01,
                   f"{share:.2%} of the free part")
             console(pg, lines_of(look["jersey"] if page == "jersey" else look["paint"]), 2500)
+            check_pictures(pg, f"{gpu}: every small picture of the page {page} shows something")
             shot(pg, gpu, f"page-{page}", f"The page {page} with the {what} beside it: {look['rider']}")
 
     def walk(pg, gpu, press, how):
@@ -272,6 +288,26 @@ def main():
                     console(pg, "menu back", 800)
         check(f"{gpu} {how}: rows were double-tapped", tapped >= 4, tapped)
 
+    def flip(pg, gpu):
+        """Leave choices before their cameras have finished (4T stage 5).
+        The last page still loads and a phone keeps its budget on either GPU."""
+        visits, kept = [], []
+        for page in ("hair", "wheels", "glasses", "handlebar", "saddle", "jersey", "gears", "wheels"):
+            pg.evaluate("""async page => {
+                window.ocw.console("workshop.page " + page);
+                for (let i = 0; i < 3; ++i) await new Promise(r => requestAnimationFrame(r));
+            }""", page)
+            s = state(pg)
+            visits.append((s.get("page") or {}).get("title"))
+            kept.append((s.get("pictures") or {}).get("cached", 0))
+        check(f"{gpu} phone: seven choices visited quickly, back to wheels",
+              visits == ["Hair", "Wheels & tyres", "Glasses", "Handlebar", "Saddle & pedals",
+                         "Jersey", "Gears", "Wheels & tyres"], visits)
+        pictures = check_pictures(pg, f"{gpu} phone: all wheels and tyres drawn after paging")
+        kept.append(pictures.get("cached", 0))
+        check(f"{gpu} phone: up to 48 pictures", pictures.get("limit") == 48 and 0 < max(kept) <= 48,
+              {"kept": kept, "limit": pictures.get("limit")})
+
     def phone(browser, gpu, pw_, ph_, name):
         """The same way on a phone's screen, by taps."""
         look = LOOKS[gpu]
@@ -292,10 +328,14 @@ def main():
         console(pg, "workshop open", 2000)
         walk(pg, gpu, lambda x, y: pg.touchscreen.tap(x, y), name)
         twice(pg, gpu, name)
+        if pw_ < ph_:
+            flip(pg, gpu)
         for line, what in (("workshop.page bike", "bike-list"), ("workshop.page clothes", "clothes-list"),
                            ("workshop.page rider", "rider-list"), ("workshop.page wheels", "wheels"),
                            ("workshop.page jersey", "jersey"), ("workshop room", "room")):
             console(pg, line, 4000)
+            if what in ("jersey", "wheels"):
+                check_pictures(pg, f"{gpu} {name}: finished pictures on {what}")
             shot(pg, gpu, f"{name}-{what}", f"{pw_}x{ph_}, {what}: {look['rider']}")
         check(f"{gpu} {name}: no page errors", not errors, errors[:5])
         ctx.close()

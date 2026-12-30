@@ -12,7 +12,7 @@ use bevy::window::PrimaryWindow;
 use ocw_core::Rgb;
 
 use crate::font::heading;
-use crate::thumbs::{ThumbKey, Thumbnails};
+use crate::thumbs::{THUMB_ASPECT, ThumbKey, Thumbnails};
 use crate::workshop::{NumberKey, TapTarget, WorkshopPointer, WorkshopPointerEvent, WorkshopView};
 
 /// What of a page can be pressed; the groups and their choices by their
@@ -398,7 +398,7 @@ pub fn per_sheet(upright: bool, hair: bool) -> usize {
 /// How high the parts of a page are (px).
 #[derive(Clone, Copy)]
 struct Fit {
-    /// The pictures: so that all of the Jersey page is in sight on a wide
+    /// The pictures' height (as wide as the card): so that all of the Jersey page is in sight on a wide
     /// window while something is tried on, the race number on an upright
     /// phone, and the colours on one on its side.
     picture: f32,
@@ -411,7 +411,7 @@ struct Fit {
 }
 
 const WIDE: Fit = Fit {
-    picture: 52.0,
+    picture: 51.0,
     sheet: 26.0,
     field: 35.0,
     square: 44.0,
@@ -427,7 +427,7 @@ const UPRIGHT: Fit = Fit {
     fold: 44.0,
 };
 const ON_SIDE: Fit = Fit {
-    picture: 34.0,
+    picture: 40.0,
     sheet: 32.0,
     field: 36.0,
     square: 36.0,
@@ -947,7 +947,7 @@ fn draw_page(
         at: st.offset,
         sign: st.scrolls,
     };
-    let mut pic = |t: &ThumbKey| thumbs.image(t, &mut images);
+    let mut pic = |t: &ThumbKey| thumbs.picture(t, &mut images);
     let root = commands
         .spawn((
             Node {
@@ -1443,13 +1443,13 @@ fn scrolling(
 }
 
 /// The page under its title, and the box pinned to the bottom.
-fn page_body(
+fn page_body<P: Bundle>(
     c: &mut ChildSpawnerCommands,
     u: Px,
     p: &PageView,
     at: Scroll,
     fit: Fit,
-    pic: &mut impl FnMut(&ThumbKey) -> Handle<Image>,
+    pic: &mut impl FnMut(&ThumbKey) -> P,
 ) {
     scrolling(c, u, at, |c| {
         for b in &p.blocks {
@@ -1539,12 +1539,12 @@ fn the_box(c: &mut ChildSpawnerCommands, u: Px, b: &BoxView) {
     });
 }
 
-fn block(
+fn block<P: Bundle>(
     c: &mut ChildSpawnerCommands,
     u: Px,
     b: &BlockView,
     fit: Fit,
-    pic: &mut impl FnMut(&ThumbKey) -> Handle<Image>,
+    pic: &mut impl FnMut(&ThumbKey) -> P,
 ) {
     let mut cards = |c: &mut ChildSpawnerCommands, group: usize, cards: &[CardView]| {
         if cards.is_empty() {
@@ -1827,22 +1827,14 @@ fn square(g: &mut ChildSpawnerCommands, u: Px, group: usize, s: &SquareView, hei
     presses(&mut e, u, Target::Choice { group, at: s.at });
 }
 
-/// A picture on a card `side` high, undistorted: a part's is twice as wide
-/// as high and takes what width the card has.
-pub(crate) fn picture_size(t: &ThumbKey, side: f32) -> Vec2 {
-    let wide = side * t.aspect().clamp(1.0, 1.4);
-    Vec2::new(wide, wide / t.aspect())
-}
-
 fn picture(
     l: &mut ChildSpawnerCommands,
     u: Px,
     group: usize,
     card: &CardView,
-    side: f32,
-    image: Handle<Image>,
+    high: f32,
+    rendering: impl Bundle,
 ) {
-    let size = picture_size(&card.thumb, side);
     let on = card.tone == Tone::On;
     let trying = card.tone == Tone::Trying;
     let mut e = l.spawn((
@@ -1865,13 +1857,12 @@ fn picture(
     e.with_children(|c| {
         c.spawn((
             Node {
-                width: u.v(size.x),
-                height: u.v(size.y),
-                margin: UiRect::vertical(u.v((side - size.y) * 0.5)),
+                width: u.v(high * THUMB_ASPECT),
+                height: u.v(high),
                 border_radius: u.round(3.0),
                 ..default()
             },
-            ImageNode::new(image),
+            rendering,
         ));
         c.spawn((
             Text::new(&card.name),
@@ -2238,8 +2229,8 @@ mod tests {
             let ride = at(&mut app, Target::GoRide);
             let first = at(&mut app, Target::Row(0));
             p.above = vec![
-                "No answer from your account. It may have been done: your garage shows it \
-                 as soon as the account answers. Pressing again never pays twice."
+                "No answer from your account. Check your garage when you reconnect. \
+                 Retrying here in the same session uses the original request."
                     .into(),
             ];
             show(&mut app, &p);

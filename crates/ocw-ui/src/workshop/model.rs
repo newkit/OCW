@@ -154,6 +154,9 @@ pub struct Workshop {
     pub aspect: f32,
     /// A phone on its side: the panel's share of its width.
     side: Option<f32>,
+    /// The menu's page about the rider is open beside them (on an upright
+    /// phone: below).
+    pub menu_below: bool,
     /// The room's item with the focus (the arrows, the left stick and the
     /// D-pad move it to the nearest item that way, hover takes it, Enter /
     /// A selects it; the user, 2026-12-01: "allow selecting items
@@ -181,9 +184,9 @@ pub const GO_RIDE_THEN: &str = "menu close";
 /// picture (the user, 2026-12-07: 'I want the ride button to be on the
 /// exit door of the workshop room' – it shared the top left corner with
 /// the account page's "back" button before). The door is in the front
-/// wall, behind most of the room's views: there the sign hangs at the
-/// window's left edge ([`ocw_render::workshop::go_ride_place`]), never in
-/// the top left corner.
+/// wall, behind most of the room's views. When it cannot be seen, or in a
+/// portrait window, the sign hangs over the free floor at the bottom
+/// ([`ocw_render::workshop::go_ride_place`]).
 pub fn go_ride_point(pose: &camera::Pose, layout: &Layout, size: Vec2) -> Vec2 {
     ocw_render::workshop::go_ride_place(size, door_point(pose, layout, size))
 }
@@ -252,6 +255,7 @@ impl Workshop {
             scale: 1.0,
             aspect: 16.0 / 9.0,
             side: None,
+            menu_below: false,
             zoom: 1.0,
         }
         .pose(View::Overview, &orbit);
@@ -281,6 +285,7 @@ impl Workshop {
             photo_sel: 0,
             aspect: 16.0 / 9.0,
             side: None,
+            menu_below: false,
             room_sel: None,
             go_ride_focus: false,
         }
@@ -391,6 +396,7 @@ impl Workshop {
             scale: self.rider_scale,
             aspect: self.aspect,
             side: self.side,
+            menu_below: self.menu_below,
             zoom: self.room_zoom,
         };
         if self.cam.on_start_flight() {
@@ -526,6 +532,15 @@ impl Workshop {
         }
     }
 
+    /// Where the focus mark of a room item is: on it, for the bike on the
+    /// stand over its top tube, where it hides nothing of it.
+    pub fn room_mark(&self, ctx: &Ctx, item: RoomItem) -> Option<Vec3> {
+        if item == RoomItem::Bike(self.stand) {
+            return Some(ctx.layout.stand_bike.0 + Vec3::Y * 1.03);
+        }
+        Self::room_item_pos(ctx, item)
+    }
+
     /// The room's item under `at` (a bike's box, the "+" hook, the bench,
     /// the mirror).
     pub fn room_item_at(&self, ctx: &Ctx, at: Vec2) -> Option<RoomItem> {
@@ -587,8 +602,7 @@ impl Workshop {
             && !self.page_back
     }
 
-    /// Where the door's "Go Ride! 🚴🏻" sign is on the window now: `None`
-    /// where it does not show or the door is out of the picture.
+    /// Where the "Go Ride! 🚴🏻" sign is on the window, or `None` if hidden.
     pub fn go_ride_spot(&self, ctx: &Ctx) -> Option<Vec2> {
         self.shows_go_ride()
             .then(|| go_ride_point(&self.pose(ctx.layout), ctx.layout, ctx.size))
@@ -598,10 +612,17 @@ impl Workshop {
     /// as the camera is turned now); the door's "Go Ride! 🚴🏻" is the
     /// topmost of them.
     fn room_step(&mut self, ctx: &Ctx, dir: Dir) {
+        // Up still reaches the door from the top room item, even if its
+        // sign is drawn over the floor. Down returns to that same item.
+        let vertical = matches!(dir, Dir::Up | Dir::Down);
+        if self.go_ride_focus && vertical {
+            self.go_ride_focus = dir == Dir::Up;
+            return;
+        }
         let items = self.room_items(ctx);
         let mut points: Vec<Option<Vec2>> = items.iter().map(|(_, p)| *p).collect();
         let door = self.go_ride_spot(ctx).map(|at| {
-            points.push(Some(at));
+            points.push((!vertical).then_some(at));
             points.len() - 1
         });
         let cur = self.room_sel.or_else(|| self.nearest_middle(ctx));
@@ -617,6 +638,7 @@ impl Workshop {
         let Some(next) = next else { return };
         self.go_ride_focus = Some(next) == door;
         if self.go_ride_focus {
+            self.room_sel = cur;
             return;
         }
         self.room_sel = Some(items[next].0);
@@ -2154,6 +2176,78 @@ pub(crate) mod tests {
 
     fn world_ctx<T>(world: &World, w: &Workshop, f: impl FnOnce(&Workshop, &Ctx) -> T) -> T {
         world.with_ctx(w, f)
+    }
+
+    /// Regression (the pictures of stage 4, 2026-12-29: "Time trial",
+    /// "Gravel" and "Stand" on the bike on the stand, "Go Ride!" on the
+    /// first bike of the wall): in *Room* no sign lies on a bike it is not
+    /// of, at every window's shape.
+    #[test]
+    fn the_rooms_signs_hide_no_bike() {
+        let mut world = World::new();
+        let mut w = world.open();
+        world.settle(&mut w);
+        for size in [
+            Vec2::new(1280.0, 720.0),
+            Vec2::new(1920.0, 1080.0),
+            Vec2::new(844.0, 390.0),
+            Vec2::new(390.0, 844.0),
+        ] {
+            world.size = size;
+            w.aspect = size.x / size.y;
+            let boxes = world.boxes(&w);
+            let ctx = world.ctx(&boxes);
+            let bikes = w.bike_rects(&ctx);
+            let pose = w.pose(ctx.layout);
+            let on = |p: Vec3| pose.to_screen(size, p).expect("in front");
+            let (top, bottom) = bikes[w.stand].expect("in sight");
+            for h in &ctx.layout.hooks {
+                let sign = on(ocw_render::workshop::name_sign(h));
+                assert!(sign.y + 14.0 < top.y, "{size}: {sign} {top}");
+            }
+            let go = go_ride_point(&pose, ctx.layout, size);
+            let half = Vec2::new(100.0, 28.0);
+            for (i, b) in bikes.iter().enumerate().filter(|(i, _)| *i != w.stand) {
+                let Some((a, b)) = *b else { continue };
+                let apart = (go - half).cmpgt(b).any() || (go + half).cmplt(a).any();
+                assert!(apart, "{size}: bike {i} {a} {b}, the button {go}");
+            }
+            // The mark is over the top tube, between saddle and bar.
+            let mark = on(w.room_mark(&ctx, RoomItem::Bike(w.stand)).unwrap());
+            assert!(
+                (mark.x - size.x * 0.5).abs() < size.x * 0.1,
+                "{size}: {mark}"
+            );
+            assert!(mark.y < 0.5 * (top.y + bottom.y), "{size}: {mark}");
+        }
+    }
+
+    #[test]
+    fn up_to_the_door_and_down_to_the_same_item_in_a_tall_or_wide_room() {
+        for size in [Vec2::new(390.0, 844.0), Vec2::new(1920.0, 1080.0)] {
+            let mut world = World::new();
+            world.size = size;
+            let mut w = world.open();
+            world.settle(&mut w);
+            let mut item = None;
+            for _ in 0..12 {
+                item = world.with_ctx(&w, |w, ctx| w.room_sel.or_else(|| w.nearest_middle(ctx)));
+                world.step(&mut w, &[Act::Up]);
+                if w.go_ride_focus {
+                    break;
+                }
+            }
+            assert!(w.go_ride_focus, "{size:?}");
+            let item = item.expect("the room item below the door");
+            assert_eq!(w.room_sel, Some(item), "{size:?}");
+            world.step(&mut w, &[Act::Up]);
+            assert!(w.go_ride_focus, "{size:?}");
+            world.step(&mut w, &[Act::Down]);
+            assert!(!w.go_ride_focus, "{size:?}");
+            assert_eq!(w.room_sel, Some(item), "{size:?}");
+            world.step(&mut w, &[Act::Up]);
+            assert!(w.go_ride_focus, "{size:?}");
+        }
     }
 
     /// The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05: 'Add a new

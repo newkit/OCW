@@ -141,6 +141,7 @@ pub mod switches;
 pub mod terrain;
 pub mod terrain_shadow;
 pub mod texture_patch;
+pub mod thumb_shots;
 pub mod thumbs;
 pub mod tile_swap;
 pub mod tiles_ahead;

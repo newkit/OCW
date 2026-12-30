@@ -1,20 +1,16 @@
-//! Thumbnails of the bike stand's parts (spec §14 Phase 4, 4B *Tiles*)
-//! and of the character editor's choices (4N: hair styles, facial hair,
-//! body shapes, glasses, helmets … – [`RiderThumb`]: the standing rider
-//! with the look, framed on the face, the whole body or the hands):
-//! small renderings of the real models, made off screen – the bike
-//! of the slot's profile with the part fitted, framed on the part from
-//! the drive side, against a neutral background under a neutral light –
-//! rendered **once** into an image and kept ([`Thumbnails`]: keyed by
-//! profile, slot, the part's model and the paint, least recently used out
-//! beyond [`CACHE_SIZE`]). The picker's tiles show the image at once; it
-//! fills in when its camera has rendered ([`FRAMES_PER_THUMB`] frames, at
-//! most [`AT_ONCE`] cameras at a time; then the camera and the bike are
-//! despawned and only the image stays).
+//! The workshop's small pictures (spec 14 Phase 4, 4B *Tiles*, 4N, 4T): of
+//! the bikes and their parts ([`crate::thumb_shots`]: what each shows) and
+//! of the rider with a look or a garment ([`RiderThumb`]), renderings of the
+//! real models, made off screen under a light of their own – rendered
+//! **once** into an image and kept ([`Thumbnails`]: least recently used out
+//! beyond [`CACHE_SIZE`]). A camera draws a picture for a few frames
+//! ([`FRAMES_PER_THUMB`], at most [`AT_ONCE`] cameras at a time), then it,
+//! its lights and the model go and only the image stays. Until then the
+//! picture is not shown ([`ThumbCache::ready`]): its place has the
+//! picture's own ground ([`ground`]) and three loading dots.
 //!
-//! The bookkeeping ([`ThumbCache`]) and the framings ([`framing`],
-//! [`rider_framing`]) are pure and tested without a GPU;
-//! [`ThumbnailPlugin`] spawns the cameras.
+//! The bookkeeping ([`ThumbCache`]) and the framings are pure and tested
+//! without a GPU; [`ThumbnailPlugin`] spawns the cameras.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -23,42 +19,41 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
-use ocw_assets::pose::bike_nodes;
+use ocw_assets::pose::nodes as rider_nodes;
 use ocw_core::{ProfileId, Rgb, RiderLook};
 
 use crate::gear::GearMaterial;
-use crate::workshop::{BikeModels, BuiltBike};
+use crate::thumb_shots::{self, Stage};
+use crate::workshop::BikeModels;
 
 /// The thumbnails' render layer (no other camera sees it).
 pub const THUMB_LAYER: usize = 9;
-/// The image size (2 : 1: two rows of tiles and the card fit the panel).
-pub const THUMB_SIZE: UVec2 = UVec2::new(256, 128);
-/// Frames a thumbnail camera renders before it is put away (the first
-/// frames may still wait for meshes and pipelines).
-pub const FRAMES_PER_THUMB: u32 = 40;
+/// Every picture's size (pixels, 3 : 2): about 90 x 60 px on a card, sharp
+/// on a phone's screen.
+pub const THUMB_SIZE: UVec2 = UVec2::new(240, 160);
+/// Width over height.
+pub const THUMB_ASPECT: f32 = THUMB_SIZE.x as f32 / THUMB_SIZE.y as f32;
+/// Frames a thumbnail camera renders before it is put away: the first ones
+/// ask for the meshes and pipelines.
+pub const FRAMES_PER_THUMB: u32 = 14;
 /// Its last frames wait while the graphics card still compiles: a picture
 /// closed before its pipelines were there stayed empty for good.
-pub const SETTLED_FRAMES: u32 = 10;
+pub const SETTLED_FRAMES: u32 = 9;
 /// … but never longer than this many frames (something always compiling).
 pub const MAX_HELD_FRAMES: u32 = 3600;
 /// Thumbnail cameras at a time.
 pub const AT_ONCE: usize = 6;
 /// Thumbnails kept (the least recently used beyond go).
 pub const CACHE_SIZE: usize = 160;
-/// Thumbnails kept on WebGL 2 (a phone; 48 × 192² × 4 B: 7 MB instead of
+/// Thumbnails kept on phones and WebGL 2 (48 × 240 × 160 × 4 B: 7 MB instead of
 /// 160's 24 MB; a picker's tiles and the last one's still fit).
 pub const CACHE_SIZE_GL: usize = 48;
-/// The neutral background.
-pub const BACKGROUND: Color = Color::srgb(0.30, 0.31, 0.33);
 /// The thumbnail camera's vertical field of view (rad).
 pub const FOV_Y: f32 = 0.5;
 
 /// The helmet taken off (spec §14 Phase 4, 4N Q28): the pseudo kit id
 /// of `ocw_assets::rider::HELMET_OFF`, for the crates without the assets.
 pub const HELMET_OFF: &str = ocw_assets::rider::HELMET_OFF;
-
-/// The character thumbnails' size (square: the menu's picture tiles).
-pub const RIDER_THUMB_SIZE: UVec2 = UVec2::new(192, 192);
 
 /// What a thumbnail shows: a bike part, or the rider with a look.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -67,19 +62,19 @@ pub enum ThumbKey {
     Rider(RiderThumb),
 }
 
-impl ThumbKey {
-    /// The image's size (pixels).
-    pub fn size(&self) -> UVec2 {
-        match self {
-            ThumbKey::Part(_) => THUMB_SIZE,
-            ThumbKey::Rider(_) => RIDER_THUMB_SIZE,
-        }
-    }
+/// The rider's stage: a cool grey between dark hair and white cloth.
+const RIDER: Stage = Stage {
+    ground: Color::srgb(0.50, 0.55, 0.61),
+    key: 1500.0,
+    edge: 1300.0,
+    ambient: 420.0,
+};
 
-    /// Width over height of the image.
-    pub fn aspect(&self) -> f32 {
-        let s = self.size();
-        s.x as f32 / s.y as f32
+/// The ground of the picture `key`: what its place shows until it is there.
+pub fn ground(key: &ThumbKey) -> Color {
+    match key {
+        ThumbKey::Part(_) => thumb_shots::PARTS.ground,
+        ThumbKey::Rider(_) => RIDER.ground,
     }
 }
 
@@ -99,29 +94,85 @@ pub struct RiderThumb {
 /// What a character thumbnail frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RiderShot {
-    /// The head from a three-quarter view (hair, facial hair, the age,
-    /// the skin, helmets, caps).
+    /// The head from a three-quarter view (skin, age).
     Face,
-    /// The head straight from the front (glasses).
+    /// The head straight from the front (face shapes, eyes, lips).
     FaceFront,
-    /// The whole rider (base bodies, shapes, jerseys, shorts …).
+    /// The eyes from the front (glasses).
+    Glasses,
+    /// The head mostly from the side (helmets, hats, caps).
+    Helmet,
+    /// The hair from the side, down to the shoulders …
+    Hair,
+    /// … and from behind, for what is tied or braided there.
+    HairBack,
+    /// Mouth and chin (moustaches, beards).
+    Beard,
+    /// The whole rider (base bodies, shapes).
     Body,
-    /// The chest with both sleeves (jerseys on the simple pages, 4T).
+    /// The collar to the thighs with both arms (jerseys: the length of the
+    /// sleeves, the suit's legs).
     Torso,
-    /// The hands (gloves).
+    /// The chest (the jersey's designs).
+    Chest,
+    /// One hand (gloves).
     Hands,
-    /// The legs from the waist to the knees (shorts; 4N Q30 (a)).
+    /// The legs from the waist to the calves (shorts, tights).
     Legs,
-    /// The feet (shoes, socks).
+    /// The shins and feet (socks).
+    Socks,
+    /// The shoes.
     Feet,
+}
+
+impl RiderShot {
+    pub const ALL: [Self; 14] = [
+        Self::Face,
+        Self::FaceFront,
+        Self::Glasses,
+        Self::Helmet,
+        Self::Hair,
+        Self::HairBack,
+        Self::Beard,
+        Self::Body,
+        Self::Torso,
+        Self::Chest,
+        Self::Hands,
+        Self::Legs,
+        Self::Socks,
+        Self::Feet,
+    ];
+
+    /// The hair style `i` from where it can be told apart.
+    pub fn of_hair(i: u8) -> Self {
+        use ocw_core::character::{HAIR_STYLES, hair_swings};
+        if hair_swings(i)
+            || matches!(
+                HAIR_STYLES.get(usize::from(i)).copied(),
+                Some(
+                    "Bun"
+                        | "Low bun"
+                        | "Locs tied back"
+                        | "Cornrows"
+                        | "Messy bun"
+                        | "Braided bun"
+                        | "Half-up"
+                )
+            )
+        {
+            Self::HairBack
+        } else {
+            Self::Hair
+        }
+    }
 }
 
 /// A part's model in a slot of a bike of a profile, in a frame paint.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PartThumb {
     pub profile: ProfileId,
-    /// One of `ocw_assets::bikes::HOTSPOT_SLOTS` (frames and paints: the
-    /// whole bike).
+    /// One of `ocw_assets::bikes::HOTSPOT_SLOTS` ("frame": the whole bike),
+    /// or [`thumb_shots::FRAMESET`].
     pub slot: String,
     /// The part's model (`ocw_assets::bikes` variant id, or "stock").
     pub model: String,
@@ -204,8 +255,42 @@ impl<H: Clone> ThumbCache<H> {
         self.entries.get(key).map(|e| e.state)
     }
 
+    /// Whether the picture of `key` is there to be shown.
+    pub fn ready(&self, key: &ThumbKey) -> bool {
+        self.state(key) == Some(ThumbState::Done)
+    }
+
+    /// Keep a finished picture in sight ahead of pictures scrolled past.
+    fn visible(&mut self, key: &ThumbKey) -> Option<&H> {
+        let entry = self.entries.get_mut(key)?;
+        if entry.state != ThumbState::Done {
+            return None;
+        }
+        self.clock += 1;
+        entry.used = self.clock;
+        Some(&entry.handle)
+    }
+
+    /// Of the pictures still waiting for a camera only `seen` stay: leafed
+    /// past, a picture is not made.
+    pub fn only_waiting(&mut self, seen: &[ThumbKey]) {
+        let entries = &mut self.entries;
+        self.queue.retain(|k| {
+            let stays = seen.contains(k);
+            if !stays {
+                entries.remove(k);
+            }
+            stays
+        });
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    /// The active limit, including any phone budget supplied by the app.
+    pub fn capacity(&self) -> usize {
+        self.cap
     }
 
     pub fn is_empty(&self) -> bool {
@@ -294,283 +379,8 @@ impl<H: Clone> ThumbCache<H> {
     }
 }
 
-/// How far a slot's thumbnail looks around its anchor at least (m;
-/// frames and paints show the whole bike): the part's box
-/// ([`part_box`]) is filled out to this radius, so a small part keeps
-/// a little of the bike around it.
-pub fn slot_radius(slot: &str) -> f32 {
-    match slot {
-        "wheels" => 0.38,
-        "tyres" => 0.2,
-        "groupset" => 0.2,
-        "crankset" => 0.14,
-        "cassette" => 0.1,
-        "chain" => 0.2,
-        "cockpit" => 0.16,
-        "bar_tape" => 0.13,
-        "saddle" => 0.13,
-        "seatpost" => 0.1,
-        "pedals" => 0.055,
-        "bottle_cages" => 0.15,
-        "lights" => 0.12,
-        "computer" => 0.08,
-        "bag" => 0.12,
-        _ => 0.0,
-    }
-}
-
-/// Whether a slot's thumbnail is the whole bike.
-pub fn whole_bike(slot: &str) -> bool {
-    slot_radius(slot) == 0.0
-}
-
-/// The box (bike coordinates: min, max) of the vertices of node `name`
-/// (with `deep`, also of the nodes below it) that `keep` accepts.
-fn node_box(
-    bike: &BuiltBike,
-    name: &str,
-    deep: bool,
-    keep: impl Fn(Vec3) -> bool,
-) -> Option<(Vec3, Vec3)> {
-    let m = &bike.model;
-    let at = m.node(name)?;
-    let mut b: Option<(Vec3, Vec3)> = None;
-    for (i, n) in m.nodes.iter().enumerate() {
-        if !(i == at || (deep && m.is_below(i, at))) {
-            continue;
-        }
-        let w = m.world(i);
-        for p in &n.primitives {
-            for v in &p.positions {
-                let v = w.transform_point3(Vec3::from(*v));
-                if keep(v) {
-                    b = Some(b.map_or((v, v), |(lo, hi)| (lo.min(v), hi.max(v))));
-                }
-            }
-        }
-    }
-    b
-}
-
-fn union(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> (Vec3, Vec3) {
-    (a.0.min(b.0), a.1.max(b.1))
-}
-
-fn around(at: Vec3, half: Vec3) -> (Vec3, Vec3) {
-    (at - half, at + half)
-}
-
-/// Where the part of `slot` is on `bike` (bike coordinates: min, max):
-/// the union of its pieces ([`part_boxes`]).
-pub fn part_box(bike: &BuiltBike, slot: &str) -> (Vec3, Vec3) {
-    let boxes = part_boxes(bike, slot);
-    boxes[1..].iter().fold(boxes[0], |a, b| union(a, *b))
-}
-
-/// The pieces of the part of `slot` on `bike` (bike coordinates: min,
-/// max each; never empty): its own geometry where it has its own node (the
-/// front wheel, the chainrings and arms, the bar, the saddle, the
-/// drive-side pedal), else a box around the slot's anchor; the groupset
-/// and the chain are the drivetrain's pieces – the chainrings, the front
-/// derailleur over them, the cassette and the rear derailleur –, the
-/// cassette its cogs and the rear derailleur. The thumbnail fits the
-/// pieces' corners ([`framing`]), not one box round them all: a box round
-/// pieces far apart in depth has corners far off the parts, and the parts
-/// came out small beside empty room.
-pub fn part_boxes(bike: &BuiltBike, slot: &str) -> Vec<(Vec3, Vec3)> {
-    let m = &bike.model;
-    let anchor = |s: &str| {
-        bike.anchors
-            .iter()
-            .find(|(a, _)| a == s)
-            .map(|(_, p)| *p)
-            .unwrap_or((bike.bounds.0 + bike.bounds.1) * 0.5)
-    };
-    let rear = m
-        .position(bike_nodes::WHEEL_REAR)
-        .unwrap_or_else(|| anchor("cassette"));
-    let r = slot_radius(slot);
-    let at_anchor = around(anchor(slot), Vec3::splat(r * 0.6));
-    // The chainrings and the arms (the crank node, without the pedals).
-    let rings = node_box(bike, bike_nodes::CRANK, false, |_| true);
-    // The cassette on the drive side of the rear hub, the rear derailleur
-    // below it.
-    let cassette = around(rear + Vec3::X * 0.04, Vec3::new(0.03, 0.07, 0.07));
-    let derailleur = around(anchor("groupset"), Vec3::splat(0.04));
-    // The front derailleur: on the seat tube just over the big ring.
-    let front_derailleur = rings.map(|(lo, hi)| {
-        let bb = m.position(bike_nodes::CRANK).unwrap_or((lo + hi) * 0.5);
-        let up = m
-            .position(bike_nodes::SADDLE)
-            .map_or(Vec3::Y, |s| (s - bb).normalize_or(Vec3::Y));
-        around(bb + up * (0.5 * (hi.y - lo.y) + 0.02), Vec3::splat(0.025))
-    });
-    let drivetrain = || {
-        let mut v = vec![cassette, derailleur];
-        v.extend(rings);
-        v.extend(front_derailleur);
-        v
-    };
-    let saddle_y = m.position(bike_nodes::SADDLE).map_or(0.0, |p| p.y);
-    // The bar, its drops and the stem's clamp (not the cables running
-    // down from the levers).
-    let clamp = m
-        .position(bike_nodes::HANDLEBAR)
-        .unwrap_or_else(|| anchor("cockpit"));
-    let near_bar = |v: Vec3| v.distance(clamp) < 0.32;
-    let b = match slot {
-        "groupset" | "chain" => return drivetrain(),
-        "cassette" => return vec![cassette, derailleur],
-        "cockpit" => {
-            let stem = around(anchor(slot), Vec3::splat(0.03));
-            return node_box(bike, bike_nodes::HANDLEBAR, false, near_bar)
-                .map_or(vec![stem], |b| vec![b, stem]);
-        }
-        "wheels" => node_box(bike, bike_nodes::WHEEL_FRONT, true, |_| true),
-        "tyres" => Some(around(anchor(slot), Vec3::new(0.04, 0.14, 0.14))),
-        "crankset" => rings,
-        "bar_tape" => node_box(bike, bike_nodes::HANDLEBAR, false, |v| {
-            v.x > 0.0 && near_bar(v)
-        }),
-        "saddle" => node_box(bike, bike_nodes::SADDLE, false, |v| v.y > saddle_y - 0.07),
-        "seatpost" => node_box(bike, bike_nodes::SADDLE, false, |v| {
-            v.y <= saddle_y - 0.03 && v.y > anchor("seatpost").y - 0.12
-        }),
-        "pedals" => node_box(bike, bike_nodes::PEDAL[1], true, |_| true),
-        _ if whole_bike(slot) => Some(bike.bounds),
-        _ => None,
-    };
-    vec![b.unwrap_or(at_anchor)]
-}
-
-/// Where the thumbnail of `slot` looks from (unit vector from the part
-/// to the camera, bike coordinates; `front`: the bike's forward): always
-/// from the drive side (+X); the drivetrain from ahead of it (the
-/// cassette from behind), the cockpit
-/// and bar tape mostly from ahead (the bar's width across the picture),
-/// the lights and computer from ahead and above, the rest a little from
-/// ahead and above.
-fn view_dir(slot: &str, front: Vec3) -> Vec3 {
-    let (ahead, up) = match slot {
-        "wheels" => (0.0, 0.12),
-        _ if whole_bike(slot) => (0.06, 0.12),
-        // The drivetrain nearly square on from the drive side, a little
-        // over its height: the chainrings and cogs read round; the wheels
-        // are not drawn in these pictures ([`hides_wheels`]), so nothing
-        // fills the background (2026-11-17: from ahead and above the rear
-        // wheel's spokes and tyre took the picture).
-        "groupset" | "chain" => (0.1, 0.1),
-        "cassette" => (-0.12, 0.1),
-        "crankset" => (0.06, 0.08),
-        // Mostly from ahead: the bar's width across the wide picture.
-        "cockpit" | "bar_tape" => (1.6, 0.7),
-        "lights" | "computer" => (0.7, 0.55),
-        "saddle" | "seatpost" | "bag" => (0.3, 0.45),
-        _ => (0.35, 0.3),
-    };
-    (Vec3::X + front * ahead + Vec3::Y * up).normalize()
-}
-
-/// Whether the thumbnails of `slot` leave the wheels out (the drivetrain
-/// slots: groupset, chain, cassette, crankset): the front wheel is not
-/// drawn, of the rear wheel only the hub and the cassette on it
-/// ([`drivetrain_model`]), so the drivetrain and the frame's lower part
-/// stand against the plain background.
-pub fn hides_wheels(slot: &str) -> bool {
-    matches!(slot, "groupset" | "chain" | "cassette" | "crankset")
-}
-
-/// What of the rear wheel a drivetrain thumbnail keeps: the triangles
-/// within this distance of the hub's axis (m) – the hub and its flanges;
-/// the spokes, the rim, the tyre and a disc rotor reach further out and
-/// go.
-pub const HUB_KEEP_R: f32 = 0.06;
-/// … and the whole cassette, whose large cogs reach past that (a 42-tooth
-/// cog 0.09 m): what lies further than [`CASSETTE_KEEP_X`] to the drive
-/// side of the hub's middle (the drive-side flange and the spokes end
-/// before it) and within [`CASSETTE_KEEP_R`] of the axis (the rim and the
-/// tyre of the smallest wheel begin beyond it).
-pub const CASSETTE_KEEP_X: f32 = 0.024;
-pub const CASSETTE_KEEP_R: f32 = 0.1;
-
-/// `model` as the drivetrain thumbnails draw it ([`hides_wheels`]): the
-/// front wheel without its geometry, of the rear wheel only the triangles
-/// whose corners all lie within [`HUB_KEEP_R`] of the hub's axis or in
-/// the cassette's place ([`CASSETTE_KEEP_X`], [`CASSETTE_KEEP_R`]).
-pub fn drivetrain_model(model: &ocw_assets::model::Model) -> ocw_assets::model::Model {
-    let mut m = model.clone();
-    for (name, keep_hub) in [
-        (bike_nodes::WHEEL_FRONT, false),
-        (bike_nodes::WHEEL_REAR, true),
-    ] {
-        let Some(i) = m.node(name) else { continue };
-        let w = m.world(i);
-        let hub = w.transform_point3(Vec3::ZERO);
-        let axis = w.transform_vector3(Vec3::X).normalize_or(Vec3::X);
-        let near = |v: &[f32; 3]| {
-            let d = w.transform_point3(Vec3::from(*v)) - hub;
-            let (x, r) = (d.dot(axis), (d - axis * d.dot(axis)).length());
-            r < HUB_KEEP_R || (x > CASSETTE_KEEP_X && r < CASSETTE_KEEP_R)
-        };
-        for prim in &mut m.nodes[i].primitives {
-            if !keep_hub {
-                prim.indices.clear();
-                continue;
-            }
-            let kept: Vec<u32> = prim
-                .indices
-                .chunks(3)
-                .filter(|t| t.iter().all(|&k| near(&prim.positions[k as usize])))
-                .flatten()
-                .copied()
-                .collect();
-            prim.indices = kept;
-        }
-        m.nodes[i].primitives.retain(|p| !p.indices.is_empty());
-    }
-    m
-}
-
-/// The thumbnail camera for `slot` on `bike` (bike coordinates): (eye,
-/// target). From the drive side ([`view_dir`]), as close as the corners of
-/// the part's pieces ([`part_boxes`]) fit the 2 : 1 picture with a margin,
-/// and aimed so that what they cover sits in the picture's middle
-/// ([`fit_view`]); never closer than [`slot_radius`] fills the view.
-pub fn framing(bike: &BuiltBike, slot: &str) -> (Vec3, Vec3) {
-    let m = &bike.model;
-    let front = match (
-        m.position(bike_nodes::WHEEL_FRONT),
-        m.position(bike_nodes::WHEEL_REAR),
-    ) {
-        (Some(f), Some(r)) if (f - r).length() > 0.1 => (f - r).normalize(),
-        _ => Vec3::NEG_Z,
-    };
-    let points: Vec<Vec3> = part_boxes(bike, slot)
-        .into_iter()
-        .flat_map(box_corners)
-        .collect();
-    let min_d = slot_radius(slot) / (FOV_Y * 0.5).tan();
-    fit_view(
-        &points,
-        view_dir(slot, front),
-        min_d,
-        THUMB_SIZE.x as f32 / THUMB_SIZE.y as f32,
-    )
-}
-
-/// The eight corners of a box (min, max).
-pub fn box_corners((lo, hi): (Vec3, Vec3)) -> [Vec3; 8] {
-    std::array::from_fn(|k| {
-        Vec3::new(
-            if k & 1 == 0 { lo.x } else { hi.x },
-            if k & 2 == 0 { lo.y } else { hi.y },
-            if k & 4 == 0 { lo.z } else { hi.z },
-        )
-    })
-}
-
 /// The points fill this share of the view at most (a margin all round).
-const FILL: f32 = 0.88;
+const FILL: f32 = 0.92;
 
 /// The camera looking along −`dir` (unit vector from the subject to the
 /// camera) that sees all `points` in a picture `aspect` wide over high
@@ -675,29 +485,79 @@ pub fn head_centre(scale: f32, hunch: f32) -> Vec3 {
     (mid + Vec3::Y * (rig.leg() - rig.cleat.y)) * scale
 }
 
-/// The character thumbnail camera for `shot` of a rider `scale` times
-/// the default height standing at ease with `hunch` (see [`head_centre`]),
-/// the feet at the origin, facing −Z: (eye, target). The head shots on
-/// the head's middle, the head filling most of the picture
-/// ([`HEAD_SHOT_HALF`]); the body from the helmet to the thighs, from the
-/// front, a little to the side.
-pub fn rider_framing(scale: f32, hunch: f32, shot: RiderShot) -> (Vec3, Vec3) {
+/// The middle of the drive side's hand of the rider `c` standing at ease,
+/// the feet at the origin.
+fn hand(c: &ocw_core::Character) -> Vec3 {
+    let nodes = crate::workshop::standing_nodes(standing_root(c), c, 0.0);
+    let at = |n: &str| {
+        let i = ocw_assets::shipped::rider_model().node(n)?;
+        Some(nodes.get(i)?.transform_point3(Vec3::ZERO))
+    };
+    let (wrist, elbow) = (at(rider_nodes::HAND[1]), at(rider_nodes::FOREARM[1]));
+    match (wrist, elbow) {
+        (Some(w), Some(e)) => w + (w - e).normalize_or(Vec3::NEG_Y) * 0.065,
+        _ => Vec3::new(0.2, 0.8, 0.0) * c.scale(),
+    }
+}
+
+/// The rider's root, standing with the feet at the origin.
+fn standing_root(c: &ocw_core::Character) -> Transform {
+    let rig = ocw_assets::shipped::rider_rig();
+    // (The model's root is at the hips.)
+    let sole = rig.leg() - rig.cleat.y;
+    let scale = c.scale();
+    Transform::from_xyz(0.0, sole * scale, 0.0).with_scale(Vec3::splat(scale))
+}
+
+/// The character thumbnail camera for `shot` of the rider `c` standing at
+/// ease, the feet at the origin, facing −Z: (eye, target).
+pub fn rider_framing(c: &ocw_core::Character, shot: RiderShot) -> (Vec3, Vec3) {
+    let c = c.validated();
+    let scale = c.scale();
     let half = (FOV_Y * 0.5).tan();
     // From the rider's front (−Z), turned towards its right (+X) by `a`.
     let from = |a: f32, up: f32| Vec3::new(a.sin(), up, -a.cos()).normalize();
-    let head = head_centre(scale, hunch);
+    let head = head_centre(scale, c.age.idle_hunch());
+    let near = |up: f32| head + Vec3::Y * up * scale;
+    let body = |up: f32| Vec3::Y * up * scale;
+    // (Where, half the height shown, from where.)
     let (at, radius, dir) = match shot {
         RiderShot::Face => (head, HEAD_SHOT_HALF, from(0.6, 0.08)),
-        RiderShot::FaceFront => (head, HEAD_SHOT_HALF, from(0.12, 0.05)),
+        RiderShot::FaceFront => (near(-0.01), 0.118, from(0.12, 0.05)),
+        RiderShot::Glasses => (near(0.005), 0.080, from(0.30, 0.06)),
+        RiderShot::Helmet => (near(0.035), 0.158, from(1.05, 0.10)),
+        // A little above the hairline, close enough to tell a crew cut
+        // from a buzz cut. Leave room for the ends on longer styles.
+        RiderShot::Hair
+            if matches!(
+                ocw_core::character::HAIR_STYLES[usize::from(c.hair)],
+                "Short"
+                    | "Buzz cut"
+                    | "Bald"
+                    | "Shaved"
+                    | "Crew cut"
+                    | "Short textured"
+                    | "Side part"
+                    | "Short curly"
+                    | "Pixie"
+            ) =>
+        {
+            (near(0.012), 0.15, from(1.05, 0.39))
+        }
+        RiderShot::Hair => (near(-0.045), 0.205, from(0.95, 0.10)),
+        RiderShot::HairBack => (near(-0.045), 0.205, from(2.45, 0.16)),
+        RiderShot::Beard => (near(-0.050), 0.090, from(0.40, 0.02)),
         // Head to thighs: where the shapes and bodies differ.
-        RiderShot::Body => (Vec3::new(0.0, 1.22, 0.0) * scale, 0.6, from(0.35, 0.12)),
-        // The collar to the hem, both sleeves.
-        RiderShot::Torso => (Vec3::new(0.0, 1.22, 0.0) * scale, 0.36, from(0.3, 0.1)),
-        RiderShot::Hands => (Vec3::new(0.12, 0.86, -0.04) * scale, 0.3, from(0.45, 0.25)),
-        // The waist to below the knees: the shorts, tights' legs.
-        RiderShot::Legs => (Vec3::new(0.0, 0.74, 0.0) * scale, 0.36, from(0.35, 0.1)),
-        RiderShot::Feet => (Vec3::new(0.05, 0.12, -0.04) * scale, 0.3, from(0.45, 0.45)),
+        RiderShot::Body => (body(1.22), 0.62, from(0.35, 0.12)),
+        // Keep the near sleeve visible: the aero jersey reaches the elbow.
+        RiderShot::Torso => (body(1.10), 0.42, from(0.54, 0.12)),
+        RiderShot::Chest => (body(1.24), 0.31, from(0.25, 0.08)),
+        RiderShot::Hands => (hand(&c), 0.125, from(0.75, 0.12)),
+        RiderShot::Legs => (body(0.66), 0.43, from(0.40, 0.08)),
+        RiderShot::Socks => (body(0.20), 0.225, from(0.75, 0.16)),
+        RiderShot::Feet => (body(0.075) - Vec3::Z * 0.07, 0.165, from(0.85, 0.38)),
     };
+    // (`hand` is already the rider's own size.)
     (at + dir * (radius * scale / half), at)
 }
 
@@ -705,15 +565,15 @@ pub fn rider_framing(scale: f32, hunch: f32, shot: RiderShot) -> (Vec3, Vec3) {
 #[derive(Resource, Default)]
 pub struct Thumbnails {
     pub cache: ThumbCache<Handle<Image>>,
-    /// The entities of each render under way (camera, bike) and its spot.
+    /// The entities of each render under way (camera, lights, model) and its
+    /// spot.
     jobs: HashMap<ThumbKey, (Vec<Entity>, usize)>,
     materials: HashMap<Vec<u32>, Handle<GearMaterial>>,
     /// The rider model's meshes (uploaded once).
     rider_meshes: HashMap<usize, crate::workshop::NodeMeshes>,
-    light: Option<Entity>,
     /// The renderer is WebGL 2 ([`crate::webgl::OnWebGl`]): the images in
-    /// the canvas's format, the cameras without MSAA and without lights of
-    /// their own, fewer at a time ([`AT_ONCE_GL`]).
+    /// the canvas's format, the cameras without MSAA, fewer at a time
+    /// ([`AT_ONCE_GL`]).
     pub on_gl: bool,
 }
 
@@ -725,13 +585,7 @@ pub const AT_ONCE_GL: usize = 2;
 pub struct ThumbSetup {
     pub format: TextureFormat,
     pub at_once: usize,
-    /// The key and fill lights (directional; WebGL 2 draws a single
-    /// directional light – the ride's sun – and warned "The amount of
-    /// directional lights of 2 is exceeding the supported limit of 1").
-    pub lights: bool,
     pub msaa: bevy::render::view::Msaa,
-    /// The cameras' ambient light (lux-like brightness).
-    pub ambient: f32,
 }
 
 /// The thumbnails' setup on WebGL 2 or not (the user's iPhone, 2026-12-02:
@@ -742,17 +596,13 @@ pub fn thumb_setup(on_gl: bool) -> ThumbSetup {
         ThumbSetup {
             format: crate::webgl::target_format(true),
             at_once: AT_ONCE_GL,
-            lights: false,
             msaa: bevy::render::view::Msaa::Off,
-            ambient: 900.0,
         }
     } else {
         ThumbSetup {
             format: crate::webgl::target_format(false),
             at_once: AT_ONCE,
-            lights: true,
             msaa: bevy::render::view::Msaa::default(),
-            ambient: 320.0,
         }
     }
 }
@@ -760,11 +610,164 @@ pub fn thumb_setup(on_gl: bool) -> ThumbSetup {
 impl Thumbnails {
     /// The image of `key` (kept, or new and queued).
     pub fn image(&mut self, key: &ThumbKey, images: &mut Assets<Image>) -> Handle<Image> {
-        let size = key.size();
+        let size = THUMB_SIZE;
         let format = thumb_setup(self.on_gl).format;
         self.cache.request(key, || {
             images.add(Image::new_target_texture(size.x, size.y, format, None))
         })
+    }
+}
+
+/// A small picture in a page: its place is the picture's own ground until
+/// the picture is there, then it comes up out of it. Asked for only while
+/// it can be seen ([`show_pictures`]).
+#[derive(Component, Debug, Clone)]
+pub struct Picture {
+    pub key: ThumbKey,
+    /// How much of it shows (0 … 1).
+    shown: f32,
+}
+
+/// How long a new picture takes to come up (s).
+const COMES_UP: f32 = 0.12;
+
+/// Three small dots on the picture's own ground. They use no image or
+/// font and take part in neither layout nor picking on the card.
+fn loading_mark(ready: bool) -> impl Bundle {
+    let dot = || {
+        (
+            Node {
+                width: percent(18),
+                height: percent(100),
+                border_radius: BorderRadius::MAX,
+                ..default()
+            },
+            BackgroundColor(Color::srgb(0.15, 0.19, 0.24)),
+            Pickable::IGNORE,
+        )
+    };
+    (
+        Node {
+            position_type: PositionType::Absolute,
+            left: percent(35),
+            top: percent(46),
+            width: percent(30),
+            height: percent(8),
+            justify_content: JustifyContent::SpaceBetween,
+            ..default()
+        },
+        if ready {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        },
+        Pickable::IGNORE,
+        children![dot(), dot(), dot()],
+    )
+}
+
+impl Thumbnails {
+    /// The node parts of the picture `key`: one that is there already shows
+    /// at once, whole (leafing back, a page drawn anew).
+    pub fn picture(&mut self, key: &ThumbKey, images: &mut Assets<Image>) -> impl Bundle + use<> {
+        let there = self.cache.ready(key);
+        let image = if there {
+            ImageNode::new(self.image(key, images))
+        } else {
+            ImageNode::default().with_color(Color::WHITE.with_alpha(0.0))
+        };
+        (
+            image,
+            BackgroundColor(ground(key)),
+            Picture {
+                key: key.clone(),
+                shown: if there { 1.0 } else { 0.0 },
+            },
+            children![loading_mark(there)],
+        )
+    }
+}
+
+/// Whether something of a node at `place` is left by the clips it is under.
+fn shows_through(clip: &bevy::ui::CalculatedClip, place: Rect) -> bool {
+    match clip {
+        bevy::ui::CalculatedClip::FullyClipped => false,
+        bevy::ui::CalculatedClip::Rects(all) => all.iter().all(|c| {
+            let [a, b] = [place.min, place.max].map(|p| c.world_to_clip_local.transform_point2(p));
+            !Rect::from_corners(a, b).intersect(c.rect).is_empty()
+        }),
+    }
+}
+
+/// Asks for the pictures in sight, lets go of those that wait and are not
+/// (any more), and brings a finished one up.
+fn show_pictures(
+    time: Res<Time>,
+    mut thumbs: ResMut<Thumbnails>,
+    dump: Res<ThumbDump>,
+    images: Option<ResMut<Assets<Image>>>,
+    mut marks: Query<&mut Visibility>,
+    mut pictures: Query<(
+        &mut Picture,
+        &mut ImageNode,
+        &Children,
+        &ComputedNode,
+        &UiGlobalTransform,
+        Option<&bevy::ui::CalculatedClip>,
+        &InheritedVisibility,
+    )>,
+) {
+    let Some(mut images) = images else { return };
+    let mut seen: Vec<ThumbKey> = dump.0.iter().map(|d| d.1.clone()).collect();
+    // From the last to the first: the newest asked for is made first.
+    let mut asked: Vec<(Vec2, ThumbKey)> = Vec::new();
+    for (mut p, mut node, children, size, at, clip, visible) in &mut pictures {
+        let place = Rect::from_center_size(at.translation, size.size());
+        let in_sight =
+            visible.get() && !place.is_empty() && clip.is_none_or(|c| shows_through(c, place));
+        if !in_sight {
+            // Only the cache should hold a texture after scrolling past it.
+            if node.image != Handle::default() {
+                node.image = Handle::default();
+                node.color = Color::WHITE.with_alpha(0.0);
+            }
+            continue;
+        }
+        if let Some(image) = thumbs.cache.visible(&p.key) {
+            if p.shown < 1.0 || node.image != *image {
+                if p.shown == 0.0
+                    && let Ok(mut mark) = marks.get_mut(children[0])
+                {
+                    *mark = Visibility::Hidden;
+                }
+                node.image = image.clone();
+                p.shown = (p.shown + time.delta_secs() / COMES_UP).min(1.0);
+                node.color = Color::WHITE.with_alpha(p.shown);
+            }
+            continue;
+        }
+        if p.shown > 0.0 {
+            // The cache let go of this picture while it was out of sight.
+            p.shown = 0.0;
+            node.image = Handle::default();
+            node.color = Color::WHITE.with_alpha(0.0);
+            if let Ok(mut mark) = marks.get_mut(children[0]) {
+                *mark = Visibility::Inherited;
+            }
+        }
+        seen.push(p.key.clone());
+        if thumbs.cache.state(&p.key).is_none() {
+            asked.push((at.translation, p.key.clone()));
+        }
+    }
+    thumbs.cache.only_waiting(&seen);
+    asked.sort_by(|(a, _), (b, _)| {
+        (b.y, b.x)
+            .partial_cmp(&(a.y, a.x))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for (_, key) in asked {
+        thumbs.image(&key, &mut images);
     }
 }
 
@@ -777,7 +780,13 @@ impl Plugin for ThumbnailPlugin {
         use clap::{Arg, Command};
         app.init_resource::<Thumbnails>()
             .init_resource::<ThumbDump>()
-            .add_systems(PostUpdate, (render_thumbs, save_dumped).chain())
+            .add_systems(
+                PostUpdate,
+                show_pictures.after(bevy::ui::UiSystems::PostLayout),
+            )
+            // Before the frame's transforms, visibility and asset events: a
+            // model that came after them was drawn without some of its parts.
+            .add_systems(Update, (render_thumbs, save_dumped).chain())
             .console_command(ConsoleCommand::new(
                 Permission::Dev,
                 Command::new("thumbs.dump")
@@ -814,7 +823,8 @@ struct ThumbDump(Vec<(PathBuf, ThumbKey)>);
 
 /// The thumbnails of the `thumbs.dump` command: the stock parts of every
 /// slot and every variant that fits the profile's bike, named
-/// `<profile>-<slot>-<model>`.
+/// `<profile>-<slot>-<model>`, and with the road bike a rider in every shot (`rider-<shot>`),
+/// the hair styles too (`rider-hair-<style>`).
 fn dump_keys(profile: ProfileId) -> Vec<(String, ThumbKey)> {
     let bike = profile.bike();
     let mut out = Vec::new();
@@ -835,6 +845,29 @@ fn dump_keys(profile: ProfileId) -> Vec<(String, ThumbKey)> {
             ));
         }
     }
+    let rider = |look: RiderLook, shot| {
+        let kit = ["glasses-shield-full", "gloves-gel", "shoes-race"];
+        ThumbKey::Rider(RiderThumb {
+            look,
+            kit: kit.map(String::from).to_vec(),
+            shot,
+        })
+    };
+    if profile != ProfileId::Road {
+        return out;
+    }
+    for shot in RiderShot::ALL {
+        let look = RiderLook::default();
+        out.push((format!("rider-{shot:?}"), rider(look, shot)));
+    }
+    for i in 0..ocw_core::character::HAIR_STYLES.len() as u8 {
+        let mut look = RiderLook::default();
+        look.character.hair = i;
+        out.push((
+            format!("rider-hair-{i}"),
+            rider(look, RiderShot::of_hair(i)),
+        ));
+    }
     out
 }
 
@@ -847,7 +880,12 @@ fn save_dumped(world: &mut World) {
     }
     let meta = crate::stamp::ShotMeta::of(world);
     let mut left = Vec::new();
-    for (path, key) in pending {
+    for (i, (path, key)) in pending.into_iter().enumerate() {
+        // (Fewer at a time than are kept.)
+        if i >= CACHE_SIZE_GL {
+            left.push((path, key));
+            continue;
+        }
         let handle = world.resource_scope(|world, mut thumbs: Mut<Thumbnails>| {
             let mut images = world.resource_mut::<Assets<Image>>();
             let h = thumbs.image(&key, &mut images);
@@ -892,12 +930,10 @@ fn render_thumbs(
     };
     let thumbs = &mut *thumbs;
     thumbs.on_gl = gl.is_some_and(|g| g.0);
-    // Fewer kept on WebGL 2 (a phone: spec 4C *The phone's memory budget*).
-    thumbs.cache.set_cap(if thumbs.on_gl {
-        CACHE_SIZE_GL
-    } else {
-        CACHE_SIZE
-    });
+    // Keep an app's phone budget even with WebGPU (4T).
+    if thumbs.on_gl {
+        thumbs.cache.set_cap(CACHE_SIZE_GL);
+    }
     let setup = thumb_setup(thumbs.on_gl);
     for key in thumbs.cache.frame(crate::switches::pipelines_pending() > 0) {
         if let Some((ents, _)) = thumbs.jobs.remove(&key) {
@@ -908,85 +944,44 @@ fn render_thumbs(
             }
         }
     }
-    let started = thumbs.cache.start(setup.at_once);
+    // One more a frame: its meshes are made and uploaded in it.
+    let now = (thumbs.cache.rendering() + 1).min(setup.at_once);
+    let started = thumbs.cache.start(now);
     if started.is_empty() {
         return;
-    }
-    if thumbs.light.is_none() && setup.lights {
-        // A neutral key and fill light, on the thumbnails' layer only.
-        let key = commands
-            .spawn((
-                DirectionalLight {
-                    illuminance: 1100.0,
-                    shadow_maps_enabled: false,
-                    color: Color::WHITE,
-                    ..default()
-                },
-                Transform::from_xyz(1.0, 1.4, 0.6).looking_at(Vec3::ZERO, Vec3::Y),
-                layer(),
-            ))
-            .id();
-        commands.spawn((
-            DirectionalLight {
-                illuminance: 380.0,
-                shadow_maps_enabled: false,
-                color: Color::srgb(0.92, 0.95, 1.0),
-                ..default()
-            },
-            Transform::from_xyz(-0.6, 0.5, -1.0).looking_at(Vec3::ZERO, Vec3::Y),
-            ChildOf(key),
-            layer(),
-        ));
-        thumbs.light = Some(key);
     }
     for (key, image) in started {
         let used: Vec<usize> = thumbs.jobs.values().map(|(_, s)| *s).collect();
         let k = (0..AT_ONCE * 2).find(|s| !used.contains(s)).unwrap_or(0);
         let at = spot(k);
-        let (eye, target, subject) = match &key {
+        let (eye, target, stage, subjects) = match &key {
             ThumbKey::Part(part) => {
-                let variants = if part.model == "stock" {
-                    Vec::new()
-                } else {
-                    vec![part.model.clone()]
-                };
-                // The "newk it" livery's paint tile shows the livery (the
-                // other tiles show the part on the bike as it comes).
-                let variants = if part.slot == "paint" {
-                    ocw_assets::livery::with_paint(variants, Some(part.paint))
-                } else {
-                    variants
-                };
-                let built = models
-                    .as_deref()
-                    .cloned()
-                    .unwrap_or_default()
-                    .get(part.profile, &variants);
-                let (eye, target) = framing(&built, &part.slot);
-                let drivetrain;
-                let model = if hides_wheels(&part.slot) {
-                    drivetrain = drivetrain_model(&built.model);
-                    &drivetrain
-                } else {
-                    &built.model
-                };
-                let bike = spawn_bike(
-                    &mut commands,
-                    model,
-                    part.paint,
-                    at,
-                    &mut meshes,
-                    &mut materials,
-                    &mut thumbs.materials,
-                );
-                (eye, target, bike)
+                let models = models.as_deref().cloned().unwrap_or_default();
+                let shot = thumb_shots::part_picture(part, &models);
+                let ents = (shot.shown.iter())
+                    .map(|s| {
+                        spawn_bike(
+                            &mut commands,
+                            &s.model,
+                            part.paint,
+                            s.at.with_translation(at + s.at.translation),
+                            &mut meshes,
+                            &mut materials,
+                            &mut thumbs.materials,
+                        )
+                    })
+                    .collect();
+                (shot.eye, shot.target, shot.stage, ents)
             }
             ThumbKey::Rider(r) => {
                 let c = r.look.character.validated();
                 let scale = c.scale();
-                let rig = ocw_assets::shipped::rider_rig();
                 // Standing at ease, as at the mirror (never animated).
-                let pose = ocw_assets::pose::idle_aged(&rig, 0.0, c.age.idle_hunch());
+                let pose = ocw_assets::pose::idle_aged(
+                    &ocw_assets::shipped::rider_rig(),
+                    0.0,
+                    c.age.idle_hunch(),
+                );
                 let Thumbnails {
                     rider_meshes,
                     materials: mat_cache,
@@ -1002,7 +997,7 @@ fn render_thumbs(
                     Some(&pose),
                     // The glasses' pictures show the self-tinting lens
                     // clear and dark at once (4C).
-                    if r.shot == RiderShot::FaceFront {
+                    if r.shot == RiderShot::Glasses {
                         crate::gear::LensTint::Halves
                     } else {
                         crate::gear::LensTint::Level(crate::workshop::ROOM_TINT)
@@ -1012,34 +1007,58 @@ fn render_thumbs(
                     &mut materials,
                     mat_cache,
                 );
-                // The feet on the spot's floor (the model's root at the
-                // hips).
-                let sole = rig.leg() - rig.cleat.y;
-                commands
-                    .entity(root)
-                    .insert(Transform::from_translation(at + Vec3::Y * sole * scale));
-                let (eye, target) = rider_framing(scale, c.age.idle_hunch(), r.shot);
-                (eye, target, root)
+                commands.entity(root).insert(Transform::from_translation(
+                    at + standing_root(&c).translation,
+                ));
+                let (eye, target) = rider_framing(&c, r.shot);
+                (eye, target, RIDER, vec![root])
             }
         };
+        let mut ents: Vec<Entity> = subjects;
+        // Two lamps of its own (a directional light is one for all, and
+        // WebGL 2 draws a single one, the ride's sun).
+        let far = eye.distance(target);
+        for (from, lux) in thumb_shots::lights(eye, target)
+            .into_iter()
+            .zip([stage.key, stage.edge])
+        {
+            let d = far * 1.3;
+            ents.push(
+                commands
+                    .spawn((
+                        PointLight {
+                            // (Bevy's lumens of a lamp that shines all round.)
+                            intensity: lux * 4.0 * std::f32::consts::PI * d * d,
+                            range: 12.0,
+                            shadow_maps_enabled: false,
+                            ..default()
+                        },
+                        Transform::from_translation(at + target + from * d),
+                        layer(),
+                    ))
+                    .id(),
+            );
+        }
         let camera = commands
             .spawn((
                 Camera3d::default(),
                 Camera {
                     order: -20 - k as isize,
-                    clear_color: ClearColorConfig::Custom(BACKGROUND),
+                    clear_color: ClearColorConfig::Custom(stage.ground),
                     ..default()
                 },
                 RenderTarget::Image(image.into()),
                 Projection::Perspective(PerspectiveProjection {
                     fov: FOV_Y,
                     near: 0.02,
+                    // (Not the next picture's subject.)
+                    far: 20.0,
                     ..default()
                 }),
                 Transform::from_translation(at + eye).looking_at(at + target, Vec3::Y),
                 AmbientLight {
                     color: Color::WHITE,
-                    brightness: setup.ambient,
+                    brightness: stage.ambient,
                     ..default()
                 },
                 setup.msaa,
@@ -1047,30 +1066,28 @@ fn render_thumbs(
                 layer(),
             ))
             .id();
-        thumbs.jobs.insert(key, (vec![camera, subject], k));
+        if let Some(clusters) = crate::workshop::scene_clusters(thumbs.on_gl) {
+            commands.entity(camera).insert(clusters);
+        }
+        ents.push(camera);
+        thumbs.jobs.insert(key, (ents, k));
     }
 }
 
-/// The bike's near model at `at`, on the thumbnails' layer.
+/// The near level of `model` at `at`, on the thumbnails' layer.
 fn spawn_bike(
     commands: &mut Commands,
     model: &ocw_assets::model::Model,
     paint: Rgb,
-    at: Vec3,
+    at: Transform,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<GearMaterial>,
     cache: &mut HashMap<Vec<u32>, Handle<GearMaterial>>,
 ) -> Entity {
     let handles = crate::workshop::upload(model, meshes, false);
     let colours = crate::workshop::bike_colours(paint);
-    let root = commands
-        .spawn((
-            Transform::from_translation(at),
-            Visibility::default(),
-            layer(),
-        ))
-        .id();
-    let far = model.node(bike_nodes::LOD1);
+    let root = commands.spawn((at, Visibility::default(), layer())).id();
+    let far = model.node(ocw_assets::pose::bike_nodes::LOD1);
     let mut ents: Vec<Entity> = Vec::new();
     for (n, node) in model.nodes.iter().enumerate() {
         let parent = node.parent.map_or(root, |p| ents[p]);
@@ -1116,9 +1133,7 @@ mod tests {
     /// thumbnails render into the canvas's format (RGBA – BGRA failed to
     /// upload, "INVALID_ENUM: texSubImage2D: invalid format", and needs
     /// pipelines of its own, as the ride photo that closed the page in
-    /// v6.89), without MSAA, without directional lights of their own (WebGL
-    /// 2 draws one: "The amount of directional lights of 2 is exceeding the
-    /// supported limit of 1") and two at a time; the desktop as before.
+    /// v6.89), without MSAA and two at a time; the desktop as before.
     #[test]
     fn a_phone_keeps_fewer_thumbnails() {
         // Spec 4C *The phone's memory budget*: 48 kept on WebGL 2.
@@ -1132,19 +1147,39 @@ mod tests {
         assert_eq!(c.len(), CACHE_SIZE_GL);
         assert!(c.state(&parts[99]).is_some(), "the newest stay");
         assert!(c.state(&parts[0]).is_none(), "the oldest go");
-        const { assert!(CACHE_SIZE_GL * 192 * 192 * 4 < 8 << 20, "under 8 MB") };
+        const {
+            assert!(
+                CACHE_SIZE_GL * (THUMB_SIZE.x * THUMB_SIZE.y) as usize * 4 < 8 << 20,
+                "under 8 MB"
+            )
+        };
+    }
+
+    /// The workshop applies its phone budget before the renderer starts.
+    /// WebGPU on a phone must keep it too.
+    #[test]
+    fn webgpu_keeps_the_phone_limit_when_the_renderer_starts() {
+        let mut app = App::new();
+        app.init_resource::<Thumbnails>()
+            .insert_resource(Assets::<Mesh>::default())
+            .insert_resource(Assets::<GearMaterial>::default())
+            .add_systems(Update, render_thumbs);
+        let mut t = app.world_mut().resource_mut::<Thumbnails>();
+        t.cache.set_cap(CACHE_SIZE_GL);
+        app.update();
+        let t = app.world().resource::<Thumbnails>();
+        assert!(!t.on_gl);
+        assert_eq!(t.cache.capacity(), 48);
     }
 
     #[test]
-    fn thumbnails_on_webgl2_use_the_canvas_format_and_no_lights() {
+    fn thumbnails_on_webgl2_use_the_canvas_format() {
         let gl = thumb_setup(true);
         assert_eq!(gl.format, TextureFormat::Rgba8UnormSrgb);
         assert_eq!(gl.msaa, bevy::render::view::Msaa::Off);
-        assert!(!gl.lights);
         assert!(gl.at_once <= 2);
         let desk = thumb_setup(false);
         assert_eq!(desk.format, TextureFormat::Bgra8UnormSrgb);
-        assert!(desk.lights);
         assert_eq!(desk.at_once, AT_ONCE);
         assert_eq!(
             crate::webgl::target_format(true),
@@ -1178,6 +1213,34 @@ mod tests {
             kit: vec!["helmet-road".into()],
             shot,
         })
+    }
+
+    #[test]
+    fn braid_and_bun_previews_face_away() {
+        for (i, style) in ocw_core::character::HAIR_STYLES.iter().enumerate() {
+            let back = matches!(
+                *style,
+                "Ponytail"
+                    | "Bun"
+                    | "Low ponytail"
+                    | "Single braid"
+                    | "Two braids"
+                    | "Low bun"
+                    | "Locs tied back"
+                    | "Cornrows"
+                    | "French braid"
+                    | "Boxer braids"
+                    | "Messy bun"
+                    | "Braided bun"
+                    | "Half-up"
+            );
+            let shot = if back {
+                RiderShot::HairBack
+            } else {
+                RiderShot::Hair
+            };
+            assert_eq!(RiderShot::of_hair(i as u8), shot, "{style}");
+        }
     }
 
     /// The character tiles' pictures (spec §14 Phase 4, 4N): keyed by the
@@ -1238,106 +1301,74 @@ mod tests {
             }
         }
         assert_eq!(c.renders, looks.len() + 3);
-        assert_eq!(rider(base, RiderShot::Face).size(), RIDER_THUMB_SIZE);
-        assert_eq!(key("stock", 0).size(), THUMB_SIZE);
-    }
-
-    /// The character pictures' framing: the head in the middle and filling
-    /// the picture for the face shots (from the front, a little to the
-    /// rider's right for the three-quarter view), the body from the helmet
-    /// to the thighs (where the shapes differ), at every height.
-    #[test]
-    fn a_character_picture_frames_its_shot() {
-        let half = (FOV_Y * 0.5).tan();
-        for scale in [0.84, 1.0, 1.15] {
-            for shot in [
-                RiderShot::Face,
-                RiderShot::FaceFront,
-                RiderShot::Body,
-                RiderShot::Torso,
-                RiderShot::Hands,
-                RiderShot::Legs,
-                RiderShot::Feet,
-            ] {
-                let (eye, target) = rider_framing(scale, 0.0, shot);
-                let d = eye - target;
-                assert!(d.z < 0.0, "{shot:?}: from the rider's front");
-                let seen = half * d.length();
-                match shot {
-                    RiderShot::Face | RiderShot::FaceFront => {
-                        assert!(target.distance(head_centre(scale, 0.0)) < 1e-4);
-                        assert!(
-                            (target.y / scale - 1.62).abs() < 0.1,
-                            "{}",
-                            target.y / scale
-                        );
-                        assert!((seen - HEAD_SHOT_HALF * scale).abs() < 1e-3, "{shot:?}");
-                        assert!(d.length() < 1.0, "close: {}", d.length());
-                    }
-                    RiderShot::Body => {
-                        assert!(target.y + seen > 1.8 * scale, "the helmet");
-                        assert!(target.y - seen < 0.7 * scale, "the thighs");
-                    }
-                    RiderShot::Torso => {
-                        assert!(target.y + seen > 1.5 * scale, "the collar");
-                        assert!(target.y - seen < 0.95 * scale, "the hem");
-                    }
-                    // The shorts: the waist (about 1.05 m) to the knees
-                    // (about 0.5 m), no helmet.
-                    RiderShot::Legs => {
-                        assert!(target.y + seen > 1.05 * scale, "the waist");
-                        assert!(target.y + seen < 1.3 * scale, "not the chest");
-                        assert!(target.y - seen < 0.5 * scale, "the knees");
-                    }
-                    _ => assert!(seen < 0.4 * scale),
-                }
-            }
-        }
-        let side = |shot| {
-            let (eye, target) = rider_framing(1.0, 0.0, shot);
-            let d = (eye - target).normalize();
-            d.x
-        };
-        assert!(side(RiderShot::Face) > 0.4 && side(RiderShot::FaceFront) < 0.2);
     }
 
     /// Regression (2026-11-17, the hair tiles showed a small head low in
-    /// the picture): a head shot (hair, facial hair, face, glasses,
-    /// helmets, caps) is aimed at the head's middle from the rider rig's
-    /// pose – for short, tall and hunched riders –, and the head (chin to
-    /// crown, about 0.2 m at the default height: [`HEAD_HALF`]) fills at
-    /// least half of the square picture, in its middle.
+    /// the picture): every shot holds what it is of – for short, tall and
+    /// hunched riders of any age –, large in the picture.
     #[test]
-    fn a_head_shot_fills_the_picture_with_the_head() {
-        for scale in [0.84, 1.0, 1.15] {
-            for hunch in [0.0, 0.5, 1.0] {
-                let head = head_centre(scale, hunch);
-                let rig = ocw_assets::shipped::rider_rig();
-                let p = ocw_assets::pose::idle_aged(&rig, 0.0, hunch);
-                let torso = p.pelvis.1 * p.torso;
-                let neck = (p.pelvis.0
-                    + p.pelvis.1 * rig.torso
-                    + torso * rig.neck
-                    + Vec3::Y * (rig.leg() - rig.cleat.y))
-                    * scale;
-                assert!(
-                    head.y > neck.y + 0.1 * scale && head.y < neck.y + 0.2 * scale,
-                    "{scale} {hunch}: head {head} over the neck {neck}"
-                );
-                for shot in [RiderShot::Face, RiderShot::FaceFront] {
-                    let (eye, target) = rider_framing(scale, hunch, shot);
-                    let (x, y, _) = project_in(eye, target, head, 1.0);
-                    assert!(x.abs() < 0.05 && y.abs() < 0.05, "{shot:?}: in the middle");
-                    let crown = project_in(eye, target, head + Vec3::Y * HEAD_HALF * scale, 1.0).1;
-                    let chin = project_in(eye, target, head - Vec3::Y * HEAD_HALF * scale, 1.0).1;
-                    let fill = (crown - chin) / 2.0;
-                    assert!(
-                        fill >= 0.5 && crown < 1.0 && chin > -1.0,
-                        "{shot:?}: head fills {fill:.2}"
-                    );
+    fn a_character_picture_frames_its_shot() {
+        use ocw_core::character::Age;
+        for height in [0u8, 1, 2] {
+            for age in Age::ALL {
+                let mut c = ocw_core::Character {
+                    age,
+                    hair: 2, // Long
+                    ..Default::default()
+                };
+                c.height_cm = [160, 178, 196][usize::from(height)];
+                let c = c.validated();
+                let k = c.scale();
+                let head = head_centre(k, c.age.idle_hunch());
+                let up = |y: f32| Vec3::Y * y * k;
+                for hair in [0, 1, 7] {
+                    let short = ocw_core::Character { hair, ..c };
+                    let (eye, target) = rider_framing(&short, RiderShot::Hair);
+                    let of = |p| crate::thumb_shots::in_picture(eye, target, p).0.y;
+                    let (low, high) = (of(head - up(0.10)), of(head + up(0.12)));
+                    assert!(low > -1.0 && high < 1.0 && (high - low) * 0.5 > 0.65);
+                }
+                for shot in RiderShot::ALL {
+                    // From where to where in the picture's height, and the
+                    // least share of it that is.
+                    let (low, high, share) = match shot {
+                        RiderShot::Face | RiderShot::FaceFront => {
+                            (head - up(HEAD_HALF), head + up(HEAD_HALF), 0.6)
+                        }
+                        RiderShot::Glasses => (head - up(0.03), head + up(0.04), 0.4),
+                        RiderShot::Helmet => (head - up(0.09), head + up(0.15), 0.6),
+                        RiderShot::Hair | RiderShot::HairBack => {
+                            (head - up(0.2), head + up(0.12), 0.6)
+                        }
+                        RiderShot::Beard => (head - up(0.12), head, 0.5),
+                        RiderShot::Body => (up(0.7), up(1.78), 0.7),
+                        RiderShot::Torso => (up(0.75), up(1.45), 0.6),
+                        RiderShot::Chest => (up(1.0), up(1.45), 0.6),
+                        RiderShot::Hands => (hand(&c) - up(0.07), hand(&c) + up(0.07), 0.5),
+                        RiderShot::Legs => (up(0.35), up(1.0), 0.6),
+                        RiderShot::Socks => (up(0.02), up(0.38), 0.6),
+                        RiderShot::Feet => (up(0.01), up(0.14), 0.3),
+                    };
+                    let (eye, target) = rider_framing(&c, shot);
+                    let of = |p| crate::thumb_shots::in_picture(eye, target, p).0;
+                    let (low, high) = (of(low), of(high));
+                    let what = format!("{shot:?} {} {age:?}: {low} {high}", c.height_cm);
+                    assert!(low.y > -1.0 && high.y < 1.0, "{what}");
+                    assert!((high.y - low.y) * 0.5 > share, "{what}");
+                    assert!(low.x.abs().max(high.x.abs()) < 0.5, "{what}");
+                    let ahead = (eye - target).z < 0.0;
+                    assert_eq!(ahead, shot != RiderShot::HairBack, "{what}");
                 }
             }
         }
+        let style = |n: &str| {
+            let all = ocw_core::character::HAIR_STYLES;
+            RiderShot::of_hair(all.iter().position(|s| *s == n).unwrap() as u8)
+        };
+        for tied in ["Bun", "Ponytail", "Two braids", "Locs tied back"] {
+            assert_eq!(style(tied), RiderShot::HairBack);
+        }
+        assert_eq!(style("Short"), RiderShot::Hair);
     }
 
     /// Render once, reuse: a second request of the same part and paint
@@ -1452,348 +1483,116 @@ mod tests {
         assert_eq!(c.state(&key("b", 1)), Some(ThumbState::Queued));
     }
 
-    /// Where `p` lands in the thumbnail of the camera (eye, target):
-    /// (x, y) in −1 … 1 inside the picture, and its depth.
-    fn project(eye: Vec3, target: Vec3, p: Vec3) -> (f32, f32, f32) {
-        let fwd = (target - eye).normalize();
-        let right = fwd.cross(Vec3::Y).normalize();
-        let up = right.cross(fwd);
-        let v = p - eye;
-        let z = v.dot(fwd);
-        let t = (FOV_Y * 0.5).tan();
-        let aspect = THUMB_SIZE.x as f32 / THUMB_SIZE.y as f32;
-        (v.dot(right) / (z * t * aspect), v.dot(up) / (z * t), z)
-    }
-
-    fn corners(b: (Vec3, Vec3)) -> [Vec3; 8] {
-        box_corners(b)
-    }
-
-    /// The corners of all of the part's pieces ([`part_boxes`]).
-    fn piece_corners(bike: &BuiltBike, slot: &str) -> Vec<Vec3> {
-        part_boxes(bike, slot)
-            .into_iter()
-            .flat_map(box_corners)
-            .collect()
-    }
-
-    /// The part's pieces in the view of its thumbnail: every corner inside
-    /// the picture, in front of the camera, filling a good share of it (the
-    /// part is the subject, not a speck on the bike), and centred: the
-    /// middle of what they cover within 10 % of the picture's middle both
-    /// ways (no empty side; regression 2026-11-17).
-    fn assert_framed(bike: &BuiltBike, slot: &str, what: &str) {
-        let (eye, target) = framing(bike, slot);
-        assert!(eye.x - target.x > 0.0, "{what}: from the drive side");
-        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-        for c in piece_corners(bike, slot) {
-            let (x, y, z) = project(eye, target, c);
-            assert!(z > 0.05, "{what}: corner {c} behind the camera");
-            assert!(
-                x.abs() <= 1.0 && y.abs() <= 1.0,
-                "{what}: corner {c} outside the picture at ({x:.2}, {y:.2})"
-            );
-            lo = lo.min(Vec2::new(x, y));
-            hi = hi.max(Vec2::new(x, y));
-        }
-        let fill = ((hi - lo) / 2.0).max_element();
-        assert!(
-            fill > 0.4,
-            "{what}: the part fills only {fill:.2} of the picture"
-        );
-        // NDC −1 … 1: 10 % of the picture is 0.2.
-        let mid = (lo + hi) / 2.0;
-        assert!(
-            mid.x.abs() <= 0.2 && mid.y.abs() <= 0.2,
-            "{what}: the part's middle at ({:.2}, {:.2}) of the picture",
-            mid.x / 2.0,
-            mid.y / 2.0
-        );
-    }
-
-    /// Every slot of every bike framed on its part (spec §14 Phase 4, 4G
-    /// tiles): the part's bounds inside the thumbnail's view and filling
-    /// it, from the drive side; frames and paints the whole bike.
+    /// A place in a page shows a loading mark until the picture is there,
+    /// and then the picture – at once if it was made
+    /// before; what is not in sight is not made (the user's phone,
+    /// 2026-12-29: black squares while paging).
     #[test]
-    fn each_slot_is_framed_on_its_part() {
-        let models = BikeModels::default();
-        for profile in ProfileId::ALL {
-            let bike = models.get(profile, &[]);
-            for slot in ocw_assets::bikes::HOTSPOT_SLOTS {
-                assert_framed(&bike, slot, &format!("{} {slot}", profile.id()));
-            }
-        }
-        assert!(whole_bike("frame") && whole_bike("paint") && !whole_bike("saddle"));
-    }
-
-    /// The same with every part variant fitted in its slot (the picker's
-    /// tiles show them).
-    #[test]
-    fn each_variant_is_framed_on_its_part() {
-        let models = BikeModels::default();
-        for profile in ProfileId::ALL {
-            for v in ocw_assets::bikes::VARIANTS
-                .iter()
-                .filter(|v| v.fits.contains(&profile.bike()))
-            {
-                let bike = models.get(profile, &[v.id.to_string()]);
-                assert_framed(&bike, v.slot, &format!("{} {}", profile.id(), v.id));
-            }
-        }
-    }
-
-    /// The parts' boxes are where the parts are: each slot's box lies
-    /// within the bike's box, around its own geometry where it has a node
-    /// (the bar, the saddle, the chainrings, the pedal, the front wheel).
-    #[test]
-    fn part_boxes_sit_on_their_parts() {
-        let models = BikeModels::default();
-        let bike = models.get(ProfileId::Road, &[]);
-        let m = &bike.model;
-        let (blo, bhi) = bike.bounds;
-        for slot in ocw_assets::bikes::HOTSPOT_SLOTS {
-            let (lo, hi) = part_box(&bike, slot);
-            assert!(lo.cmple(hi).all(), "{slot}");
-            let slack = Vec3::splat(0.1);
-            assert!(
-                lo.cmpge(blo - slack).all() && hi.cmple(bhi + slack).all(),
-                "{slot}: {lo} … {hi} outside the bike {blo} … {bhi}"
-            );
-        }
-        let inside = |slot: &str, p: Vec3| {
-            let (lo, hi) = part_box(&bike, slot);
-            lo.cmple(p).all() && p.cmple(hi).all()
+    fn a_picture_comes_up_when_it_is_there_and_in_sight() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Thumbnails>()
+            .init_resource::<ThumbDump>()
+            .insert_resource(Assets::<Image>::default())
+            .add_systems(Update, show_pictures);
+        let put = |app: &mut App, model: &str, y: f32| {
+            let key = key(model, 1);
+            let parts = app.world_mut().resource_scope(|w, mut t: Mut<Thumbnails>| {
+                t.picture(&key, &mut w.resource_mut::<Assets<Image>>())
+            });
+            let mut size = ComputedNode::DEFAULT;
+            size.size = Vec2::new(90.0, 60.0);
+            let at = Vec2::new(100.0, y);
+            app.world_mut()
+                .spawn((
+                    parts,
+                    size,
+                    UiGlobalTransform::from_translation(at),
+                    bevy::ui::CalculatedClip::default().with_rect(
+                        Rect::new(0.0, 0.0, 400.0, 300.0),
+                        &UiGlobalTransform::default(),
+                    ),
+                    InheritedVisibility::VISIBLE,
+                ))
+                .id()
         };
-        let pos = |n: &str| m.position(n).unwrap();
-        assert!(inside("cockpit", pos(bike_nodes::HANDLEBAR)));
-        assert!(inside("crankset", pos(bike_nodes::CRANK)));
-        assert!(inside("wheels", pos(bike_nodes::WHEEL_FRONT)));
-        assert!(inside("pedals", pos(bike_nodes::PEDAL[1])));
-        assert!(inside("saddle", pos(bike_nodes::SADDLE)));
-    }
-
-    /// Regression (2026-11-17, the groupset tile still read as a rear
-    /// wheel: its spokes and tyre filled the background): the drivetrain
-    /// slots' thumbnails draw no wheel – the front wheel has no triangle
-    /// left, the rear wheel only the hub and the cassette within
-    /// [`HUB_KEEP_R`] of its axis, the cassette's cogs kept –, the other
-    /// slots draw the whole bike; and they look nearly square on from the
-    /// drive side, so the chainrings read round.
-    #[test]
-    fn the_drivetrain_thumbnails_hide_the_wheels() {
-        let models = BikeModels::default();
-        for profile in ProfileId::ALL {
-            let bike = models.get(profile, &[]);
-            let shown = drivetrain_model(&bike.model);
-            let front = shown.node(bike_nodes::WHEEL_FRONT).unwrap();
-            assert!(
-                shown.nodes[front]
-                    .primitives
-                    .iter()
-                    .all(|p| p.indices.is_empty()),
-                "{profile:?}: the front wheel hidden"
-            );
-            let rear = shown.node(bike_nodes::WHEEL_REAR).unwrap();
-            let w = shown.world(rear);
-            let hub = w.transform_point3(Vec3::ZERO);
-            // (The folding bike has one small cog, the others a cassette
-            // whose largest cog is kept whole.)
-            let design = ocw_assets::bikes::design(profile);
-            let teeth = ocw_assets::bikes::wheel::cogs(&design);
-            let largest = ocw_assets::bikes::wheel::pitch_radius(teeth[0]);
-            let mut reach = 0.0f32;
-            for p in &shown.nodes[rear].primitives {
-                for &k in &p.indices {
-                    let d = w.transform_point3(Vec3::from(p.positions[k as usize])) - hub;
-                    let r = Vec2::new(d.y, d.z).length();
-                    assert!(
-                        r < HUB_KEEP_R || (d.x > CASSETTE_KEEP_X && r < CASSETTE_KEEP_R),
-                        "{profile:?}: rear wheel part at {r:.3} m"
-                    );
-                    if d.x > CASSETTE_KEEP_X {
-                        reach = reach.max(r);
-                    }
-                }
-            }
-            assert!(
-                reach > largest - 0.004 && largest < CASSETTE_KEEP_R - 0.006,
-                "{profile:?}: the cassette's cogs kept ({reach:.3} of {largest:.3} m)"
-            );
-            // The rest of the bike as it is.
-            let crank = shown.node(bike_nodes::CRANK).unwrap();
-            assert_eq!(shown.nodes[crank], bike.model.nodes[crank]);
-            for slot in ocw_assets::bikes::HOTSPOT_SLOTS {
-                let drivetrain = ["groupset", "chain", "cassette", "crankset"].contains(&slot);
-                assert_eq!(hides_wheels(slot), drivetrain, "{slot}");
-                if drivetrain {
-                    let (eye, target) = framing(&bike, slot);
-                    let d = (eye - target).normalize();
-                    assert!(
-                        d.x > 0.95,
-                        "{profile:?} {slot}: square on from the drive side, {d}"
-                    );
-                }
-            }
+        let alpha = |app: &App, e| app.world().get::<ImageNode>(e).unwrap().color.alpha();
+        let loading = |app: &App, e| {
+            let w = app.world();
+            let mark = w.get::<Children>(e).expect("a loading mark")[0];
+            assert_eq!(w.get::<Children>(mark).unwrap().len(), 3);
+            w.get::<Visibility>(mark) != Some(&Visibility::Hidden)
+        };
+        let a = put(&mut app, "a", 100.0);
+        let far = put(&mut app, "far", 700.0);
+        let grounds = app.world().get::<BackgroundColor>(a).unwrap().0;
+        assert_eq!(grounds, ground(&key("a", 1)));
+        app.update();
+        let state =
+            |app: &App, m: &str| app.world().resource::<Thumbnails>().cache.state(&key(m, 1));
+        assert_eq!(state(&app, "a"), Some(ThumbState::Queued));
+        assert_eq!(state(&app, "far"), None, "below the page's edge");
+        let make = |app: &mut App| {
+            let mut t = app.world_mut().resource_mut::<Thumbnails>();
+            t.cache.start(AT_ONCE);
+            (0..FRAMES_PER_THUMB).for_each(|_| drop(t.cache.frame(false)));
+        };
+        app.update();
+        assert_eq!(alpha(&app, a), 0.0, "do not show the blank render target");
+        assert!(loading(&app, a));
+        make(&mut app);
+        for _ in 0..200 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
-    }
-
-    /// Regression (2026-11-17, the bike stand's groupset tiles showed a
-    /// rear wheel): the groupset is framed on the drivetrain – the
-    /// chainrings and the rear derailleur both in the picture, the view's
-    /// middle between the bottom bracket and the rear hub, the chainrings
-    /// at least 55 % of its height (30 % before the pieces were fitted,
-    /// 45 % before the square-on view, 2026-11-17). Before, the camera looked at the derailleur from
-    /// 0.16 m around: the picture was the rear hub,
-    /// spokes and rim.
-    #[test]
-    fn the_groupset_shows_the_drivetrain_not_the_rear_wheel() {
-        let models = BikeModels::default();
-        for profile in ProfileId::ALL {
-            let bike = models.get(profile, &[]);
-            let m = &bike.model;
-            let (bb, hub) = (
-                m.position(bike_nodes::CRANK).unwrap(),
-                m.position(bike_nodes::WHEEL_REAR).unwrap(),
-            );
-            for slot in ["groupset", "chain"] {
-                let what = format!("{} {slot}", profile.id());
-                let (eye, target) = framing(&bike, slot);
-                let along = (target - hub).dot(bb - hub) / (bb - hub).length_squared();
-                assert!(
-                    (0.25..=0.75).contains(&along),
-                    "{what}: the middle at {along:.2} from the rear hub to the bottom bracket"
-                );
-                let seen = |p: Vec3| {
-                    let (x, y, z) = project(eye, target, p);
-                    z > 0.0 && x.abs() <= 1.0 && y.abs() <= 1.0
-                };
-                let rings = node_box(&bike, bike_nodes::CRANK, false, |_| true).unwrap();
-                assert!(
-                    corners(rings).iter().all(|c| seen(*c)),
-                    "{what}: chainrings"
-                );
-                let derailleur = bike
-                    .anchors
-                    .iter()
-                    .find(|(s, _)| s == "groupset")
-                    .unwrap()
-                    .1;
-                assert!(seen(derailleur), "{what}: rear derailleur");
-                assert!(seen(bb) && seen(hub), "{what}: bottom bracket and rear hub");
-                // The chainrings big in the picture (the subject, not the
-                // rear wheel's spokes).
-                let (mut lo, mut hi) = (f32::MAX, f32::MIN);
-                for c in corners(rings) {
-                    let (_, y, _) = project(eye, target, c);
-                    (lo, hi) = (lo.min(y), hi.max(y));
-                }
-                assert!(
-                    hi - lo >= 1.1,
-                    "{what}: the chainrings {:.2} of the picture high",
-                    (hi - lo) / 2.0
-                );
-            }
-        }
-    }
-
-    /// Where `p` lands in a picture `aspect` wide over high seen by the
-    /// camera (eye, target): (x, y) in −1 … 1 inside it, and its depth.
-    fn project_in(eye: Vec3, target: Vec3, p: Vec3, aspect: f32) -> (f32, f32, f32) {
-        let fwd = (target - eye).normalize();
-        let right = fwd.cross(Vec3::Y).normalize();
-        let up = right.cross(fwd);
-        let v = p - eye;
-        let z = v.dot(fwd);
-        let t = (FOV_Y * 0.5).tan();
-        (v.dot(right) / (z * t * aspect), v.dot(up) / (z * t), z)
+        assert_eq!(alpha(&app, a), 1.0);
+        assert!(!loading(&app, a));
+        assert_eq!(alpha(&app, far), 0.0);
+        // Leafing on and back: whole from its first frame.
+        app.world_mut().entity_mut(a).despawn();
+        let again = put(&mut app, "a", 100.0);
+        assert_eq!(alpha(&app, again), 1.0);
+        assert!(!loading(&app, again));
+        // Scrolling past cannot pin an extra image outside the cache.
+        let image = |app: &App| app.world().get::<ImageNode>(again).unwrap().image.id();
+        let id = image(&app);
+        app.world_mut()
+            .entity_mut(again)
+            .insert(InheritedVisibility::HIDDEN);
+        app.update();
+        assert_ne!(image(&app), id);
+        app.world_mut()
+            .entity_mut(again)
+            .insert(InheritedVisibility::VISIBLE);
+        app.update();
+        assert_eq!(image(&app), id);
+        assert_eq!(alpha(&app, again), 1.0, "back in view immediately");
+        // Leafed past while it waits: not made.
+        let b = put(&mut app, "b", 100.0);
+        app.update();
+        assert_eq!(state(&app, "b"), Some(ThumbState::Queued));
+        app.world_mut().entity_mut(b).despawn();
+        app.update();
+        assert_eq!(state(&app, "b"), None);
+        assert_eq!(app.world().resource::<Thumbnails>().cache.renders, 1);
     }
 
     /// Regression (2026-11-17, "the stand's tiles show only the upper part
     /// of the thumbnail"): the picture a tile draws has the aspect of the
-    /// image its thumbnail is rendered into – the bike stand's tiles
-    /// (`workshop::tile_picture_aspect`, every slot of every profile, and
-    /// every variant) and the character editor's grid tiles
-    /// (`menu::thumb_picture_vh`, every rider shot) –, so the whole
-    /// rendering shows, neither cropped nor stretched; and the part's box
-    /// lies inside the drawn picture (projected at the drawn rect's aspect),
-    /// the rider's shot centred in it.
+    /// image it is rendered into – the workshop's pages and the menu's grid.
     #[test]
     fn tiles_draw_the_whole_thumbnail() {
         let mut images = Assets::<Image>::default();
         let mut thumbs = Thumbnails::default();
-        let image_aspect = |k: &ThumbKey, thumbs: &mut Thumbnails, images: &mut Assets<Image>| {
-            let h = thumbs.image(k, images);
-            let s = images.get(&h).expect("the thumbnail's image").size();
-            assert_eq!(s, k.size());
-            s.x as f32 / s.y as f32
-        };
-        let models = BikeModels::default();
-        for profile in ProfileId::ALL {
-            let plain = models.get(profile, &[]);
-            let fitted = ocw_assets::bikes::HOTSPOT_SLOTS
-                .iter()
-                .map(|slot| (slot.to_string(), "stock".to_string()))
-                .chain(
-                    ocw_assets::bikes::VARIANTS
-                        .iter()
-                        .filter(|v| v.fits.contains(&profile.bike()))
-                        .map(|v| (v.slot.to_string(), v.id.to_string())),
-                );
-            for (slot, model) in fitted {
-                let what = format!("{} {slot} {model}", profile.id());
-                let k = ThumbKey::Part(PartThumb {
-                    profile,
-                    slot: slot.clone(),
-                    model: model.clone(),
-                    paint: Rgb(0x2a6fb0),
-                });
-                let drawn = crate::workshop_page::picture_size(&k, 52.0);
-                let drawn = drawn.x / drawn.y;
-                let rendered = image_aspect(&k, &mut thumbs, &mut images);
-                assert!(
-                    (drawn - rendered).abs() < 1e-4,
-                    "{what}: tile {drawn} vs image {rendered}"
-                );
-                let bike = if model == "stock" {
-                    plain.clone()
-                } else {
-                    models.get(profile, std::slice::from_ref(&model))
-                };
-                let (eye, target) = framing(&bike, &slot);
-                for c in piece_corners(&bike, &slot) {
-                    let (x, y, z) = project_in(eye, target, c, drawn);
-                    assert!(
-                        z > 0.05 && x.abs() <= 1.0 && y.abs() <= 1.0,
-                        "{what}: corner {c} outside the drawn picture at ({x:.2}, {y:.2})"
-                    );
-                }
-            }
-        }
-        for shot in [
-            RiderShot::Face,
-            RiderShot::FaceFront,
-            RiderShot::Body,
-            RiderShot::Hands,
-            RiderShot::Legs,
-            RiderShot::Feet,
+        for k in [
+            key("stock", 1),
+            rider(RiderLook::default(), RiderShot::Face),
         ] {
-            let k = rider(RiderLook::default(), shot);
-            let (w, h) = crate::menu::thumb_picture_vh(k.aspect());
-            let rendered = image_aspect(&k, &mut thumbs, &mut images);
-            assert!(
-                (w / h - rendered).abs() < 1e-4,
-                "{shot:?}: tile {} vs image {rendered}",
-                w / h
-            );
-            // The workshop's pages show rider pictures at their aspect too.
-            let drawn = crate::workshop_page::picture_size(&k, 52.0);
-            assert!((drawn.x / drawn.y - rendered).abs() < 1e-4);
-            let (eye, target) = rider_framing(1.0, 0.0, shot);
-            let (x, y, _) = project_in(eye, target, target, w / h);
-            assert!(
-                x.abs() < 1e-3 && y.abs() < 1e-3,
-                "{shot:?}: the shot in the middle"
-            );
+            let h = thumbs.image(&k, &mut images);
+            let s = images.get(&h).expect("the thumbnail's image").size();
+            assert_eq!(s, THUMB_SIZE);
+            let (w, h) = crate::menu::thumb_picture_vh(THUMB_ASPECT);
+            assert!((w / h - THUMB_ASPECT).abs() < 1e-4);
         }
     }
 }

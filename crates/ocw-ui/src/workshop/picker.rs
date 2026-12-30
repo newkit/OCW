@@ -442,18 +442,21 @@ impl MirrorSlot {
     pub fn shot(self) -> ocw_render::thumbs::RiderShot {
         use ocw_render::thumbs::RiderShot;
         match self {
+            Self::Char(CharSlot::Glasses | CharSlot::GlassesFrame)
+            | Self::Kit(Slot::Glasses | Slot::Lens) => RiderShot::Glasses,
             Self::Char(
-                CharSlot::Glasses
-                | CharSlot::GlassesFrame
-                | CharSlot::Eyes
-                | CharSlot::Lips
-                | CharSlot::Eyeliner,
+                CharSlot::Eyes | CharSlot::Lips | CharSlot::Eyeliner | CharSlot::FaceSlider,
             ) => RiderShot::FaceFront,
-            // The kit tiles of the legs (4N Q30 (a)): the shorts from the
-            // waist to the knees, the socks with the feet.
+            Self::Char(CharSlot::Moustache | CharSlot::Beard | CharSlot::FacialHairColour) => {
+                RiderShot::Beard
+            }
+            Self::Char(
+                CharSlot::Hair | CharSlot::HairColour | CharSlot::Greying | CharSlot::Hairline,
+            ) => RiderShot::Hair,
+            Self::Char(CharSlot::HairTie) => RiderShot::HairBack,
             Self::Kit(Slot::Shorts) => RiderShot::Legs,
-            Self::Kit(Slot::Socks) => RiderShot::Feet,
-            Self::Kit(Slot::Lens) => RiderShot::FaceFront,
+            Self::Kit(Slot::Socks) => RiderShot::Socks,
+            Self::Kit(_) if self.region().is_some_and(Region::on_the_head) => RiderShot::Helmet,
             s => match s.region() {
                 Some(r) if r.on_the_head() => RiderShot::Face,
                 Some(Region::Hands) => RiderShot::Hands,

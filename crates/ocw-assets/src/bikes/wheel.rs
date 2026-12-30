@@ -1452,6 +1452,23 @@ pub fn flanges(rear: bool) -> [f32; 2] {
     if rear { FLANGE_X_REAR } else { FLANGE_X_FRONT }
 }
 
+/// The close level's cassette without its wheel.
+pub(super) fn cogs_alone(p: &mut Parts, d: &Design, hub: Vec3) {
+    let mut carrier = Shape::default();
+    cassette(p.slot("metal"), &mut carrier, d, hub, true);
+    dark(p, &carrier);
+}
+
+/// What carries the cogs: dark between them.
+fn dark(p: &mut Parts, carrier: &Shape) {
+    if carrier.triangles() > 0 {
+        let s = p.slot("component");
+        let first = s.positions.len();
+        s.append(carrier);
+        s.finish_from(first, Finish::Black, |_| 0.0);
+    }
+}
+
 /// Builds a wheel about `hub` into `p` at `level`: tyre, rim (or the disc
 /// or the three spokes), spokes, hub, and on the rear wheel the cassette,
 /// on a disc-brake bike the rotor. The far level is the plain wheel the
@@ -1585,13 +1602,7 @@ pub(super) fn build(
     if rear {
         let mut carrier = Shape::default();
         cassette(p.slot("metal"), &mut carrier, d, hub, r.fine);
-        if carrier.triangles() > 0 {
-            // Dark between the cogs.
-            let s = p.slot("component");
-            let first = s.positions.len();
-            s.append(&carrier);
-            s.finish_from(first, Finish::Black, |_| 0.0);
-        }
+        dark(p, &carrier);
     }
     if d.disc_brakes {
         let s = p.slot("metal");

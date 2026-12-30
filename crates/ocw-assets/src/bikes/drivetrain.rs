@@ -344,13 +344,7 @@ fn direct_mount(d: &Design) -> bool {
 pub(super) fn crank(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
     let bb = side(f.bb);
     let l = d.crank;
-    let arm_slot = if kit.carbon_cranks {
-        "carbon"
-    } else if d.folding {
-        "metal"
-    } else {
-        "component"
-    };
+    let [arm_slot, _, ring_slot] = kit.crank_slots(d.folding);
     // The axle.
     p.slot("metal").tube(
         f.bb - Vec3::X * ARM_X[0] - Vec3::X * 0.002,
@@ -425,7 +419,7 @@ pub(super) fn crank(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
             }
             holes.push(hole);
         }
-        let s = p.slot("metal");
+        let s = p.slot(ring_slot);
         let first = s.positions.len();
         plate(
             s,
@@ -437,7 +431,7 @@ pub(super) fn crank(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
         );
         if d.folding {
             s.finish_from(first, Finish::Polished, |_| 0.0);
-        } else {
+        } else if ring_slot == "metal" {
             s.finish_from(first, Finish::Ring, |_| pitch);
         }
     }
@@ -537,7 +531,7 @@ fn spider(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame, rb: f32) {
         outline.push(bb + unit(0.5 * (a + next)) * 0.0225);
     }
     plate(
-        p.slot("component"),
+        p.slot(kit.crank_slots(d.folding)[1]),
         place,
         &outline,
         &[],
@@ -650,15 +644,16 @@ fn arm(shape: &mut Shape, bb: Vec3, s: f32, l: f32, full: bool) {
 /// The rings of a bike in a group: plates as large as the built ones, their
 /// teeth and bolts drawn ([`Finish::RingDrawn`]); the spider's arms at the
 /// same places.
-pub(super) fn group_rings(p: &mut Parts, d: &Design, f: &Frame) {
+pub(super) fn group_rings(p: &mut Parts, d: &Design, kit: &Kit, f: &Frame) {
     let bb = side(f.bb);
+    let [_, spider_slot, ring_slot] = kit.crank_slots(d.folding);
     for (i, r) in [Some(d.rings.0), d.rings.1].iter().enumerate() {
         let Some(r) = r else { continue };
         let pitch = pitch_radius(ring_teeth(*r));
         let n = if i == 0 { 32 } else { 18 };
         let outer = pitch + 0.4 * TIP;
         let inner = pitch - if d.rings.1.is_some() { 0.0165 } else { 0.0420 };
-        let s = p.slot("metal");
+        let s = p.slot(ring_slot);
         let first = s.positions.len();
         // Two faces and the outer edge (nobody looks at the inner one).
         let ring = |r: f32, x: f32, n_: Vec3| -> Vec<(Vec3, Vec3)> {
@@ -700,14 +695,14 @@ pub(super) fn group_rings(p: &mut Parts, d: &Design, f: &Frame) {
         }
         if d.folding {
             s.finish_from(first, Finish::Polished, |_| 0.0);
-        } else {
+        } else if ring_slot == "metal" {
             s.finish_from(first, Finish::RingDrawn, |_| pitch);
         }
     }
     let rb = bolt_circle(d);
     for a in bolts() {
         let turn = Quat::from_rotation_arc(Vec3::Y, at(unit(a), 0.0));
-        p.slot("component").cuboid(
+        p.slot(spider_slot).cuboid(
             f.bb + Vec3::X * 0.0545 + turn * Vec3::Y * 0.5 * (rb + 0.006),
             Vec3::new(0.0032, 0.5 * (rb + 0.006), 0.0078),
             turn,
