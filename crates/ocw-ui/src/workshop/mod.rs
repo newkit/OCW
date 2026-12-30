@@ -1823,14 +1823,18 @@ fn follow_account(world: &mut World) {
             }
             match a.result {
                 Ok(ans) => {
+                    let had = s.wallet.account.as_ref().map(|a| a.hearts);
                     s.wallet.adopt_answer(&name, &ans);
                     let fitted = if ans.fitted.is_empty() {
                         String::new()
                     } else {
                         format!(", with the {}", ans.fitted.join(", "))
                     };
-                    let line = format!("{}{fitted}; balance {}", ans.message, hearts(ans.hearts));
-                    page_said = Some(Ok(line.clone()));
+                    let done = format!("{}{fitted}", ans.message);
+                    let line = format!("{done}; balance {}", hearts(ans.hearts));
+                    // (A bike put on the stand costs nothing: no word of it.)
+                    let free = had == Some(ans.hearts);
+                    page_said = Some(Ok(if free { done } else { line.clone() }));
                     said.push(line);
                     apply |= after;
                 }

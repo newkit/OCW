@@ -2466,7 +2466,14 @@ fn until(app: &mut App, what: &str, done: impl Fn(&App) -> bool) {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    panic!("timed out waiting for {what}");
+    let s = app.world().resource::<WorkshopState>();
+    panic!(
+        "timed out waiting for {what}: {:?}, waiting {}, {:?}, {:#?}",
+        s.wallet.account,
+        s.waiting(),
+        s.wallet.get("Rider").map(|g| g.active.clone()),
+        view(app).page
+    );
 }
 
 /// Money with an account, on *My bikes* (4T stage 4): a repair, a purchase
@@ -2602,11 +2609,23 @@ fn with_an_account_every_payment_happens_once() {
         .filter(|p| p.slot == Slot::Tyres && p.hearts > 0 && i64::from(p.hearts) < had)
         .min_by_key(|p| p.hearts)
         .unwrap();
-    run(&mut app, "bikes.select road");
-    until(&mut app, "the road bike", |a| {
-        let s = a.world().resource::<WorkshopState>();
-        !s.wallet.account.as_ref().is_some_and(|a| a.pending > 0)
-    });
+    // (A bike of *My bikes* pressed: it rolls onto the stand.)
+    let put_on = |app: &mut App, name: &str, id: &str| {
+        open_page(app, "my-bikes");
+        let (t, ..) = find(app, name);
+        press(app, t);
+        until(app, name, |a| {
+            let s = a.world().resource::<WorkshopState>();
+            let idle = !s.wallet.account.as_ref().is_some_and(|a| a.pending > 0);
+            idle && garage(a).active == id && {
+                let on = card(&page(a), name);
+                on.is_some_and(|c| c.1.contains("on now"))
+            }
+        });
+        frames(app, 30);
+    };
+    put_on(&mut app, "Road - standard", "road");
+    assert_eq!(the_box(&app).name, "On the stand", "no word of hearts");
     dev.workshop_keys();
     open_page(&mut app, "tyres");
     let (t, ..) = find(&mut app, &short(&cheap.id));
@@ -2624,12 +2643,7 @@ fn with_an_account_every_payment_happens_once() {
 
     // Sold on My bikes of another bike: the question says what it does;
     // No keeps it, Yes twice sells it once.
-    run(&mut app, "bikes.select folding");
-    until(&mut app, "the folding bike", |a| {
-        let s = a.world().resource::<WorkshopState>();
-        !s.wallet.account.as_ref().is_some_and(|a| a.pending > 0)
-    });
-    open_page(&mut app, "my-bikes");
+    put_on(&mut app, "Folding - city", "starter");
     let (t, word, _) = find(&mut app, &short(&cheap.id));
     assert_eq!(word, "other bike");
     press(&mut app, t);
