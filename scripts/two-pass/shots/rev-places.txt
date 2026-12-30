@@ -1,0 +1,16 @@
+g1-gap5m-balzers-w -6393 9383 0 5 90
+g2-gap5m-ruggell -1174 -11135 0 5 90
+g3-gap5m-malbun 7146 6272 0 5 200
+g4-gap6m-north -921 -12785 0 5 120
+g5-gap10m-triesen -2386 8208 0 5 90
+g6-border-north -1395 -12000 0 5 90
+r1-short25-triesen -2050 8664 0 5 60
+r2-steep-gaflei 1728 1967 0 5 90
+r3-road-nofels -1394 -11798 0 5 60
+r4-malbun 2818 9875 0 5 120
+r5-valley-triesen -2849 9178 0 5 90
+r6-valuna 4742 7342 0 5 150
+r7-natural-end 1240 -6680 0 5 90
+r8-ponds-inlet 1500 8800 0 5 150
+r9-long-gamprin -1263 -10218 0 5 90
+r10-pond-small -194 -6352 0 5 90

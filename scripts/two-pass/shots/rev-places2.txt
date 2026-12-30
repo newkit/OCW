@@ -1,0 +1,6 @@
+t1-tilt-steg 2285 1436 0 5 250
+t2-raised-schaan -308 -3500 0 5 200
+t3-raised-triesen -1194 6615 0 5 200
+t4-pond-malbun 1553 8742 0 5 200
+t5-pond-planken 1425 -5045 0 5 200
+t6-uphill 4576 6784 0 5 200

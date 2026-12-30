@@ -1,0 +1,3 @@
+g2-gap5m-ruggell -1174 -11135 0 5 90
+r3-road-nofels -1394 -11798 0 5 60
+r10-pond-small -194 -6352 0 5 90
