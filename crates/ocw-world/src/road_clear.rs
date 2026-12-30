@@ -55,6 +55,7 @@ use crate::flora::{Habit, Species};
 use crate::graph::{RoadClass, RoadGraph};
 use crate::junction::section::{JunctionData, StoredRule};
 use crate::package::{TileKey, WorldPackage};
+use crate::tunnels::hall::Hall;
 use crate::tunnels::mouth::Next;
 use crate::tunnels::space::Volume;
 
@@ -404,6 +405,9 @@ struct GraphIndex {
     /// What each tunnel's way goes on as at its ends
     /// ([`crate::tunnels::mouth::goes_on`]).
     goes_on: std::collections::BTreeMap<u32, [Option<Next>; 2]>,
+    /// The places whose ways all run in roofed tunnels there, each with the
+    /// box of its hall ([`crate::tunnels::hall`]).
+    halls: Vec<(u32, [[f64; 2]; 2])>,
 }
 
 /// The tiles from `lo` to `hi` (package metres) widened by the index's
@@ -720,6 +724,22 @@ fn build_index(
             enter(&mut ix, pa.lo, pa.hi, k as u32, true);
         }
         ix.at_vertex = at_vertex;
+        let in_tunnels = |s: &crate::junction::place::PlaceScan| {
+            let tunnel = |i: &u32| g.edges.get(*i as usize).is_some_and(|e| e.tunnel);
+            s.solved && !s.members.is_empty() && s.members.iter().all(tunnel)
+        };
+        for i in 0..index.places.len() {
+            let scan = (!ways.is_empty()).then(|| index.places.scan(i)).flatten();
+            let Some(at) = scan.filter(in_tunnels) else {
+                continue;
+            };
+            let place = index.places.get(i);
+            if place.is_some_and(|p| crate::tunnels::hall::under_a_roof(g, tunnels, &p)) {
+                let r = crate::tunnels::SIDE_M;
+                let lo = at.lo.map(|v| v - r);
+                ix.halls.push((i as u32, [lo, at.hi.map(|v| v + r)]));
+            }
+        }
     }
     ix
 }
@@ -786,6 +806,36 @@ pub fn tunnel_volumes(
         crate::tunnels::mouth::mouths(g, e, s, next, stored, &ground)
     });
     crate::tunnels::space::volumes(e, i, sections, &mouths)
+}
+
+/// The rooms of the squares under a hill ([`crate::tunnels::hall`]) that
+/// reach into the box from `lo` to `hi`.
+pub fn halls(pkg: &WorldPackage, lo: [f64; 2], hi: [f64; 2]) -> Vec<Hall> {
+    let (Some(g), Some(ix)) = (pkg.graph.as_deref(), graph_index(pkg)) else {
+        return Vec::new();
+    };
+    let Some(index) = junction_index(g, pkg.junctions.as_deref()) else {
+        return Vec::new();
+    };
+    let ground = |x: f64, z: f64| pkg.surface_height(x, z);
+    (ix.halls.iter())
+        .filter(|(_, [a, b])| (0..2).all(|k| a[k] <= hi[k] && lo[k] <= b[k]))
+        .filter_map(|(i, _)| {
+            let p = index.places.get(*i as usize)?;
+            let mut ways: Vec<u32> = p.members.iter().map(|m| m.edge).collect();
+            ways.dedup();
+            let next = |i: &u32| ix.goes_on.get(i).copied().unwrap_or_default();
+            let near = |v: &Volume| {
+                let off = |q: [f64; 2]| (q[0] - p.centre[0]).hypot(q[1] - p.centre[1]);
+                off(v.a).min(off(v.b)) < 400.0
+            };
+            let tubes: Vec<Volume> = (ways.iter())
+                .flat_map(|i| tunnel_volumes(pkg, g, *i, next(i)))
+                .filter(near)
+                .collect();
+            Hall::of(g, *i, &p, &tubes, &ground)
+        })
+        .collect()
 }
 
 impl RoadSpace {
@@ -877,6 +927,9 @@ impl RoadSpace {
                 }
             }
         }
+        let hi = [lo[0], lo[1]].map(|v| v + size + 2.0 * margin);
+        s.tubes
+            .extend(halls(pkg, lo, hi).iter().flat_map(Hall::volumes));
         for i in 0..s.segs.len() {
             let sg = s.segs[i];
             for c in s.cells_near(sg.a, sg.b, sg.half + MAX_REACH_M) {

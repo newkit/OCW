@@ -155,6 +155,11 @@ impl PackageJunctions {
         self.place_tiles.get(&key).map_or(&[], Vec::as_slice)
     }
 
+    /// The tunnels that reach into tile `key` or run near it.
+    pub(crate) fn tunnels_near(&self, key: TileKey) -> &[u32] {
+        self.tunnel_tiles.get(&key).map_or(&[], Vec::as_slice)
+    }
+
     /// The drawn places whose surface may reach into tile `key`.
     pub fn place_surfaces_near(
         &self,

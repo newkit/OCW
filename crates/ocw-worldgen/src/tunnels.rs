@@ -534,6 +534,7 @@ pub fn shape_beside(pkg: &mut WorldPackage, tags: &TunnelTags, drawn: &[[f64; 3]
     // under another road an underpass, that road its roof.
     // Laying one stretch can uncover the next (its slope cut away):
     // repeated until nothing is exposed, a few rounds at most.
+    let ways = tn::crossed::Crossings::new(g, None);
     for _ in 0..4 {
         let mut lay2 = Targets::new();
         for e in g.edges.iter().filter(|e| e.tunnel) {
@@ -542,7 +543,7 @@ pub fn shape_beside(pkg: &mut WorldPackage, tags: &TunnelTags, drawn: &[[f64; 3]
             };
             let ground = |x: f64, z: f64| pkg.surface_height(x, z);
             let samples = tn::probe(e, &ground);
-            let runs = tn::exposed_runs(&samples, secs);
+            let runs = bare_runs(&samples, secs, &ways);
             if runs.is_empty() {
                 continue;
             }
@@ -607,17 +608,41 @@ fn vertices_near(p: [f64; 2], r: f64, sp: f64) -> impl Iterator<Item = (i64, i64
     (z0..=z1).flat_map(move |z| (x0..=x1).map(move |x| (x, z)))
 }
 
+/// The stretches of a tunnel whose roof stands out of the ground
+/// ([`tn::exposed_runs`]), those under a road at its portals too
+/// ([`tn::crossed`]): from, to, the worst (m).
+fn bare_runs(
+    samples: &[AxisSample],
+    secs: &[Section],
+    ways: &tn::crossed::Crossings,
+) -> Vec<(f64, f64, f64)> {
+    let mut runs = tn::exposed_runs(samples, secs);
+    let under = tn::crossed::bare(samples, secs, ways);
+    runs.extend(under.iter().map(|b| (b.from, b.to, b.by_m)));
+    // One stretch each: what both find is boxed or opened once.
+    runs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    runs.dedup_by(|b, a| {
+        let same = b.0 <= a.1;
+        if same {
+            *a = (a.0, a.1.max(b.1), a.2.max(b.2));
+        }
+        same
+    });
+    runs
+}
+
 /// The build check: every tunnel's bored stretches still exposed after
 /// shaping (osm way, from, to, worst m, where).
 pub fn check(pkg: &WorldPackage, tags: &TunnelTags) -> Vec<(i64, f64, f64, f64, [f64; 2])> {
     let Some(g) = &pkg.graph else {
         return Vec::new();
     };
+    let ways = tn::crossed::Crossings::new(g, None);
     let mut out = Vec::new();
     for e in g.edges.iter().filter(|e| e.tunnel) {
         let tag = tags.get(&e.osm_way).map(String::as_str);
         let (samples, secs) = edge_sections(pkg, e, tag);
-        for (a, b, w) in tn::exposed_runs(&samples, &secs) {
+        for (a, b, w) in bare_runs(&samples, &secs, &ways) {
             let at = samples
                 .iter()
                 .find(|x| x.s >= a)

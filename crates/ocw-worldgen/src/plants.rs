@@ -96,4 +96,31 @@ mod tests {
         let r = check_package(&pkg);
         assert!(r.violations.is_empty(), "{:#?}", r.violations);
     }
+
+    /// A trunk on the corner of a square, beside the lanes of its roads
+    /// (Black Forest north, `-22783, 10705`, 2026-12-30): the check knew the
+    /// square, the stage that stores the trunks did not.
+    #[test]
+    fn no_stored_trunk_on_the_corner_of_a_square() {
+        use ocw_world::obstacles::{ObstacleKind, PointObstacle};
+        use ocw_world::tunnels::{SectionKind, fixture};
+        let mut pkg = fixture::square(0.0);
+        for s in (pkg.look.tunnels.as_mut().unwrap().edges.values_mut()).flatten() {
+            s.kind = SectionKind::Open;
+        }
+        let key = TileKey { x: 0, z: 0 };
+        let tree = |[x, z]: [f64; 2]| PointObstacle {
+            pos: [x as f32, z as f32],
+            kind: ObstacleKind::PlantedTree,
+            flags: 0,
+            angle: 0.0,
+            width_m: 0.0,
+            height_m: 8.0,
+        };
+        let beside = [fixture::SQUARE_AT[0] + 20.0, fixture::SQUARE_AT[1] + 20.0];
+        let points = vec![tree(fixture::SQUARE_CORNER), tree(beside)];
+        let (_, kept) = crate::obstacles::stored_trunks_clear(&pkg, key, None, points);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].pos, beside.map(|v| v as f32));
+    }
 }

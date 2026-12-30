@@ -693,7 +693,9 @@ pub fn stored_trunks_clear(
     mut points: Vec<PointObstacle>,
 ) -> (Option<Vec<u8>>, Vec<PointObstacle>) {
     use ocw_world::road_clear::{CELL_TRUNK_HEIGHT_M, RoadSpace, stored_trunk_conflict};
-    let space = RoadSpace::for_tile(pkg, key);
+    // (With the squares, as the check: a trunk stood on the corner of one
+    // beside its roads, Black Forest north, 2026-12-30.)
+    let space = RoadSpace::for_structures(pkg, key);
     let cells = cells.map(|mut cells| {
         let side = ocw_world::trees::cells_per_side(pkg.tile_size_m);
         for (idx, c) in cells.iter_mut().enumerate() {

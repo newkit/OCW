@@ -422,6 +422,7 @@ pub(super) fn tunnel_roads(g: &RoadGraph, edges: &[u32]) -> Tagged {
         if !e.tunnel || e.points.len() < 2 || e.profile.is_empty() {
             continue;
         }
+        let e = &*ocw_world::tunnels::unhooked(e);
         let len = e.length_m();
         let n = (len / TUNNEL_STEP_M).ceil().max(1.0) as usize;
         let row = |k: usize| {
@@ -466,6 +467,7 @@ struct Tubes<'a> {
     tubes: Vec<(u32, &'a crate::tunnel::PackageTunnel)>,
     /// The axis pieces (tube, piece) per cell of [`TUBE_CELL_M`].
     cells: HashMap<(i32, i32), Vec<(usize, usize)>>,
+    halls: super::drawn::Halls,
 }
 
 /// The cells of [`Tubes`] (m).
@@ -474,7 +476,10 @@ const TUBE_CELL_M: f64 = 8.0;
 const TUBE_REACH_M: f64 = 6.0;
 
 impl<'a> Tubes<'a> {
-    fn new(tubes: Vec<(u32, &'a crate::tunnel::PackageTunnel)>) -> Self {
+    fn new(
+        tubes: Vec<(u32, &'a crate::tunnel::PackageTunnel)>,
+        halls: super::drawn::Halls,
+    ) -> Self {
         let g = |v: f64| (v / TUBE_CELL_M).floor() as i32;
         let mut cells: HashMap<(i32, i32), Vec<(usize, usize)>> = HashMap::new();
         for (ti, (_, t)) in tubes.iter().enumerate() {
@@ -489,7 +494,11 @@ impl<'a> Tubes<'a> {
                 }
             }
         }
-        Self { tubes, cells }
+        Self {
+            tubes,
+            cells,
+            halls,
+        }
     }
 
     /// Whether something standing at `foot` (x, y, z) and `height` metres
@@ -561,7 +570,9 @@ fn terrain(
             // In a tube the hill lies over the lining.
             let roofed = || {
                 let foot = [f64::from(q.x), f64::from(y), f64::from(q.y)];
-                tunnel || matches!(tubes.holds(foot, 0.5, &|_, _| 0.0), Some((_, u)) if u < 1.0)
+                tunnel
+                    || matches!(tubes.holds(foot, 0.5, &|_, _| 0.0), Some((_, u)) if u < 1.0)
+                    || tubes.halls.over(foot).is_some_and(|u| u.abs() < 1.0)
             };
             if up < COVER_M || (up > p.headroom(t.who) && roofed()) {
                 return;
@@ -786,7 +797,15 @@ pub(crate) fn clear(
     let bodies = structures.clone();
     let tunnels = tubes.iter().map(|(ei, _)| *ei).zip(&bodies);
     let drawn_ground = drawn_ground(pkg, pj, &ground, tunnels);
-    let inside_of = Tubes::new(tubes.iter().map(|(ei, _)| *ei).zip(&bodies).collect());
+    let o = key.origin(size);
+    let halls = match bodies.is_empty() {
+        true => Default::default(),
+        false => super::drawn::Halls::within(pkg, o, o.map(|v| v + size)),
+    };
+    let inside_of = Tubes::new(
+        tubes.iter().map(|(ei, _)| *ei).zip(&bodies).collect(),
+        halls,
+    );
     let mut cuts = Cuts {
         pkg,
         tunnels: structures,

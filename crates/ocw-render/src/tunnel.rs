@@ -613,19 +613,20 @@ impl PackageTunnel {
     /// the other one.
     pub fn meshes(&self, seed: u64) -> crate::tunnel_mesh::TunnelMeshes {
         use crate::tunnel_clear::{Cutter, HUNG_M, Keep};
-        let mut out = self.whole_meshes(seed);
-        if self.rooms.is_empty() {
-            return out;
-        }
+        let (mut out, mut frames) = self.parts(seed);
+        let alone = self.rooms.is_empty();
         #[cfg(test)]
-        if AS_IF_ALONE.get() {
+        let alone = alone || AS_IF_ALONE.get();
+        if alone {
+            frames.into_iter().for_each(|f| out.lit.append(f.mesh));
             return out;
         }
         let own = self.carriageway();
         let lanes = self.rooms.roads();
         let strips = Cutter::new(&self.rooms.own, 0.0);
         let (cut, hung) = (self.rooms.cutter(0.0), self.rooms.cutter(HUNG_M));
-        for m in [&mut out.tube, &mut out.lit] {
+        let framed = frames.iter_mut().map(|f| &mut f.mesh);
+        for m in [&mut out.tube, &mut out.lit].into_iter().chain(framed) {
             cut.cut_mesh(m, Some(&strips), &|t| match own.is_floor(t) {
                 true => Keep::Floor {
                     lanes: &lanes,
@@ -635,6 +636,7 @@ impl PackageTunnel {
                 false => Keep::Nothing,
             });
         }
+        (frames.into_iter()).for_each(|f| out.lit.append(f.standing()));
         // The holes that roads close over it cut into its roof.
         let lids = self.rooms.lids(&self.samples, &self.sections);
         if !lids.is_empty() {
@@ -646,6 +648,9 @@ impl PackageTunnel {
         for m in [&mut out.fittings, &mut out.glow] {
             hung.cut_mesh(m, None, &|_| Keep::Nothing);
         }
+        for cave in &self.rooms.caves {
+            out.tube.append(cave.mesh(&self.rooms.halls));
+        }
         out
     }
 
@@ -655,8 +660,27 @@ impl PackageTunnel {
     }
 
     /// Its meshes as if it were alone.
+    #[cfg(test)]
     pub(crate) fn whole_meshes(&self, seed: u64) -> crate::tunnel_mesh::TunnelMeshes {
-        crate::tunnel_mesh::tunnel_meshes_at(
+        let (mut out, frames) = self.parts(seed);
+        frames.into_iter().for_each(|f| out.lit.append(f.mesh));
+        out
+    }
+
+    #[cfg(test)]
+    pub(crate) fn frames(&self) -> Vec<crate::tunnel_mesh::Frame> {
+        self.parts(0).1
+    }
+
+    /// … and its portals' frames.
+    fn parts(
+        &self,
+        seed: u64,
+    ) -> (
+        crate::tunnel_mesh::TunnelMeshes,
+        Vec<crate::tunnel_mesh::Frame>,
+    ) {
+        crate::tunnel_mesh::tunnel_parts(
             &self.axis(),
             &self.sections,
             seed,

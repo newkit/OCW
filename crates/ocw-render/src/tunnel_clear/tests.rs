@@ -569,7 +569,7 @@ fn the_roof_is_closed_under_a_road_that_cuts_it() {
     assert!(!t.rooms.over.is_empty());
     let m = t.meshes(0);
     // Straight up beside the wall: the roof, or what closes it.
-    let over = |m: &crate::tunnel_mesh::TunnelMeshes, x: f64, z: f64| {
+    let above = |m: &crate::tunnel_mesh::TunnelMeshes, x: f64, z: f64, low: f64| {
         [&m.tube, &m.lit]
             .into_iter()
             .flat_map(|m| m.indices.as_chunks::<3>().0.iter().map(move |t| (m, t)))
@@ -582,9 +582,10 @@ fn the_roof_is_closed_under_a_road_that_cuts_it() {
                 (within && n.y.abs() > 1e-6)
                     .then(|| a.y - (n.x * (x - a.x) + n.z * (z - a.z)) / n.y)
             })
-            .filter(|y| *y > road_y + 1.0)
+            .filter(|y| *y > low)
             .fold(f64::INFINITY, f64::min)
     };
+    let over = |m: &crate::tunnel_mesh::TunnelMeshes, x: f64, z: f64| above(m, x, z, road_y + 1.0);
     for k in 0..20 {
         let up = over(&m, x + f64::from(k) * 0.53, z - 0.9 - 0.2) - road_y;
         assert!((4.2..4.4).contains(&up), "{k}: closed {up} m over the road");
@@ -592,6 +593,17 @@ fn the_roof_is_closed_under_a_road_that_cuts_it() {
     // Not in the tunnel's own headroom.
     let (hit, _) = on_road(&t, &m.lit);
     assert!(hit < 0.01, "{hit} m2 on its road");
+    // Nor over the road above: its surface is whole (Tenerife, the roofs of
+    // three tunnels lay up to 12 cm high across a roundabout, 2026-12-29).
+    let across = |m: &crate::tunnel_mesh::TunnelMeshes| {
+        let up = road_y + 4.4;
+        let at = |k: i32, l: i32| [x + f64::from(k) * 0.53, z + f64::from(l) * 0.2];
+        (0..20)
+            .flat_map(|k| (-6..=6).map(move |l| at(k, l)))
+            .filter(|p| (up - 0.05..up + 2.0).contains(&above(m, p[0], p[1], up - 0.05)))
+            .count()
+    };
+    assert_eq!(across(&m), 0);
     // A junction or a square there instead, in two pieces.
     let at = |k: f64, l: f64| DVec3::new(x + 12.0 * k, road_y + 4.4, z - 1.5 + 3.0 * l);
     let pieces = [
@@ -605,7 +617,7 @@ fn the_roof_is_closed_under_a_road_that_cuts_it() {
             .collect()
     };
     t.rooms = Rooms {
-        squares: slabs(CROSSED_OVER_M),
+        squares: slabs(-UNDER_WAY_M),
         over_squares: slabs(-UNDER_WAY_M),
         ..Rooms::default()
     };
@@ -614,4 +626,165 @@ fn the_roof_is_closed_under_a_road_that_cuts_it() {
         let up = over(&m, x + f64::from(k) * 0.53, z - 0.9 - 0.2) - road_y;
         assert!((4.2..4.4).contains(&up), "square {k}: closed {up} m over");
     }
+}
+
+/// Where three tunnels meet the square's corners lay in none of their tubes:
+/// one looked out of the caves there into the hill (Black Forest north, the
+/// square at `3565, -7944`, 2026-12-30). The square's own hall closes round
+/// them, and nothing of it or of the tubes stands on the way.
+#[test]
+fn a_square_under_a_hill_is_one_closed_cave_with_its_tunnels() {
+    use ocw_world::tunnels::fixture::{LEVEL, SQUARE_AT, SQUARE_CORNER, square};
+    let pkg = square(40.0);
+    let g = pkg.graph.as_deref().unwrap();
+    let next = tn::mouth::goes_on(g, &[0, 1, 2]);
+    let nearby = Nearby::new(&pkg, g, &next);
+    let mut all = MeshArrays::default();
+    let mut caves = 0;
+    for (i, n) in &next {
+        let t = PackageTunnel::beside(&pkg, g, &nearby, *i, *n).unwrap();
+        caves += t.rooms.caves.len();
+        all.append(structure(t.meshes(0)));
+    }
+    assert_eq!(caves, 1, "drawn once");
+    let index = pkg.junctions.as_ref().unwrap().index.as_ref().unwrap();
+    let place = index.places.at(0);
+    let floor = ocw_world::junction::place::PlaceSurface::of(&place).unwrap();
+    let mut tris: Vec<[DVec3; 3]> = (all.indices.as_chunks::<3>().0.iter())
+        .map(|t| t.map(|i| DVec3::from(all.positions[i as usize].map(f64::from))))
+        .collect();
+    let walls = tris.len();
+    tris.extend((floor.triangles.iter()).map(|t| t.map(|i| floor.vertices[i as usize].into())));
+    let hit = |tris: &[[DVec3; 3]], o: DVec3, d: DVec3| {
+        (tris.iter())
+            .filter_map(|[p, q, r]| {
+                let (e1, e2) = (*q - *p, *r - *p);
+                let h = d.cross(e2);
+                let det = e1.dot(h);
+                if det.abs() < 1e-12 {
+                    return None;
+                }
+                let s = o - *p;
+                let u = s.dot(h) / det;
+                let k = s.cross(e1);
+                let v = d.dot(k) / det;
+                const E: f64 = 1e-6;
+                let on = u >= -E && v >= -E && u + v <= 1.0 + E;
+                Some(e2.dot(k) / det).filter(|t| on && *t > 0.0)
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    // Where a ray may be: in a tube or in the hall.
+    let mut rooms: Vec<Volume> = (next.keys())
+        .flat_map(|i| ocw_world::road_clear::tunnel_volumes(&pkg, g, *i, next[i]))
+        .collect();
+    let halls = ocw_world::road_clear::halls(&pkg, [0.0; 2], [1000.0; 2]);
+    rooms.extend(halls.iter().flat_map(|h| h.volumes()));
+    let eyes = [
+        SQUARE_AT,
+        SQUARE_CORNER,
+        [494.0, 506.0],
+        [500.0, 512.0],
+        [488.0, 500.0],
+    ];
+    for [x, z] in eyes {
+        let o = DVec3::new(x, LEVEL + 1.6, z);
+        for k in 0..180 {
+            for up in [-0.5, -0.1, 0.0, 0.1, 0.3, 0.7, 1.5, 4.0] {
+                let t = f64::from(k) * 2f64.to_radians() + 0.013;
+                let d = DVec3::new(t.cos(), up + 0.007, t.sin()).normalize();
+                let far = hit(&tris, o, d).min(60.0);
+                let last = o + d * (far - 0.05);
+                let held = |v: &Volume| v.contains(last.to_array());
+                assert!(rooms.iter().any(held), "from {x}, {z} to {d}: {far} m");
+            }
+        }
+    }
+    // Over the square up to the headroom.
+    for i in -30..=30 {
+        for k in -10..=30 {
+            let q = [
+                500.0 + 0.5 * f64::from(i) + 0.03,
+                500.0 + 0.5 * f64::from(k) + 0.02,
+            ];
+            if floor.height_at(q).is_none() {
+                continue;
+            }
+            let o = DVec3::new(q[0], LEVEL + 0.1, q[1]);
+            let up = hit(&tris[..walls], o, DVec3::Y);
+            assert!((4.4..6.0).contains(&up), "{q:?}: {up} m");
+            let side = hit(&tris[..walls], o + DVec3::Y, DVec3::X);
+            // (A tube's wall is a metre beside its road, which the square is
+            // a little wider than.)
+            assert!(side > 0.6, "{q:?}: a wall {side} m beside");
+        }
+    }
+}
+
+/// A portal between two others, its frame's feet in their lanes: they are cut
+/// away, and the piece of the arch between them hung in the
+/// air (Tenerife, `21315, -19371`, 2026-12-29).
+#[test]
+fn no_piece_of_a_portals_frame_hangs_in_the_air() {
+    use std::collections::HashSet;
+    // The pieces of a frame whose lowest point is over the road.
+    let hung = |m: &MeshArrays, y: f32| -> usize {
+        let key = |i: &u32| m.positions[*i as usize].map(|v| (v * 50.0).round() as i32);
+        let mut left: Vec<[u32; 3]> = m.indices.as_chunks::<3>().0.to_vec();
+        let mut n = 0;
+        while let Some(t) = left.pop() {
+            let mut have: HashSet<[i32; 3]> = t.iter().map(key).collect();
+            loop {
+                let before = left.len();
+                left.retain(|t| {
+                    let same = t.iter().any(|i| have.contains(&key(i)));
+                    if same {
+                        have.extend(t.iter().map(key));
+                    }
+                    !same
+                });
+                if left.len() == before {
+                    break;
+                }
+            }
+            let low = have.iter().map(|k| k[1]).min().unwrap() as f32 / 50.0;
+            n += usize::from(low > y + 1.0);
+        }
+        n
+    };
+    // A tube on either side of the hill's, ten metres longer.
+    let mut pkg = world(&Shape::default());
+    let mut g = pkg.graph.as_deref().unwrap().clone();
+    let secs = &mut pkg.look.tunnels.as_mut().unwrap().edges;
+    for (k, beside) in [-5.5, 5.5].into_iter().enumerate() {
+        let mut e = g.edges[TUNNEL].clone();
+        let first = g.vertices.len() as u32;
+        (e.id.0, e.osm_way) = (7001 + k as u64, 7001 + k as i64);
+        (e.from.0, e.to.0) = (first, first + 1);
+        for p in &mut e.points {
+            *p = [p[0] - 10.0, p[1] + beside];
+        }
+        g.vertices.extend([e.points[0], *e.points.last().unwrap()]);
+        let all = secs[&g.edges[TUNNEL].id.0].clone();
+        secs.insert(e.id.0, all);
+        g.edges.push(e);
+    }
+    pkg.graph = Some(Arc::new(g));
+    let g = pkg.graph.as_deref().unwrap();
+    let ways = [
+        TUNNEL as u32,
+        g.edges.len() as u32 - 2,
+        g.edges.len() as u32 - 1,
+    ];
+    let next = tn::mouth::goes_on(g, &ways);
+    let t = PackageTunnel::of(&pkg, g, ways[0], next[&ways[0]]).unwrap();
+    let cut = t.rooms.cutter(0.0);
+    let mut before = 0;
+    for mut f in t.frames() {
+        let y = f.road_y;
+        cut.cut_mesh(&mut f.mesh, None, &|_| Keep::Nothing);
+        before += hung(&f.mesh, y);
+        assert_eq!(hung(&f.standing(), y), 0);
+    }
+    assert!(before > 0);
 }

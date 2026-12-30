@@ -1688,11 +1688,15 @@ pub fn place_crossings(m: &mut MeshArrays, cs: &[PlaceCrossing], ctx: &RoadConte
 }
 
 /// Lowers the terrain under the drawn places to [`TERRAIN_UNDER_M`] under
-/// their surface (never raises it; holes keep their ground).
+/// their surface (never raises it; holes keep their ground). What lies high
+/// over a surface in a tunnel (`roofed`: whether a point of a road is under
+/// a roof) is the hill: a tile with a square 130 m deep had a shaft down to
+/// it (Black Forest north, 2026-12-30).
 pub fn lower_terrain_places(
     terrain: &mut MeshArrays,
     places: &[Arc<PlaceSurface>],
     grid: TerrainGrid,
+    roofed: &dyn Fn([f64; 3]) -> bool,
 ) {
     if places.is_empty() || terrain.positions.len() != grid.n * grid.n {
         return;
@@ -1716,11 +1720,18 @@ pub fn lower_terrain_places(
             }
             if let Some(h) = s.height_at(p) {
                 let top = h as f32 + crate::ROAD_SURFACE_LIFT_M - TERRAIN_UNDER_M;
+                if q[1] > top + HILL_M && roofed([p[0], h, p[1]]) {
+                    continue;
+                }
                 q[1] = q[1].min(top);
             }
         }
     }
 }
+
+/// Ground this high over a square may be the hill over its tunnels (m): less
+/// than any roof there.
+const HILL_M: f32 = 4.0;
 
 /// The look of an edge without a strip in the tile: its class's.
 pub fn class_look(g: &RoadGraph, edge: usize) -> ArmLook {

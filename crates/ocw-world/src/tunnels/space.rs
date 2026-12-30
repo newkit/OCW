@@ -207,6 +207,7 @@ pub fn volumes(
     sections: Option<&[Section]>,
     mouths: &[Mouth],
 ) -> Vec<Volume> {
+    let e = &*super::unhooked(e);
     let len = e.length_m();
     let whole = [Section {
         from: 0.0,

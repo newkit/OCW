@@ -39,6 +39,9 @@ pub const BARE: &str = "portal.bare";
 /// The earth over a tunnel's end that ends in the air, or a wall beside the
 /// frame far down a cliff ([`crate::portal_earth::rims`]); `value` in m.
 pub const RIM: &str = "portal.rim";
+/// A roof out of the ground under a road that crosses over it
+/// ([`ocw_world::tunnels::crossed`]); `value` in m.
+pub const CROSSED: &str = "portal.crossed";
 /// Less than this is the seam at the frame (m²).
 pub const BARE_LEAST_M2: f64 = 3.0;
 /// Looked for this high over and deep under the road (m), up to this far
@@ -576,6 +579,7 @@ pub(crate) fn portal_sweep<'a>(
             .entry(i)
             .or_insert_with(|| crate::portal_earth::earth(pkg, pj.as_ref(), i, t));
     }
+    let crossings = ocw_world::tunnels::crossed::Crossings::new(g, None);
     let sweep = crate::road_rules::Sweep::new(Some(&keys), move |c, pj, out| {
         // The openings under other roads near the tile.
         let openings: Vec<_> = pj
@@ -660,6 +664,24 @@ pub(crate) fn portal_sweep<'a>(
                     .filter(|&o| roofed(t.mouths[o].kind) && !t.mouths[o].road.is_empty())
                     .min_by(|&a, &b| far(&t.mouths[a]).total_cmp(&far(&t.mouths[b])))
             };
+            for b in ocw_world::tunnels::crossed::bare(&t.samples, &t.sections, &crossings) {
+                if nearest(b.at) != Some(k) {
+                    continue;
+                }
+                out.push(RuleFinding {
+                    key: CROSSED,
+                    at: b.at,
+                    value: b.by_m as f32,
+                    samples: 1,
+                    tile: c.key,
+                    who: Who::Edge(i),
+                    other: Some(Who::Edge(b.under)),
+                    note: format!(
+                        "the roof of way {} stands up to {:.1} m out of the ground from {:.0} to {:.0} m, under way {}",
+                        e.osm_way, b.by_m, b.from, b.to, g.edges[b.under as usize].osm_way,
+                    ),
+                });
+            }
             let mut rims = crate::portal_earth::rims(pkg, t, &earths[&i]);
             rims.retain(|r| nearest(r.0) == Some(k));
             if let Some(&(at, over)) = rims.first() {
@@ -710,6 +732,8 @@ pub(crate) fn portal_sweep<'a>(
                 &ground,
                 at,
             );
+            let halls =
+                ocw_world::road_clear::halls(pkg, at.map(|v| v - NEAR_M), at.map(|v| v + NEAR_M));
             let mut scene = Scene {
                 tris,
                 cut: TunnelCut::new(&crate::tunnel_cut::nearest_pieces(
@@ -719,6 +743,7 @@ pub(crate) fn portal_sweep<'a>(
                 volumes: near
                     .iter()
                     .flat_map(|(_, (_, v))| v.iter().copied())
+                    .chain(halls.iter().flat_map(|h| h.volumes()))
                     .filter(closed)
                     .collect(),
                 mouths: near

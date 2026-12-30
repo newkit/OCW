@@ -583,9 +583,63 @@ pub fn tunnel_meshes_at(
     samples: &[AxisSample],
     roads_drawn: bool,
 ) -> TunnelMeshes {
+    let (mut out, frames) = tunnel_parts(axis, sections, seed, mouths, samples, roads_drawn);
+    frames.into_iter().for_each(|f| out.lit.append(f.mesh));
+    out
+}
+
+/// A portal's frame, apart from the rest: other tubes cut it.
+pub(crate) struct Frame {
+    pub mesh: MeshArrays,
+    /// The road under it (m).
+    pub road_y: f32,
+}
+
+impl Frame {
+    /// Only what stands: where another tube took a frame's feet, the piece of
+    /// its arch between them hung in the air (Tenerife, 2026-12-29).
+    pub fn standing(mut self) -> MeshArrays {
+        // What has a corner in common is one piece.
+        const SAME_M: f32 = 0.01;
+        const FOOT_AT_MOST_M: f32 = 1.0;
+        let m = &self.mesh;
+        let at = |i: u32| Vec3::from(m.positions[i as usize]);
+        let (tris, _) = m.indices.as_chunks::<3>();
+        let mut stands: Vec<bool> = (tris.iter())
+            .map(|t| t.iter().any(|&i| at(i).y < self.road_y + FOOT_AT_MOST_M))
+            .collect();
+        let mut open: Vec<usize> = (0..tris.len()).filter(|&k| stands[k]).collect();
+        while let Some(k) = open.pop() {
+            let near = |i: &u32| {
+                let p = at(*i);
+                (tris[k].iter()).any(|&j| at(j).distance_squared(p) < SAME_M * SAME_M)
+            };
+            for (o, t) in tris.iter().enumerate() {
+                if !stands[o] && t.iter().any(near) {
+                    stands[o] = true;
+                    open.push(o);
+                }
+            }
+        }
+        let left = tris.iter().zip(&stands).filter(|(_, s)| **s);
+        self.mesh.indices = left.flat_map(|(t, _)| *t).collect();
+        self.mesh
+    }
+}
+
+/// [`tunnel_meshes_at`] with the portals' frames apart.
+pub(crate) fn tunnel_parts(
+    axis: &[AxisPoint],
+    sections: &[tn::Section],
+    seed: u64,
+    mouths: &[Mouth],
+    samples: &[AxisSample],
+    roads_drawn: bool,
+) -> (TunnelMeshes, Vec<Frame>) {
     let mut out = TunnelMeshes::default();
+    let mut frames = Vec::new();
     if axis.len() < 2 {
-        return out;
+        return (out, frames);
     }
     let kind_at = |s: f64| {
         sections
@@ -718,7 +772,7 @@ pub fn tunnel_meshes_at(
         }
     }
     for m in mouths {
-        portal(&mut out.lit, axis, m, seed);
+        portal(&mut out.lit, &mut frames, axis, m, seed);
     }
     // The lamps on the ceilings, over the road's centre or its lanes.
     let mut glow = Builder { m: &mut out.glow };
@@ -731,7 +785,7 @@ pub fn tunnel_meshes_at(
             [1.0, 0.88, 0.66, 1.0],
         );
     }
-    out
+    (out, frames)
 }
 
 /// The road surface across a segment from `a` to `b`, lanes, kerbs and
@@ -1284,7 +1338,13 @@ fn road_point(x: &AxisSample) -> AxisPoint {
 /// ground, and in front of it the floor from the road's edges to the walls
 /// that hold the ground back, as far as it lies over the road. Nothing of it
 /// stands within the tube's width.
-fn portal(m: &mut MeshArrays, axis: &[AxisPoint], mouth: &Mouth, seed: u64) {
+fn portal(
+    m: &mut MeshArrays,
+    frames: &mut Vec<Frame>,
+    axis: &[AxisPoint],
+    mouth: &Mouth,
+    seed: u64,
+) {
     let tube = roofed(mouth.kind);
     let boxed = mouth.kind == SectionKind::Box;
     // The lining's own end, turned to look out.
@@ -1293,7 +1353,12 @@ fn portal(m: &mut MeshArrays, axis: &[AxisPoint], mouth: &Mouth, seed: u64) {
         plane.right = -plane.right;
     }
     if tube {
-        portal_frame(m, &plane, mouth.s as f32, boxed);
+        let mut mesh = MeshArrays::default();
+        portal_frame(&mut mesh, &plane, mouth.s as f32, boxed);
+        frames.push(Frame {
+            mesh,
+            road_y: plane.pos.y,
+        });
     }
     let (Some(&x0), Some(&x1)) = (mouth.road.first(), mouth.road.get(1)) else {
         return;
@@ -1550,6 +1615,50 @@ pub fn concrete_faces(faces: &[Vec<bevy::math::DVec3>]) -> MeshArrays {
         }
     }
     m
+}
+
+/// The light in a hall (factor): that between two lamps of a tube, which
+/// hang on in the tubes that open into it.
+const HALL_LIGHT: f32 = 0.7;
+
+/// A hall's wall goes on under its floor and over its roof so far (m): it
+/// stands a hair outside both, and no gap is left.
+const HALL_FOOT_M: f32 = 0.1;
+
+/// A hall's wall over the feet `foot`, `high` metres high, painted as a
+/// tube's.
+pub(crate) fn hall_wall(m: &mut MeshArrays, foot: [bevy::math::DVec3; 2], high: f64) {
+    let mut bl = Builder { m };
+    let [a, b] = foot.map(|p| p.as_vec3());
+    let (band, long, tm) = (LIGHT_BAND_M as f32, a.distance(b), TEX_REPEAT_M);
+    let dark = [0.16, 0.16, 0.17, 1.0];
+    let of = |h: f32| scale(vault_colour(0.0, h, 1.0, 0.0), HALL_LIGHT);
+    let line = scale(dark, HALL_LIGHT);
+    let high = high as f32 + HALL_FOOT_M;
+    for (lo, hi, c) in [
+        (-HALL_FOOT_M, band, [of(0.0), of(band)]),
+        (band, band + 0.08, [line, line]),
+        (band + 0.08, high, [of(band + 0.1), of(high)]),
+    ] {
+        let up = |p: Vec3, h: f32| p + Vec3::Y * h;
+        let v = [up(a, lo), up(a, hi), up(b, lo), up(b, hi)];
+        let uv = [[0.0, lo], [0.0, hi], [long, lo], [long, hi]].map(|u| u.map(|v| v / tm));
+        bl.quad(v, uv, [c[0], c[1], c[0], c[1]]);
+    }
+}
+
+/// A piece of a hall's roof, or of the floor beside its square.
+pub(crate) fn hall_level(m: &mut MeshArrays, t: [bevy::math::DVec3; 3], roof: bool) {
+    let mut bl = Builder { m };
+    let [a, b, c] = t.map(|p| p.as_vec3());
+    let colour = match roof {
+        true => scale(vault_colour(0.0, BOX_ROOF_M as f32, 1.0, 1.0), HALL_LIGHT),
+        false => scale([0.11, 0.11, 0.115, 1.0], HALL_LIGHT),
+    };
+    let uv = |p: Vec3| [p.x / TEX_REPEAT_M, p.z / TEX_REPEAT_M];
+    // (A quad with two corners in one, facing into the hall.)
+    let v = if roof { [a, b, c, c] } else { [a, c, b, b] };
+    bl.quad(v, v.map(uv), [colour; 4]);
 }
 
 /// The margin on each side of the open road under a crossing deck (m).

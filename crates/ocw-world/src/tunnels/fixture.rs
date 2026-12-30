@@ -268,3 +268,98 @@ pub fn shapes() -> Vec<(&'static str, Shape)> {
         ),
     ]
 }
+
+/// The world of `s` with a path over its tunnel at `x`, `y` metres high.
+pub fn crossed(s: &Shape, x: f64, y: f64) -> WorldPackage {
+    let mut pkg = world(s);
+    let g = std::sync::Arc::make_mut(pkg.graph.as_mut().expect("roads"));
+    let first = g.vertices.len() as u32;
+    let ends = [[x, 460.0], [x, 540.0]];
+    g.vertices.extend(ends);
+    let mut e = g.edges[TUNNEL].clone();
+    e.id.0 += 100;
+    (e.from.0, e.to.0) = (first, first + 1);
+    e.points = ends.to_vec();
+    (e.tunnel, e.class, e.width_m) = (false, RoadClass::Path, 1.8);
+    e.profile.fill(y);
+    g.edges.push(e);
+    pkg
+}
+
+/// Where three tunnels meet in [`square`] (x, z), and a corner of the square
+/// there that lies in none of their tubes.
+pub const SQUARE_AT: [f64; 2] = [500.0, 500.0];
+pub const SQUARE_CORNER: [f64; 2] = [506.0, 506.0];
+
+/// Three tunnels that meet in one square, `over` metres of ground over their
+/// roads: from the west, to the east and to the south, 120 m each.
+pub fn square(over: f64) -> WorldPackage {
+    use crate::junction::place::{PLACE_SOLVED, PieceTag, PlaceMember, PlaceRing, StoredPlace};
+    use crate::junction::section::{JunctionData, JunctionIndex};
+    let v = [[380.0, 500.0], SQUARE_AT, [620.0, 500.0], [500.0, 620.0]];
+    let road = |a: u32, b: u32| Road::straight(&v, a, b, RoadClass::Secondary, 6.5, |_| LEVEL);
+    let mut g = graph(&v, vec![road(0, 1), road(1, 2), road(1, 3)]);
+    for e in &mut g.edges {
+        e.tunnel = true;
+    }
+    let member = |edge: u32, s0: f32, s1: f32| PlaceMember {
+        edge,
+        s0,
+        s1,
+        inner: false,
+        open: [edge == 0, edge != 0],
+    };
+    // Its corners rounded between the roads' edges.
+    let round = [[12.0, 3.6], [8.0, 5.0], [5.0, 8.0], [3.6, 12.0]];
+    let mut pts = vec![[-16.0, -3.25], [16.0, -3.25], [16.0, 3.25]];
+    pts.extend(round);
+    pts.extend([[3.25, 16.0], [-3.25, 16.0]]);
+    pts.extend(round.iter().rev().map(|p| [-p[0], p[1]]));
+    pts.push([-16.0, 3.25]);
+    let place = StoredPlace {
+        flags: PLACE_SOLVED,
+        centre: SQUARE_AT,
+        arms: 3,
+        members: vec![
+            member(0, 104.0, 120.0),
+            member(1, 0.0, 16.0),
+            member(2, 0.0, 16.0),
+        ],
+        heights: vec![LEVEL as f32; pts.len()],
+        outer: vec![PlaceRing {
+            tags: vec![PieceTag::Fillet; pts.len()],
+            pts,
+        }],
+        ..Default::default()
+    };
+    let index = JunctionIndex {
+        flags: 0,
+        fingerprint: g.fingerprint(),
+        vertex_count: g.vertices.len() as u32,
+        rules: Default::default(),
+        places: vec![place].into(),
+    };
+    let whole = |i: usize| {
+        let to = g.edges[i].length_m();
+        let kind = SectionKind::Bored;
+        (
+            g.edges[i].id.0,
+            vec![Section {
+                from: 0.0,
+                to,
+                kind,
+            }],
+        )
+    };
+    let edges = (0..3).map(whole).collect();
+    let mut pkg = crate::passages::fixture::package("Square", g, &|_, _| LEVEL + over);
+    pkg.look.tunnels = Some(TunnelSections { edges });
+    pkg.junctions = Some(
+        JunctionData {
+            index: Some(index.into()),
+            ..Default::default()
+        }
+        .into(),
+    );
+    pkg
+}

@@ -415,3 +415,37 @@ fn no_mound_is_raised_on_a_square_beside_the_tunnel() {
     assert!(st.cut_open_m > 0.0, "{st:?}");
     assert!(check(&pkg, &none()).is_empty());
 }
+
+/// A path over the first metres of a tube, where the slope does not cover it
+/// yet (Tenerife, `21315, -19371`): the vault stood out of the ground on
+/// both sides of the path, and what it cut off hung over the road. The road
+/// is open there now, the path a deck over it.
+#[test]
+fn a_tube_does_not_stand_bare_under_a_path_at_its_portal() {
+    use ocw_world::tunnels::{crossed, fixture};
+    let left = |pkg: &WorldPackage| {
+        let g = pkg.graph.as_deref().unwrap();
+        let e = &g.edges[fixture::TUNNEL];
+        let (samples, secs) = edge_sections(pkg, e, None);
+        let ways = crossed::Crossings::new(g, None);
+        (crossed::bare(&samples, &secs, &ways), secs)
+    };
+    let s = fixture::Shape::default();
+    let mut pkg = fixture::crossed(&s, fixture::FROM + 1.0, fixture::LEVEL + 7.0);
+    assert!(!left(&pkg).0.is_empty());
+    assert!(!check(&pkg, &none()).is_empty());
+    let st = shape(&mut pkg, &none());
+    let (bare, secs) = left(&pkg);
+    assert!(bare.is_empty(), "{bare:?} {secs:?}");
+    assert!(st.cut_open_m > 0.0, "{st:?}");
+    // The other end stays as it was, and so does a tunnel without the path.
+    let mut alone = fixture::world(&s);
+    shape(&mut alone, &none());
+    assert_eq!(left(&alone).1.last(), secs.last());
+    assert!(
+        left(&alone)
+            .1
+            .iter()
+            .any(|k| k.from < 25.0 && k.kind == SectionKind::Bored)
+    );
+}

@@ -11,6 +11,7 @@ use ocw_world::WorldPackage;
 use ocw_world::graph::{Edge, VertexId};
 use ocw_world::package::TileKey;
 use ocw_world::tunnels::SectionKind;
+use ocw_world::tunnels::hall::Hall;
 
 use super::{Kind, on_cores, tile_roads, tri_samples};
 use crate::junction_mesh::PackageJunctions;
@@ -192,9 +193,33 @@ pub(super) fn swept_by<'a>(
 /// ground over them is the hill. A piece of a strip, a joint or a square
 /// reaching into a portal lies there; laying the hill under it dug the
 /// tube out (Liechtenstein, 2026-12-25: 17 m deep).
-struct Roofed {
+pub(crate) struct Roofed {
     pieces: Vec<RoofedPiece>,
     cells: HashMap<(i64, i64), Vec<u32>>,
+    /// The squares under the hill, with their own roof.
+    halls: Halls,
+}
+
+/// The rooms of the squares under a hill ([`ocw_world::tunnels::hall`]).
+#[derive(Default)]
+pub(super) struct Halls(Vec<(Hall, [[f64; 2]; 2])>);
+
+impl Halls {
+    /// Those that reach into the box from `lo` to `hi`.
+    pub(super) fn within(pkg: &WorldPackage, lo: [f64; 2], hi: [f64; 2]) -> Self {
+        let all = ocw_world::road_clear::halls(pkg, lo, hi).into_iter();
+        Self(all.map(|h| (h.bounds(), h)).map(|(b, h)| (h, b)).collect())
+    }
+
+    /// How far (x, y, z) `p` lies over the floor of the hall it is over or
+    /// in (m).
+    pub(super) fn over(&self, p: [f64; 3]) -> Option<f64> {
+        let q = [p[0], p[2]];
+        (self.0.iter())
+            .filter(|(_, [lo, hi])| (0..2).all(|k| (lo[k]..=hi[k]).contains(&q[k])))
+            .filter_map(|(h, _)| Some(p[1] - h.floor_at(q)?))
+            .min_by(|a, b| a.abs().total_cmp(&b.abs()))
+    }
 }
 
 /// A straight piece of a roofed road.
@@ -222,10 +247,23 @@ const ON_FLOOR_M: f64 = 0.5;
 const ROOFED_BESIDE_M: f64 = 1.0;
 
 impl Roofed {
+    /// All of `pkg`.
     fn new(pkg: &WorldPackage) -> Self {
+        let edges = pkg.graph.iter().flat_map(|g| &g.edges);
+        Self::of(
+            pkg,
+            edges.filter(|e| e.tunnel).collect(),
+            [[f64::NEG_INFINITY; 2], [f64::INFINITY; 2]],
+        )
+    }
+
+    /// The `tunnels`, and the halls in the box from `lo` to `hi`. A tunnel
+    /// that goes on in one that is not among them ends there.
+    pub(crate) fn of(pkg: &WorldPackage, tunnels: Vec<&Edge>, [lo, hi]: [[f64; 2]; 2]) -> Self {
         let mut out = Self {
             pieces: Vec::new(),
             cells: HashMap::new(),
+            halls: Halls::within(pkg, lo, hi),
         };
         let cell = |v: f64| (v / ROOFED_CELL_M).floor() as i64;
         let sections = pkg.look.tunnels.as_ref();
@@ -235,10 +273,8 @@ impl Roofed {
                 .and_then(|l| l.iter().find(|x| x.from <= s && s <= x.to))
                 .map_or(SectionKind::Bored, |x| x.kind)
         };
-        let tunnels = || {
-            (pkg.graph.iter().flat_map(|g| &g.edges))
-                .filter(|e| e.tunnel && e.points.len() >= 2 && !e.profile.is_empty())
-        };
+        let tunnels =
+            || (tunnels.iter().copied()).filter(|e| e.points.len() >= 2 && !e.profile.is_empty());
         // How many tunnels are roofed up to each vertex: from two on the
         // roof goes on there.
         let mut meet: HashMap<VertexId, usize> = HashMap::new();
@@ -248,6 +284,7 @@ impl Roofed {
             }
         }
         for e in tunnels() {
+            let e = &*ocw_world::tunnels::unhooked(e);
             let len = e.length_m();
             let n = (len / ROOFED_STEP_M).ceil().max(1.0) as usize;
             let at = |k: usize| {
@@ -287,8 +324,15 @@ impl Roofed {
     }
 
     /// The roof over the road point `p`, if it has one: that of the nearest
-    /// piece at its height.
-    fn holds(&self, p: [f64; 3]) -> Option<SectionKind> {
+    /// piece at its height, else the hall's.
+    pub(crate) fn holds(&self, p: [f64; 3]) -> Option<SectionKind> {
+        self.in_tube(p).or_else(|| {
+            let by = self.halls.over(p)?;
+            (by.abs() < ROOFED_BESIDE_M).then_some(SectionKind::Box)
+        })
+    }
+
+    fn in_tube(&self, p: [f64; 3]) -> Option<SectionKind> {
         let cell = |v: f64| (v / ROOFED_CELL_M).floor() as i64;
         let q = [p[0], p[2]];
         let near = self.cells.get(&(cell(p[0]), cell(p[2])))?;

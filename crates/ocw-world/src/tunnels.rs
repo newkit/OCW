@@ -23,13 +23,16 @@
 //! the open side of galleries and open stretches, and fails the build on
 //! a bored stretch whose roof is still exposed ([`exposed_runs`]).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::graph::Edge;
 use crate::package::Bytes;
 
 #[doc(hidden)]
+pub mod crossed;
 pub mod fixture;
+pub mod hall;
 pub mod mouth;
 pub mod space;
 
@@ -219,12 +222,59 @@ pub fn point_dir(points: &[[f64; 2]], d: f64) -> ([f64; 2], [f64; 2]) {
     (b, [(b[0] - a[0]) / len, (b[1] - a[1]) / len])
 }
 
+/// A way that turns back within its last metres does so over this far (m).
+const HOOK_M: f64 = 3.0;
+
+/// `edge` as its tunnel is built: where its last metres turn back into the
+/// tube they came from (what is left of a mapped way after its next one was
+/// cut off, `384526594` at `-2467, 12986`) they are laid straight on, as long
+/// as they were. A portal at such an end stood in its own tunnel and looked
+/// into it.
+pub fn unhooked(edge: &Edge) -> Cow<'_, Edge> {
+    let back = |points: &[[f64; 2]]| {
+        let len: f64 = (points.windows(2))
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        let (p, d) = point_dir(points, len - HOOK_M);
+        let (_, last) = point_dir(points, len);
+        (len > 2.0 * HOOK_M && d[0] * last[0] + d[1] * last[1] < -0.5).then(|| {
+            let mut on = Vec::new();
+            let mut s = 0.0;
+            for (i, q) in points.iter().enumerate() {
+                let before = points[i.saturating_sub(1)];
+                s += (q[0] - before[0]).hypot(q[1] - before[1]);
+                if s < len - HOOK_M - 1e-6 {
+                    on.push(*q);
+                }
+            }
+            on.push(p);
+            on.push([p[0] + d[0] * HOOK_M, p[1] + d[1] * HOOK_M]);
+            on
+        })
+    };
+    let turned = |points: &[[f64; 2]]| points.iter().rev().copied().collect::<Vec<_>>();
+    if edge.points.len() < 3 {
+        return Cow::Borrowed(edge);
+    }
+    let end = back(&edge.points);
+    let points = end.as_deref().unwrap_or(&edge.points);
+    let start = back(&turned(points)).map(|p| turned(&p));
+    match start.or(end) {
+        Some(points) => Cow::Owned(Edge {
+            points,
+            ..edge.clone()
+        }),
+        None => Cow::Borrowed(edge),
+    }
+}
+
 /// Samples `edge` every [`STEP_M`] (both ends included) against `ground`
 /// (terrain height at x, z). Empty without a profile or ground.
 pub fn probe(edge: &Edge, ground: &dyn Fn(f64, f64) -> Option<f64>) -> Vec<AxisSample> {
     if edge.profile.is_empty() || edge.points.len() < 2 {
         return Vec::new();
     }
+    let edge = &*unhooked(edge);
     let len = edge.length_m();
     let n = (len / STEP_M).ceil().max(1.0) as usize;
     let half = half_width(edge.width_m);

@@ -444,7 +444,10 @@ fn a_tree_and_a_post_inside_a_tunnel_are_found() {
     let g = pkg.graph.as_deref().expect("roads");
     let edges = [ocw_world::passages::fixture::UNDER as u32];
     let (_, structures) = crate::passages::tunnel_structures(&pkg, None, &edges);
-    let tubes = Tubes::new(edges.into_iter().zip(&structures).collect());
+    let tubes = Tubes::new(
+        edges.into_iter().zip(&structures).collect(),
+        Default::default(),
+    );
     let at = |right: f64, up: f64| {
         let [x, z] = street(&s, 0.0, right);
         let foot = [f64::from(x), LOWER_Y + up, f64::from(z)];
@@ -688,4 +691,25 @@ fn a_way_that_meets_a_tunnel_is_its_own_at_the_end_only() {
     let own = |on, x| of_its_own(&[7, 8], &line, &hit(on, x));
     assert!(own(7, 50.0) && own(8, 95.0) && own(8, -10.0));
     assert!(!own(8, 50.0) && !own(8, 130.0) && !own(9, 0.0));
+}
+
+/// The hill over a square whose tunnels meet under it is not dug away: only
+/// the tubes had a roof, and the ground was laid under the corners between
+/// them (Black Forest north, 12 squares, 2026-12-30).
+#[test]
+fn the_hill_over_a_square_between_tunnels_stays() {
+    use crate::road_rules::drawn::buried;
+    use ocw_world::tunnels::fixture::square;
+    use ocw_world::tunnels::hall;
+    let on_square = |over: f64| {
+        let pkg = square(over);
+        let dug = buried(&pkg, None, 0.05, true).len();
+        let found = measure_clear(&pkg, None).findings;
+        let covered = found.iter().filter(|f| f.key == TERRAIN).count();
+        (dug, covered)
+    };
+    assert_eq!(on_square(40.0), (0, 0));
+    // No hill to lie under: a square in the open, laid free.
+    let (dug, covered) = on_square(hall::COVER_M - 0.3);
+    assert!(dug > 0 && covered > 0, "{dug} {covered}");
 }

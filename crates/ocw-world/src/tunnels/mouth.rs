@@ -512,6 +512,7 @@ pub fn mouths(
     stored: Option<&TunnelSections>,
     ground: &dyn Fn(f64, f64) -> Option<f64>,
 ) -> Vec<Mouth> {
+    let e = &*super::unhooked(e);
     let total = e.length_m();
     let half = super::half_width(e.width_m);
     let mut out = Vec::new();
@@ -740,6 +741,37 @@ mod tests {
         // The other portal has nothing beside it.
         let back = after.iter().find(|m| m.out < 0.0).unwrap();
         assert!(back.others.is_empty());
+    }
+
+    /// A tunnel whose last metre turns back into it (way 384526594,
+    /// 2026-12-30): its portal looks out of the hill, not into the tube, and
+    /// nothing else of it moves.
+    #[test]
+    fn a_tunnel_that_turns_back_at_its_end_opens_out_of_the_hill() {
+        let s = Shape {
+            joined: true,
+            dead_end: true,
+            ..Default::default()
+        };
+        let straight = world(&s);
+        let mut g = (**straight.graph.as_ref().unwrap()).clone();
+        let e = &mut g.edges[TUNNEL];
+        let y = e.points[0][1];
+        // (As long as it was, for its heights.)
+        e.points = vec![[400.0, y], [598.3, y], [598.3, y - 1.0], [597.6, y - 1.0]];
+        let m = of(&g, &straight);
+        let out = m.iter().find(|m| m.out > 0.0).unwrap();
+        assert!(out.road[0].dir[0] > 0.99, "{:?}", out.road[0]);
+        assert!(out.road[0].p[0] > 598.0);
+        let ground = |x: f64, z: f64| straight.surface_height(x, z);
+        let last = *super::super::probe(&g.edges[TUNNEL], &ground)
+            .last()
+            .unwrap();
+        assert!(last.dir[0] > 0.99 && last.p[0] > 598.0, "{last:?}");
+        // One that does not turn back is left as it is.
+        let e = &straight.graph.as_ref().unwrap().edges[TUNNEL];
+        let same = super::super::unhooked(e);
+        assert!(matches!(same, std::borrow::Cow::Borrowed(_)));
     }
 
     /// Two tubes with 8 m of open road between them (Tenerife, 2026-12-26):

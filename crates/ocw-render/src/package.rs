@@ -1837,7 +1837,18 @@ pub fn drawn_terrain(
         && pj.set.has_places()
     {
         let places = pj.place_surfaces_near(g, key);
-        crate::place_mesh::lower_terrain_places(&mut terrain, &places, grid);
+        // (Only looked up where a square lies deep in a hill.)
+        let roofed = std::cell::OnceCell::new();
+        let under = |p: [f64; 3]| {
+            let roofed = roofed.get_or_init(|| {
+                let (o, size) = (grid.origin, f64::from(pkg.tile_size_m));
+                let tunnels = pj.tunnels_near(key).iter().map(|&i| &g.edges[i as usize]);
+                let tile = [o, o.map(|v| v + size)];
+                crate::road_rules::drawn::Roofed::of(pkg, tunnels.collect(), tile)
+            });
+            roofed.holds(p).is_some()
+        };
+        crate::place_mesh::lower_terrain_places(&mut terrain, &places, grid, &under);
     }
     terrain
 }

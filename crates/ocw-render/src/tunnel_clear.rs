@@ -19,6 +19,7 @@ use bevy::math::DVec3;
 use ocw_world::graph::RoadGraph;
 use ocw_world::package::WorldPackage;
 use ocw_world::tunnels as tn;
+use ocw_world::tunnels::hall::{self, Hall};
 use ocw_world::tunnels::mouth::Next;
 use ocw_world::tunnels::space::{Roof, Volume};
 
@@ -380,6 +381,73 @@ pub struct Rooms {
     pub over: Vec<Room>,
     /// The squares and junctions that cross over it, the same.
     pub over_squares: Vec<Slab>,
+    /// The rooms of the squares under the hill beside it, those at its own
+    /// ends too: nothing but its floor stands in them.
+    pub halls: Vec<Slab>,
+    /// The halls it draws: each is drawn by the first tunnel there.
+    pub caves: Vec<Cave>,
+}
+
+/// The rooms over the corners of a square under a hill
+/// ([`ocw_world::tunnels::hall`]) and the insides of the tunnels that open
+/// into them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cave {
+    floor: Vec<[DVec3; 3]>,
+    walls: Vec<[DVec3; 2]>,
+    tubes: Vec<Room>,
+}
+
+/// The walls of a hall stand this far outside its room, or they would be cut
+/// with what stands in it (m).
+const WALL_OUT_M: f64 = 2.0 * SHRINK_M;
+/// The floor beside a square lies this far under its surface (m).
+const BESIDE_UNDER_M: f64 = 0.04;
+
+impl Cave {
+    fn of(h: &Hall, tubes: Vec<Room>) -> Self {
+        let round = |r: &Vec<[f64; 3]>| -> Vec<[DVec3; 2]> {
+            (0..r.len())
+                .map(|i| [r[i].into(), r[(i + 1) % r.len()].into()])
+                .collect()
+        };
+        Self {
+            floor: h.rooms().map(|t| t.map(DVec3::from)).collect(),
+            walls: h.corners.iter().flat_map(round).collect(),
+            tubes,
+        }
+    }
+
+    fn framed(mut self, f: &ocw_world::world_set::Frame) -> Self {
+        let points = (self.floor.iter_mut().flatten()).chain(self.walls.iter_mut().flatten());
+        for q in points {
+            let [x, z] = f.apply([q.x, q.z]);
+            (q.x, q.z) = (x, z);
+        }
+        self.tubes = self.tubes.into_iter().map(|r| r.framed(f)).collect();
+        self
+    }
+
+    /// Its walls, its roof and the floor beside its square, cut out of the
+    /// tunnels that open into it; the walls out of `halls` too (where the
+    /// rooms over two corners meet).
+    pub fn mesh(&self, halls: &[Slab]) -> MeshArrays {
+        let mut m = MeshArrays::default();
+        for [a, b] in &self.walls {
+            let out = (*b - *a).cross(DVec3::Y).normalize_or_zero() * WALL_OUT_M;
+            crate::tunnel_mesh::hall_wall(&mut m, [*a + out, *b + out], hall::ROOF_M);
+        }
+        Cutter::default()
+            .and(halls, 0.0)
+            .cut_mesh(&mut m, None, &|_| Keep::Nothing);
+        let (low, high) = (DVec3::Y * BESIDE_UNDER_M, DVec3::Y * hall::ROOF_M);
+        for t in &self.floor {
+            crate::tunnel_mesh::hall_level(&mut m, t.map(|p| p + high), true);
+            crate::tunnel_mesh::hall_level(&mut m, t.map(|p| p - low), false);
+        }
+        Cutter::new(&self.tubes, 0.0).cut_mesh(&mut m, None, &|_| Keep::Nothing);
+        m
+    }
 }
 
 impl Rooms {
@@ -389,6 +457,8 @@ impl Rooms {
             && self.squares.is_empty()
             && self.own.is_empty()
             && self.bends.is_empty()
+            && self.halls.is_empty()
+            && self.caves.is_empty()
     }
 
     /// Moved by a rigid frame.
@@ -404,6 +474,8 @@ impl Rooms {
             over_squares: (self.over_squares.into_iter())
                 .map(|q| q.framed(f))
                 .collect(),
+            halls: (self.halls.into_iter()).map(|q| q.framed(f)).collect(),
+            caves: (self.caves.into_iter()).map(|c| c.framed(f)).collect(),
         }
     }
 
@@ -471,7 +543,9 @@ impl Rooms {
     /// To cut walls with: all of them, `less` metres inside.
     pub fn cutter(&self, less: f64) -> Cutter {
         let all = self.tubes.iter().chain(&self.lanes).chain(&self.bends);
-        Cutter::new(all, less).and(&self.squares, less)
+        Cutter::new(all, less)
+            .and(&self.squares, less)
+            .and(&self.halls, less)
     }
 
     /// The same of the other tunnels' insides alone.
@@ -672,6 +746,8 @@ pub struct Nearby<'a> {
     next: Edges,
     volumes: RefCell<HashMap<u32, Rc<Vec<Volume>>>>,
     squares: RefCell<HashMap<u32, Option<Square>>>,
+    /// The squares under the hill, with the box round each.
+    halls: Vec<(Hall, Area)>,
 }
 
 impl<'a> Nearby<'a> {
@@ -736,7 +812,16 @@ impl<'a> Nearby<'a> {
                 }
             }
         }
+        let halls = match wanted.is_empty() {
+            true => Vec::new(),
+            false => ocw_world::road_clear::halls(pkg, [all[0], all[1]], [all[2], all[3]]),
+        };
+        let boxed = |h: Hall| {
+            let [lo, hi] = h.bounds();
+            (h, [lo[0], lo[1], hi[0], hi[1]])
+        };
         Self {
+            halls: halls.into_iter().map(boxed).collect(),
             pkg,
             g,
             ways,
@@ -865,12 +950,41 @@ pub fn rooms(of: &Nearby<'_>, edge: u32, next: [Option<Next>; 2]) -> Rooms {
         let over = |v: &Volume| v.ya - road_at(v.a) > CROSSES_M && !o.tunnel;
         let lid = |v: &Volume| over(v).then(|| Room::lane(v, -UNDER_WAY_M, high))?;
         rooms_of(&v, &lid, &mut out.over);
+        // Under the carriageway itself the roof ends below its surface: up to
+        // that hand over it a tube's crown lay across the road.
+        let half = o.width_m / 2.0;
+        let deck =
+            |v: &Volume| over(v).then(|| Room::lane(&Volume { half, ..*v }, -UNDER_WAY_M, high))?;
+        rooms_of(&v, &deck, &mut out.lanes);
     }
     [out.squares, out.over_squares] = squares(of, &own, &|p| {
         let on = own.iter().any(|b| meet(b, &area_of(&[p], 0.0)));
         let at_end = (ends.iter()).any(|q| (p[0] - q[0]).hypot(p[1] - q[1]) < TURNS_M);
         (on && !at_end).then(|| road_at(p))
     });
+    for (h, b) in of
+        .halls
+        .iter()
+        .filter(|(_, b)| own.iter().any(|o| meet(o, b)))
+    {
+        let slab = |t: [[f64; 3]; 3], high| Slab::new(t.map(DVec3::from), -UNDER_M, high);
+        (out.halls).extend(h.rooms().filter_map(|t| slab(t, hall::ROOF_M)));
+        (out.halls).extend(h.floor.iter().filter_map(|t| slab(*t, HEADROOM_M)));
+        if h.ways.first() != Some(&edge) || h.corners.is_empty() {
+            continue;
+        }
+        // (All that lie there: one may pass by.)
+        let mut tubes = Vec::new();
+        for i in Nearby::within(&of.ways, &[*b]) {
+            if !g.edges[i as usize].tunnel {
+                continue;
+            }
+            let here = |v: &Volume| v.roof != Roof::Sky && meet(b, &area_of(&[v.a, v.b], v.half));
+            let v: Vec<Volume> = of.volumes(i).iter().copied().filter(here).collect();
+            rooms_of(&v, &Room::tube, &mut tubes);
+        }
+        out.caves.push(Cave::of(h, tubes));
+    }
     let sharp = sharp_bends(&e.points);
     if !sharp.is_empty() {
         let mut v = lane_volumes(e, edge, e.width_m / 2.0);
@@ -946,9 +1060,10 @@ fn squares(
                 continue;
             };
             let low = match c.y - road > CROSSES_M {
+                // (The surface itself: no wall beside it is meant.)
                 true => {
                     over.extend(Slab::new(t, -UNDER_WAY_M, *high));
-                    CROSSED_OVER_M
+                    -UNDER_WAY_M
                 }
                 false => -UNDER_M,
             };
