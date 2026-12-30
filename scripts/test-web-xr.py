@@ -115,6 +115,15 @@ the first frame from ever being asked for; 14I *A start that hung*):
   d. `hidden`: granted behind a system dialog for longer than the limit –
      not ended, said in the log, and the ride comes when it is visible.
 
+Then Enter VR over the flat ride (14I *Enter VR is always there*;
+`--only enter` runs just this, with --query also on the earth map): a rider
+standing at a junction (without one there `dev.junction 3`) and one riding
+for --seconds, in a desktop window, a headset's flat browser windows and a
+phone held either way. The button and the bridge's are there at every look,
+whole, pressable all over themselves, and touch neither the choice nor the
+numbers, the navi or the elevation profile; a press while the arrows show
+starts the session – `-enter-<window>-standing.jpg`, `-enter-riding.jpg`.
+
 Each state is waited for as the page reports it (app started, offered, the
 world drawn, entered, the verdict), with generous limits; a state that
 never comes is named on stderr and in the summary ("never").
@@ -457,6 +466,96 @@ def write_png(path, w, h, rgba_bottom_up):
     return path
 
 
+# The windows Enter VR is looked at in: CSS size, a finger's.
+WINDOWS = {"desktop": (1280, 800, False), "quest": (1280, 720, True), "quest-wide": (1600, 720, True),
+           "quest-narrow": (680, 800, True), "phone": (390, 844, True), "phone-turned": (844, 390, True)}
+
+
+def enter_cases(run, cdp, url, a, iwer, base, w, h, s, checks):
+    """Enter VR over the flat ride, standing at a junction and riding."""
+    spec = importlib.util.spec_from_file_location("web_junction", os.path.join(HERE, "test_web_junction.py"))
+    wj = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(wj)
+    look = lambda: run.json(f"({wj.ENTER})()") or {"bad": ["no answer"]}  # noqa: E731
+    script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
+                      {"source": emulator_script(iwer, a.eye_height, "metaQuest3")})["identifier"]
+
+    def window(width, height, touch):
+        cdp.call("Emulation.setDeviceMetricsOverride",
+                 {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
+        cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": touch, "maxTouchPoints": 5 if touch else 1})
+
+    def ride(power, touch=False):
+        run.ticking = False
+        cdp.call("Page.navigate", {"url": f"{url}&power={power}&xrwarm=0&touch={'on' if touch else 'auto'}"})
+        run.until(lambda: run.ticking, 180)
+        for line in ("weather.transition instant", "weather clear", "time 2026-06-21 12:00", "time pause"):
+            run.js(f"window.ocw.console({json.dumps(line)})")
+        run.until(lambda: run.page_xr().get("state") == "offered" and run.js("document.getElementById('ocw-status').hidden")
+                  and (run.json("JSON.parse(window.ocw.hudLayout() || '{}')") or {}).get("top_panel"), 240)
+        run.wait(14.0)
+
+    out = s["enter"] = {"standing": {}}
+    for name, (width, height, touch) in WINDOWS.items():
+        window(width, height, touch)
+        ride(0, touch)
+        if not look().get("junction"):
+            run.js("window.ocw.console('dev.junction 3')")
+            out["made_up_junction"] = True
+        run.until(lambda: look().get("junction"), 30)
+        # At every look for some seconds, not only at the last one.
+        looks = []
+        for _ in range(12):
+            run.wait(0.5)
+            looks.append(look())
+        out["standing"][name] = looks[-1]
+        bad = sorted({b for x in looks for b in x["bad"]})
+        out["standing"][name]["bad"] = bad
+        checks[f"enter_vr_standing_at_a_junction_{name}"] = not bad and all(x.get("junction") and "pair" in x for x in looks)
+        s["shots"][f"enter_{name}"] = run.shot(f"{base}-enter-{name}-standing.jpg")
+        run.click("ocw-xr-pair-show")
+        run.wait(1.0)
+        panel = look()
+        checks[f"enter_vr_beside_the_open_panel_{name}"] = not panel["bad"] and "panel" in panel
+        out["standing"][name]["with_panel"] = panel
+        s["shots"][f"enter_{name}_panel"] = run.shot(f"{base}-enter-{name}-panel.jpg")
+    # The press at the junction starts the session.
+    window(w, h, False)
+    ride(0)
+    if not look().get("junction"):
+        run.js("window.ocw.console('dev.junction 3')")
+        run.until(lambda: look().get("junction"), 30)
+    pressed_at = look()
+    run.click("ocw-xr-enter")
+    started = run.until(lambda: (run.page_xr().get("frames") or 0) > 10, ENTERED_S)
+    out["pressed"] = {"at": pressed_at, "page": run.page_xr().get("state")}
+    checks["enter_vr_pressed_at_a_junction_starts_the_session"] = bool(pressed_at.get("junction")) and bool(started)
+    s["shots"]["enter_session"] = run.shot(f"{base}-enter-session.jpg")
+    if run.page_xr().get("state") == "running":
+        run.click("ocw-xr-enter")
+    run.until(lambda: run.page_xr().get("state") == "ended", ENDED_S)
+    run.wait(1.0)
+    back = out["after_the_session"] = look()
+    checks["enter_vr_there_after_the_session_and_the_panel_closed"] = not back["bad"] and "pair" in back and "panel" not in back
+    # Riding: how much of the time it is there, and how often it moves.
+    ride(200)
+    end, n, bad, places, arrows = time.time() + a.seconds, 0, {}, [], 0
+    while time.time() < end:
+        x = look()
+        n += 1
+        arrows += bool(x.get("junction"))
+        for b in x["bad"]:
+            bad[b] = bad.get(b, 0) + 1
+        if x.get("enter") and (not places or places[-1] != x["enter"][:2]):
+            places.append(x["enter"][:2])
+        run.wait(0.25)
+    out["riding"] = {"looks": n, "with_the_arrows": arrows, "bad": bad, "places": places}
+    checks["enter_vr_there_all_the_time_riding"] = n > 20 and not bad
+    checks["enter_vr_stays_in_its_place_riding"] = len(places) <= 2
+    s["shots"]["enter_riding"] = run.shot(f"{base}-enter-riding.jpg")
+    cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": script})
+
+
 def picture_stats(rgba, w, h):
     """Mean brightness of each half (left / right eye) and how many
     distinct colours there are (a frame of one colour has none to show)."""
@@ -725,8 +824,9 @@ def main():
     p.add_argument("--query", default="bots=0&power=150&start=1.2")
     p.add_argument("--copy", default="msaa", choices=("msaa", "fbo"),
                    help="the stand-in for the headset's framebuffer (msaa: multisampled RGB, larger than the canvas)")
-    p.add_argument("--only", default=None, choices=("headset", "start"),
-                   help="only the headset's side of the picture (headset) or the start of a session (start)")
+    p.add_argument("--only", default=None, choices=("headset", "start", "enter"),
+                   help="only the headset's side of the picture (headset), the start of a session (start) or"
+                        " Enter VR over the flat ride (enter)")
     p.add_argument("--sweep", action="store_true",
                    help="only the VR profile's sweep (14I *Profiling*): its lines into OUT/profile-*.txt")
     p.add_argument("--flat", action="store_true",
@@ -734,7 +834,8 @@ def main():
     p.add_argument("--measure", default=None, metavar="LABEL",
                    help="only one measured VR ride in the emulated Quest 3 (before / after numbers):"
                         " OUT/measure-LABEL.txt / .json and the left eye's picture")
-    p.add_argument("--seconds", type=float, default=45.0, help="with --measure: seconds in VR")
+    p.add_argument("--seconds", type=float, default=45.0, help="with --measure: seconds in VR; with the Enter VR"
+                   " cases: seconds of the ride")
     p.add_argument("--warm", type=float, default=15.0, help="with --measure: seconds in the flat view first")
     p.add_argument("--bridge-code", default=None,
                    help="a pairing code typed into the page's panel (default: one for 192.168.0.250, where"
@@ -790,10 +891,15 @@ def main():
             sys.exit(0 if ok else 1)
         if a.measure:
             sys.exit(0 if measure(run, cdp, a, url, iwer, base, w, h) else 1)
-        if a.only != "start":
+        if a.only in (None, "headset"):
             headset_cases(run, cdp, root, a, iwer, base, s, checks, lines)
-        if a.only != "headset":
+        if a.only in (None, "start"):
             start_cases(run, cdp, root, a, iwer, base, s, checks, lines)
+        if a.only in (None, "enter"):
+            enter_cases(run, cdp, url, a, iwer, base, w, h, s, checks)
+            cdp.call("Emulation.setTouchEmulationEnabled", {"enabled": False})
+            cdp.call("Emulation.setDeviceMetricsOverride",
+                     {"width": w, "height": h, "deviceScaleFactor": 1, "mobile": False})
         if a.only:
             raise Done()
         script = cdp.call("Page.addScriptToEvaluateOnNewDocument",
@@ -809,12 +915,16 @@ def main():
         run.wait(4.0)
         s["shots"]["flat"] = run.shot(base + "-flat.jpg")
 
-        # 1b. The sensor bridge's panel before Enter VR (14I Q7 (b)): type
-        # the desktop's code, press Pair (real input events).
-        panel = run.js("(() => { const p = document.getElementById('ocw-xr-pair'); return !!p && !p.hidden; })()")
+        # 1b. The sensor bridge's panel before Enter VR (14I Q7 (b)): closed
+        # until its button is pressed; type the desktop's code, press Pair
+        # (real input events).
+        closed = run.js("document.getElementById('ocw-xr-pair').hidden")
+        run.click("ocw-xr-pair-show")
+        run.wait(0.5)
+        panel = closed and run.js("(() => { const p = document.getElementById('ocw-xr-pair'); return !!p && !p.hidden; })()")
         run.js("document.getElementById('ocw-xr-code').focus()")
         cdp.call("Input.insertText", {"text": a.bridge_code})
-        run.click_selector("#ocw-xr-pair button")
+        run.click_selector("#ocw-xr-pair button[type=submit]")
         paired = run.until(lambda: (run.json("JSON.parse(window.ocw.devices() || 'null')") or {})
                            .get("bridge", {}).get("code"), 15)
         run.wait(1.5)
@@ -822,6 +932,7 @@ def main():
         s["bridge"] = {"panel": panel, "code": paired, "line": line,
                        "devices": (run.json("JSON.parse(window.ocw.devices() || 'null')") or {}).get("bridge")}
         s["shots"]["pair"] = run.shot(base + "-pair.jpg")
+        run.click("ocw-xr-pair-hide")
         want = a.bridge_code.replace("-", "").upper()
         checks["bridge_pairing_on_the_page"] = bool(panel) and bool(paired) \
             and paired.replace("-", "") == want and want[:4] in (line or "").replace("-", "")
@@ -1080,7 +1191,8 @@ def main():
                       "button": run.js("document.getElementById('ocw-xr-enter').textContent")}
         s["shots"]["after"] = run.shot(base + "-after.jpg")
         checks["exit_back_to_flat"] = bool(ended) and s["after"]["frames_in_2s"] > 10 \
-            and s["after"]["button"] == "Enter VR" and any("the flat view again" in t for t in lines)
+            and s["after"]["button"] == "Enter VR" \
+            and run.js("document.getElementById('ocw-xr-pair').hidden") and any("the flat view again" in t for t in lines)
         # The flat view's level again (W3).
         s["after"]["quality"] = [t for t in lines if "xr: quality" in t]
         checks["flat_level_after_the_session"] = any("xr: quality low" in t and "flat view" in t for t in lines)
@@ -1279,7 +1391,7 @@ def main():
     log.close()
     with open(base + ".json", "w") as f:
         json.dump(s, f, indent=2)
-    print(json.dumps({k: s.get(k) for k in ("ok", "checks", "timing", "memory", "head", "ipd_m", "shots", "never",
+    print(json.dumps({k: s.get(k) for k in ("ok", "checks", "enter", "timing", "memory", "head", "ipd_m", "shots", "never",
                                            "error", "errors")}, indent=2))
     for name, r in (s.get("headset") or {}).items():
         print(f"headset {name}: seconds {r['seconds']}, memory {r['memory']}")

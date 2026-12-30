@@ -736,8 +736,9 @@ headset. For the first run (14I W4, about 10 minutes):
    `ocw.newk.it/ride/xr/` and pick *Liechtenstein* on the start
    page (the world streams while you ride; the first visit downloads the
    app, later visits use the cache).
-3. **Pair before entering VR:** type the code into the panel *Trainer
-   from the desktop app* and press *Pair*. Its line says *paired with …*
+3. **Pair before entering VR:** press *Pair trainer* beside *Enter VR*,
+   type the code into the panel *Trainer from the desktop app* and press
+   *Pair*. Its line says *paired with …*
    and the power; if it says *no WebTransport*, the Quest 1's browser is
    too old for the bridge – ride with virtual power instead. (A code used
    on the preview before is remembered.)
