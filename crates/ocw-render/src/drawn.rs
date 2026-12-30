@@ -320,6 +320,14 @@ impl Drawn for crate::GuidedCamera {
     }
 }
 
+impl Drawn for crate::look_around::LookView {
+    fn drawn(&mut self, f: &Frame) {
+        self.eye = point3(f, self.eye);
+        self.look = dir3(f, self.look);
+        self.up = dir3(f, self.up);
+    }
+}
+
 impl Drawn for crate::photographer::PhotographerView {
     fn drawn(&mut self, f: &Frame) {
         if let Some(p) = &mut self.person {
@@ -405,6 +413,7 @@ pub fn map_view(view: &mut RideView, f: &Frame, net: Option<&Arc<RoadNetwork>>) 
     view.unicorns.drawn(f);
     view.pins.drawn(f);
     view.guided_camera.drawn(f);
+    view.look_around.drawn(f);
     view.photographer.drawn(f);
     view.photographers.drawn(f);
     view.air.drawn(f);
