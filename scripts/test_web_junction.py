@@ -80,6 +80,14 @@ EVERYTHING_ON = """() => {
   for (const e of all) {
     e.hidden = false;
     if (e.classList.contains("made-up")) continue;
+    // The development page leaves this bar empty. When the test reveals it,
+    // placePreviewBar still needs the lead it hides on a narrow phone.
+    if (e.id === "ocw-preview-bar" && !e.hasChildNodes()) {
+      const lead = document.createElement("span");
+      lead.className = "lead";
+      lead.textContent = "Browser preview · ";
+      e.append(lead, "Rides · Credits");
+    }
     if (!e.innerText.trim() && !e.querySelector("input")) e.append("Something to say about this ride");
     const r = e.getBoundingClientRect(), c = getComputedStyle(e);
     if (r.width >= innerWidth * 0.98 && r.height >= innerHeight * 0.98
@@ -223,6 +231,14 @@ class Run:
             ctx.route("**/ocw-junction.js", lambda r: r.fulfill(status=200, content_type="text/javascript", body=""))
         pg = ctx.new_page()
         self.said = []
+        # A failed timer can make an otherwise valid layout check pass with
+        # some controls no longer updating. Report it once per page, including
+        # errors delivered while the context closes. The deliberate panic
+        # message in all_on is a console message only.
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)[:300]))
+        pg.on("close", lambda _: self.check(f"{engine} {screen}: no uncaught page error",
+                                           not errors, errors[:1]))
         pg.on("console", lambda m: self.said.append(m.text[:300]))
         q = "route=hills&bots=2&gpu=webgl2&quality=low&touch=" + ("on" if touch else "auto")
         pg.goto(f"{self.root}?{q}&safe-insets=" + ",".join(map(str, insets)))
