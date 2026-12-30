@@ -55,6 +55,7 @@ use crate::road_material::{RoadMaterial, RoadMaterials};
 use crate::see_through::{SeeThroughMaterial, see_through};
 use crate::tunnel_cut::TunnelCut;
 use crate::turns::{Turn, Turns};
+use crate::water::edges;
 
 /// Tiles kept around the rider (radius in tiles; 2 = 5 × 5).
 pub const STREAM_RADIUS: i32 = 2;
@@ -362,6 +363,7 @@ impl Plugin for PackagePlugin {
                     load_neighbours,
                     stream_tiles,
                     upload_tiles,
+                    edges::finish,
                     crate::ground_slopes::mend_slopes,
                     crate::far_terrain::update_far_terrain,
                     crate::far_terrain::hide_far_under_near,
@@ -978,15 +980,45 @@ pub fn tile_splat(
     cells: u32,
     mix: &crate::ground::ClassMix,
 ) -> Splat {
+    tile_splat_on(pkg, key, cells, mix, None)
+}
+
+// Use the same ground classes for both the close material weights
+// and the distant colour map. Only a multi-tile source can supply a
+// neighbour here. A fitted bed always stops short of the border.
+fn tile_splat_on(
+    pkg: &WorldPackage,
+    key: TileKey,
+    cells: u32,
+    mix: &crate::ground::ClassMix,
+    ground: Option<&LandUseTile>,
+) -> Splat {
+    let adjacent = [const { std::cell::OnceCell::new() }; 9];
     let n = i64::from(cells);
     let class = |c: i64, r: i64| {
         let (dx, dz) = (c.div_euclid(n), r.div_euclid(n));
+        let i = (r.rem_euclid(n) * n + c.rem_euclid(n)) as usize;
+        if dx == 0
+            && dz == 0
+            && let Some(local) = ground
+        {
+            return Some(local.classes[i]);
+        }
         let k = TileKey {
             x: key.x + dx as i32,
             z: key.z + dz as i32,
         };
         let (lu, kc) = tile_landuse(pkg, k)?;
-        (kc == cells).then(|| lu.classes[(r.rem_euclid(n) * n + c.rem_euclid(n)) as usize])
+        if kc != cells {
+            return None;
+        }
+        let raw = lu.classes[i];
+        if ground.is_none() || raw != LandClass::Water {
+            return Some(raw);
+        }
+        let other = adjacent[((dz + 1) * 3 + dx + 1) as usize]
+            .get_or_init(|| crate::water::detail::bank_colours(pkg, k, None, lu, cells));
+        Some(other.as_ref().unwrap_or(lu).classes[i])
     };
     // The alpine ground above the region's tree line (v6.58).
     let tree_line = ocw_world::flora::FloraRegion::at(pkg.origin.0, pkg.origin.1).tree_line_m();
@@ -1902,12 +1934,11 @@ pub fn build_tile_meshes_with(
     look: &TileLook,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
 ) -> Option<TileMeshes> {
-    build_with_water(pkg, key, keep, look, junctions, WaterPass::Ride)
+    build_with_water(pkg, key, keep, look, junctions, WaterPass::Ride(None))
 }
 
-#[derive(Clone, Copy)]
-enum WaterPass {
-    Ride,
+enum WaterPass<'a> {
+    Ride(Option<&'a mut Vec<edges::Edge>>),
     #[cfg(not(target_arch = "wasm32"))]
     Inspect,
 }
@@ -1937,7 +1968,7 @@ fn build_with_water(
     keep: Keep,
     look: &TileLook,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
-    water: WaterPass,
+    water: WaterPass<'_>,
 ) -> Option<TileMeshes> {
     crate::turns::at_once(async {
         let turn = Turn::none();
@@ -1950,6 +1981,7 @@ fn build_with_water(
 pub(crate) struct TileRoadPart {
     roads: crate::road_mesh::RoadMeshes,
     ribbons: MeshArrays,
+    stream_joins: Vec<crate::water::Join>,
     detail: Option<std::sync::Arc<ocw_world::water_detail::WaterTile>>,
     walls: MeshArrays,
     terrain: MeshArrays,
@@ -1970,7 +2002,7 @@ async fn tile_road_part(
     look: &TileLook,
     junctions: Option<&crate::junction_mesh::PackageJunctions>,
     turn: &Turn,
-    water: WaterPass,
+    water: WaterPass<'_>,
 ) -> Option<TileRoadPart> {
     let tile = pkg.tiles.get(&key)?;
     let near = crate::bridges::bridges_near(pkg, key);
@@ -1982,20 +2014,29 @@ async fn tile_road_part(
     turn.pause().await;
     let detail = crate::water::detail::active(pkg, key, keep, &terrain);
     let ground = |x: f64, z: f64| pkg.surface_height(x, z);
-    let ribbons = match water {
-        WaterPass::Ride => {
-            let mut m = crate::water::draped_arrays(pkg, key, keep, &ground, detail.as_deref());
+    let (ribbons, stream_joins) = match water {
+        WaterPass::Ride(pending) => {
+            let (mut m, joins) = crate::water::draped_with_joins(
+                pkg,
+                key,
+                keep,
+                &ground,
+                detail.as_deref(),
+                pending.map(|edges| (&roads.roads, edges)),
+            );
             turn.pause().await;
-            if !m.indices.is_empty() {
-                crate::water::under_roads(&mut m, &roads.roads);
+            if !m.indices.is_empty() && !roads.roads.indices.is_empty() {
+                crate::water::fit_crossings(&mut m, &roads.roads, Some(pkg));
+                crate::water::fade_ends(&mut m, pkg, key);
                 turn.pause().await;
             }
-            m
+            (m, joins)
         }
         #[cfg(not(target_arch = "wasm32"))]
-        WaterPass::Inspect => {
-            crate::water::ribbon_arrays_except(pkg, key, keep, &ground, detail.as_deref())
-        }
+        WaterPass::Inspect => (
+            crate::water::ribbon_arrays_except(pkg, key, keep, &ground, detail.as_deref()),
+            Vec::new(),
+        ),
     };
     let walls = {
         use ocw_world::looks::wall_look::{Stand, WallLooks};
@@ -2021,6 +2062,7 @@ async fn tile_road_part(
     Some(TileRoadPart {
         roads,
         ribbons,
+        stream_joins,
         detail,
         walls,
         terrain,
@@ -2042,6 +2084,7 @@ async fn build_tile_on_roads(
     let TileRoadPart {
         roads,
         mut ribbons,
+        stream_joins,
         detail,
         walls,
         mut terrain,
@@ -2086,7 +2129,13 @@ async fn build_tile_on_roads(
     // The slope texture needs the regular grid. Everything standing on
     // the banks below must instead follow the finished bed.
     if let Some(patch) = &detail {
-        crate::water::detail::apply(patch, pkg.samples as usize, &mut terrain, &mut ribbons);
+        crate::water::detail::apply(
+            patch,
+            pkg.samples as usize,
+            &mut terrain,
+            &mut ribbons,
+            &stream_joins,
+        );
         turn.pause().await;
     }
     // The plants, the fields' stands and the obstacles stand on the ground
@@ -2143,14 +2192,15 @@ async fn build_tile_on_roads(
     let ground_detail =
         crate::ground_detail::tile_detail(pkg, key, keep, &terrain, &solid, look.season.clone());
     turn.pause().await;
-    let colour_map = lu.map(|(lu, cells)| {
-        let banks = detail
-            .as_deref()
-            .and_then(|w| crate::water::detail::bank_colours(w, pkg.samples - 1, lu, cells));
+    let banks = lu.and_then(|(lu, cells)| {
+        crate::water::detail::bank_colours(pkg, key, detail.as_deref(), lu, cells)
+    });
+    let ground_classes = lu.map(|(lu, cells)| (banks.as_ref().unwrap_or(lu), cells));
+    let colour_map = ground_classes.map(|(ground, cells)| {
         colour_map_seasonal(
             pkg,
             tile,
-            banks.as_ref().unwrap_or(lu),
+            ground,
             cells,
             look.palette.as_deref(),
             satellite.as_ref(),
@@ -2169,14 +2219,16 @@ async fn build_tile_on_roads(
             look.season.as_deref(),
         ),
         colour_map,
-        splat: lu.filter(|_| look.textured()).map(|(_, cells)| {
-            let mix = look
-                .mix
-                .as_deref()
-                .copied()
-                .unwrap_or_else(crate::ground::default_mix);
-            tile_splat(pkg, key, cells, &mix)
-        }),
+        splat: ground_classes
+            .filter(|_| look.textured())
+            .map(|(ground, cells)| {
+                let mix = look
+                    .mix
+                    .as_deref()
+                    .copied()
+                    .unwrap_or_else(crate::ground::default_mix);
+                tile_splat_on(pkg, key, cells, &mix, Some(ground))
+            }),
         slopes,
         roads: roads.roads,
         overlays: roads.overlays,
@@ -2266,7 +2318,7 @@ pub(crate) struct TileStreamer {
     /// Since the last jump (the start is one) the tiles around the rider
     /// were not all there yet ([`GroundMissing`]).
     arriving: bool,
-    ready: VecDeque<(TileId, TileMeshes)>,
+    ready: VecDeque<(TileId, BuiltTile)>,
     /// World set generation the loaded tiles were clipped for.
     generation: u64,
     /// The rider's position in the last frame (jump detection).
@@ -2659,6 +2711,7 @@ pub(crate) type JumpJunctions = Arc<OnceLock<Option<crate::junction_mesh::Packag
 
 struct BuiltTile {
     meshes: TileMeshes,
+    pending: Vec<edges::Edge>,
     /// Keep the build estimate used by the memory guard. A smaller
     /// upload still needs room for the original arrays during the build.
     build_bytes: u64,
@@ -2681,13 +2734,16 @@ fn build_task(
     // Lean builds already pack each part as soon as it is ready.
     let pack_on_worker = !cfg!(target_arch = "wasm32") && turns.is_none() && !look.lean;
     AsyncComputeTaskPool::get().spawn(async move {
-        let mut meshes = build_tile(&set, id, &look, &turn, junctions).await?;
-        let build_bytes = tile_bytes(&meshes);
+        let mut pending = Vec::new();
+        let mut meshes =
+            build_with_edges(&set, id, &look, &turn, junctions, Some(&mut pending)).await?;
+        let build_bytes = tile_bytes(&meshes) + pending.iter().map(edges::Edge::bytes).sum::<u64>();
         if pack_on_worker {
             meshes.pack();
         }
         Some(BuiltTile {
             meshes,
+            pending,
             build_bytes,
         })
     })
@@ -2696,10 +2752,21 @@ fn build_task(
 /// The meshes of a tile of the world set.
 pub(crate) async fn build_tile(
     set: &WorldSet,
+    id: TileId,
+    look: &TileLook,
+    turn: &Turn,
+    batch: Option<JumpJunctions>,
+) -> Option<TileMeshes> {
+    build_with_edges(set, id, look, turn, batch, None).await
+}
+
+async fn build_with_edges(
+    set: &WorldSet,
     (i, key): TileId,
     look: &TileLook,
     turn: &Turn,
     batch: Option<JumpJunctions>,
+    pending: Option<&mut Vec<edges::Edge>>,
 ) -> Option<TileMeshes> {
     let pkg = set.members()[i].package()?.clone();
     turn.pause().await;
@@ -2719,7 +2786,7 @@ pub(crate) async fn build_tile(
             look,
             junctions.as_ref(),
             turn,
-            WaterPass::Ride,
+            WaterPass::Ride(pending),
         )
         .await
     };
@@ -3074,9 +3141,9 @@ pub(crate) fn stream_tiles(
         let mut done = Vec::new();
         for id in urgent {
             if let Some(task) = streamer.building.remove(&id)
-                && let Some(BuiltTile { meshes, .. }) = block_on(task)
+                && let Some(built) = block_on(task)
             {
-                done.push((id, meshes));
+                done.push((id, built));
             }
         }
         streamer
@@ -3113,16 +3180,13 @@ pub(crate) fn stream_tiles(
             continue;
         };
         streamer.building.remove(&id);
-        if let Some(BuiltTile {
-            meshes,
-            build_bytes,
-        }) = result
-        {
+        if let Some(built) = result {
+            let build_bytes = built.build_bytes;
             streamer.tile_cost = match streamer.tile_cost {
                 0 => build_bytes,
                 c => (c * 3 + build_bytes) / 4,
             };
-            streamer.ready.push_back((id, meshes));
+            streamer.ready.push_back((id, built));
         }
     }
     TILE_BUILD_BYTES.store(
@@ -3338,9 +3402,10 @@ pub(crate) fn upload_tiles(
         {
             return;
         }
-        let Some((id, mut t)) = streamer.ready.remove(next) else {
+        let Some((id, built)) = streamer.ready.remove(next) else {
             return;
         };
+        let mut t = built.meshes;
         if no_far_plants {
             for chunk in &mut t.plants.chunks {
                 chunk.far = crate::tree_path::TreeArrays::default();
@@ -3384,6 +3449,7 @@ pub(crate) fn upload_tiles(
         // Spawned when the commands are applied: gone again if a world
         // switch came in between (`late`).
         if let Some(&e) = streamer.loaded.get(&id) {
+            edges::attach(&mut commands, e, id.0, built.pending);
             crate::late::despawn_if_stale(&mut commands, scene, "tile", e);
         }
         if let Some(b) = budget.as_deref_mut() {
@@ -4495,6 +4561,53 @@ mod tests {
     }
 
     #[test]
+    fn stream_water_does_not_paint_a_strip_between_textured_tiles() {
+        use ocw_world::water_lines::{WaterLine, WaterLines};
+        let mut p = package();
+        let keys = [0, 1].map(|x| TileKey { x, z: 0 });
+        for key in keys {
+            p.tiles.insert(
+                key,
+                Tile {
+                    key,
+                    heights: vec![400.; 121],
+                    roads: vec![],
+                },
+            );
+        }
+        let mut lu = LandUseTile {
+            classes: vec![LandClass::Meadow; 400],
+            water: vec![],
+        };
+        lu.classes[80..120].fill(LandClass::Water);
+        p.landuse = Some(ocw_world::landuse::LandUse {
+            cells: 20,
+            tiles: keys.map(|k| (k, lu.clone())).into(),
+        });
+        let line = WaterLine {
+            width_m: 2.,
+            points: [5., 97., 103., 195.].map(|x| [x, 395., 25., 2.]).into(),
+        };
+        p.look.water_lines = Some(WaterLines::from_lines(&[line], 100.));
+        let look = TileLook {
+            palette: Some(LandClass::ALL.iter().map(|&c| land_colour(c)).collect()),
+            ..default()
+        };
+        let [west, east] = keys.map(|k| build_tile_meshes_look(&p, k, None, &look).unwrap());
+        let edge = |tile: &TileMeshes, c| tile.splat.as_ref().unwrap().a[5 * 21 + c];
+        let west = edge(&west, 20usize);
+        assert_eq!(west, edge(&east, 0));
+        assert_eq!(
+            west[crate::ground::MEADOW],
+            if crate::water::detail::banks_enabled() {
+                255
+            } else {
+                0
+            }
+        );
+    }
+
+    #[test]
     fn detailed_water_and_its_bed_replace_both_fallbacks_together() {
         use ocw_world::water_detail::{Cell, Face, Surface, Vertex, WaterTile};
         use ocw_world::water_lines::{WaterLine, WaterLines};
@@ -4553,8 +4666,13 @@ mod tests {
         // One six-index grid cell and the ribbon out, four new triangles
         // in each mesh. The road strip stays unchanged.
         assert_eq!(m.terrain.indices.len(), old.terrain.indices.len() + 6);
+        let ribbon_kind = if crate::water::detail::banks_enabled() {
+            crate::water::KIND_DRAPED
+        } else {
+            crate::water::KIND_RIVER
+        };
         let ribbon = (old.water.indices.iter())
-            .filter(|&&i| old.water.uvs[i as usize][1] == crate::water::KIND_RIVER)
+            .filter(|&&i| old.water.uvs[i as usize][1] == ribbon_kind)
             .count();
         assert!(ribbon >= 12);
         assert_eq!(
@@ -5018,6 +5136,196 @@ mod tests {
         });
         assert_eq!(drawn_slopes(&app, 1).0, Some(slopes_of(&both, 1)));
         assert_eq!(tile(&app), before, "only its texture is new");
+    }
+
+    #[test]
+    fn a_stream_finishes_on_late_ground_without_rebuilding_its_tile() {
+        use ocw_world::water_lines::{WaterLine, WaterLines};
+        let [west, east] = [0, 1].map(|x| TileKey { x, z: 0 });
+        let mut both = bumpy_row(0..2);
+        // The west tile draws through the midpoint of the repeated span.
+        let points = [91., 97., 102., 107., 112.].map(|x| [x, -3. - x * 0.01, 32., 2.]);
+        both.look.water_lines = Some(WaterLines::from_lines(
+            &[WaterLine {
+                width_m: 2.,
+                points: points.into(),
+            }],
+            100.,
+        ));
+        let mut first = both.clone();
+        first.tiles.remove(&east);
+        first.look.water_lines.as_mut().unwrap().tiles.remove(&east);
+        let mut app = stream_app(first);
+        until(&mut app, "west tile", |app| {
+            app.world().resource::<TileStreamer>().loaded.len() == 1
+        });
+        let west_tile = |app: &App| app.world().resource::<TileStreamer>().loaded[&(0, west)];
+        let before = west_tile(&app);
+        let pending = app
+            .world()
+            .get::<Children>(before)
+            .unwrap()
+            .iter()
+            .find(|&e| app.world().get::<edges::Waiting>(e).is_some())
+            .expect("the part on the missing ground");
+        assert!(app.world().get::<Mesh3d>(pending).is_none());
+        let both = Arc::new(both);
+        {
+            let mut world = app.world_mut().resource_mut::<PackageWorld>();
+            Arc::make_mut(&mut world.set).update_tiles(0, both.clone());
+        }
+        until(&mut app, "water on the late ground", |app| {
+            app.world().get::<Mesh3d>(pending).is_some()
+        });
+        assert_eq!(west_tile(&app), before);
+        assert!(app.world().get::<edges::Waiting>(pending).is_none());
+        let mesh = app.world().get::<Mesh3d>(pending).unwrap();
+        let meshes = app.world().resource::<Assets<Mesh>>();
+        let m = meshes.get(&mesh.0).unwrap();
+        let p = m
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .unwrap()
+            .as_float3()
+            .unwrap();
+        assert!(p.iter().any(|p| p[0] == 104.5));
+        for &[x, y, z] in p {
+            assert!((100.0..=104.5).contains(&x));
+            let h = both.surface_height(x.into(), z.into()).unwrap() as f32;
+            assert!(
+                (y - h - crate::water::RIBBON_LIFT_M).abs() < 0.001,
+                "{x} {y} {z} above {h}"
+            );
+        }
+        let id = mesh.0.id();
+        app.update();
+        assert_eq!(app.world().get::<Mesh3d>(pending).unwrap().0.id(), id);
+    }
+
+    #[test]
+    fn a_stream_starting_on_its_own_side_stays_visible_until_the_neighbour_is_drawn() {
+        use ocw_world::water_lines::{WaterLine, WaterLines};
+        let [west, east] = [0, 1].map(|x| TileKey { x, z: 0 });
+        for repeated in [false, true] {
+            let mut both = bumpy_row(0..2);
+            // The stream starts at x=99 or comes from the east over
+            // the same point. Before the east arrives they look alike.
+            let points = [104., 99., 94., 89.].map(|x| [x, -3. + x * 0.01, 32., 2.]);
+            both.look.water_lines = Some(WaterLines::from_lines(
+                &[WaterLine {
+                    width_m: 2.,
+                    points: points[usize::from(!repeated)..].to_vec(),
+                }],
+                100.,
+            ));
+            let mut first = both.clone();
+            first.tiles.remove(&east);
+            first.look.water_lines.as_mut().unwrap().tiles.remove(&east);
+            let mut app = stream_app(first);
+            until(&mut app, "west tile", |app| {
+                app.world()
+                    .resource::<TileStreamer>()
+                    .loaded
+                    .contains_key(&(0, west))
+            });
+            let parent = app.world().resource::<TileStreamer>().loaded[&(0, west)];
+            let spring = app
+                .world()
+                .get::<Children>(parent)
+                .unwrap()
+                .iter()
+                .find(|&e| app.world().get::<edges::Waiting>(e).is_some())
+                .unwrap();
+            assert!(app.world().get::<Mesh3d>(spring).is_some());
+            {
+                let mut world = app.world_mut().resource_mut::<PackageWorld>();
+                Arc::make_mut(&mut world.set).update_tiles(0, Arc::new(both));
+            }
+            until(&mut app, "both halves of the stream", |app| {
+                let east_drawn = app
+                    .world()
+                    .resource::<TileStreamer>()
+                    .loaded
+                    .contains_key(&(0, east));
+                if !east_drawn {
+                    assert!(app.world().get::<Mesh3d>(spring).is_some());
+                }
+                east_drawn
+            });
+            app.update();
+            assert_eq!(app.world().get::<Mesh3d>(spring).is_none(), repeated);
+            assert_eq!(
+                app.world().get::<edges::Waiting>(spring).is_some(),
+                repeated
+            );
+        }
+    }
+
+    #[test]
+    fn a_stream_keeps_the_first_span_when_the_previous_tile_goes_and_returns() {
+        use ocw_world::water_lines::{WaterLine, WaterLines};
+        let [west, east] = [0, 1].map(|x| (0, TileKey { x, z: 0 }));
+        for x in [99.9, 100.1] {
+            // The first point on the east tile can be on either side
+            // of x = 100. The west tile normally supplies the first
+            // half, even the part on the east side of the border.
+            let mut pkg = bumpy_row(0..3);
+            let points = [-5., 0., 5., 10.].map(|d| [x + d, -3. - d * 0.01, 32., 2.]);
+            pkg.look.water_lines = Some(WaterLines::from_lines(
+                &[WaterLine {
+                    width_m: 2.,
+                    points: points.into(),
+                }],
+                100.,
+            ));
+            let mut app = stream_app(pkg);
+            app.insert_resource(StreamRadius(1))
+                .insert_resource(TileBuildPace {
+                    keep_margin: 0,
+                    ..default()
+                });
+            ride_to(&mut app, 150.);
+            let loaded = |app: &App, id| {
+                app.world()
+                    .resource::<TileStreamer>()
+                    .loaded
+                    .get(&id)
+                    .copied()
+            };
+            until(&mut app, "both tiles", |app| {
+                loaded(app, west).is_some() && loaded(app, east).is_some()
+            });
+            let parent = loaded(&app, east).unwrap();
+            let half = app
+                .world()
+                .get::<Children>(parent)
+                .unwrap()
+                .iter()
+                .find(|&e| app.world().get::<edges::Waiting>(e).is_some())
+                .unwrap();
+            assert!(app.world().get::<Mesh3d>(half).is_none());
+            for visible in [true, false, true, false] {
+                ride_to(&mut app, if visible { 250. } else { 150. });
+                until(&mut app, "west tile changes", |app| {
+                    loaded(app, west).is_none() == visible
+                });
+                assert_eq!(loaded(&app, east), Some(parent));
+                let mesh = app.world().get::<Mesh3d>(half);
+                assert_eq!(mesh.is_some(), visible);
+                if let Some(mesh) = mesh {
+                    let meshes = app.world().resource::<Assets<Mesh>>();
+                    let m = meshes.get(&mesh.0).unwrap();
+                    let p = m
+                        .attribute(Mesh::ATTRIBUTE_POSITION)
+                        .unwrap()
+                        .as_float3()
+                        .unwrap();
+                    let xs = || m.indices().unwrap().iter().map(|j| p[j][0]);
+                    assert!(xs().all(|v| (100. ..=x + 2.501).contains(&v)));
+                    assert!(xs().any(|v| (v - x.max(100.)).abs() < 0.001));
+                    assert!(xs().any(|v| (v - (x + 2.5)).abs() < 0.001));
+                }
+            }
+        }
     }
 
     /// A phone builds only the rider's own tile at once; at a tile's edge or

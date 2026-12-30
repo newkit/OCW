@@ -12,10 +12,11 @@
 //!   surface fading out at the shore, so land and water meet softly.
 //!   No textures: the same in WebGPU, WebGL 2 and the Quest.
 //! - **Vertex data:** `uv = (depth m, kind)` ([`KIND_POND`], [`KIND_LAKE`],
-//!   [`KIND_RIVER`], [`KIND_STREAM`], [`KIND_SEA`]); the grid water of the land use (lakes, riverbank
+//!   [`KIND_RIVER`], [`KIND_STREAM`], [`KIND_DRAPED`], [`KIND_SEA`]).
+//!   This covers the grid water of the land use (lakes, riverbank
 //!   areas, the sea: `package::water_arrays`) and the ribbons
-//!   ([`ribbon_arrays`]). A tile with a detailed stream also has
-//!   `uv_b` for downstream velocity in local m/s. All other water on
+//!   ([`ribbon_arrays`]). A tile with a current also has `uv_b` for
+//!   downstream velocity in local m/s. All other water on
 //!   the tile gets the zero vector.
 //! - **Ribbons:** each river or stream of the tile as a strip of its width
 //!   along its points: across it three vertices (bank, middle, bank), the
@@ -46,7 +47,9 @@ use crate::world_globals::{WithGlobals, WorldGlobals};
 mod crossings;
 pub(crate) mod detail;
 mod drape;
+pub(crate) mod edges;
 pub use crossings::under_roads;
+pub(crate) use crossings::{fade_ends, fit_crossings};
 
 /// The water's material: standard PBR with the water shader.
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<WaterExtension>>;
@@ -55,9 +58,12 @@ pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WithGlobals<WaterExt
 pub const KIND_POND: f32 = -1.0;
 pub const KIND_LAKE: f32 = 0.0;
 pub const KIND_RIVER: f32 = 1.0;
-/// A fitted channel. Interpolates down to KIND_RIVER at each
-/// draped join, inside the shader's river band (0.5 to 1.5).
+/// A stream with a fitted bed. Both kinds of stream use the same
+/// shallow-water material, inside the shader's river band (0.5 to 1.5).
 pub const KIND_STREAM: f32 = 1.25;
+/// A narrow stream following the ground. The last fitted row meets
+/// this value exactly, including where the velocity is zero.
+pub const KIND_DRAPED: f32 = 1.375;
 pub const KIND_SEA: f32 = 2.0;
 
 /// A ribbon lies this far above the drawn ground where the ground is above
@@ -66,6 +72,12 @@ pub const RIBBON_LIFT_M: f32 = 0.08;
 /// The depth of a stream's water in the middle of its ribbon (m; the
 /// colour and the softness of its banks).
 pub const STREAM_DEPTH_M: f32 = 0.35;
+/// The shader fades out completely at this depth.
+const BANK_DEPTH_M: f32 = -0.02;
+
+fn stream_depth(across: f32) -> f32 {
+    BANK_DEPTH_M + (STREAM_DEPTH_M - BANK_DEPTH_M) * across
+}
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct WaterExtension {
@@ -276,10 +288,49 @@ pub fn draped_arrays(
     ground: &dyn Fn(f64, f64) -> Option<f64>,
     detail: Option<&ocw_world::water_detail::WaterTile>,
 ) -> MeshArrays {
-    let (mut wide, streams) = ribbon_parts(pkg, key, keep, ground, detail, true);
+    draped_with_joins(pkg, key, keep, ground, detail, None).0
+}
+
+/// The ends of a fitted reach must match the neighbouring ribbon even
+/// after clipping to terrain faces. Keep the cross sections only until
+/// both meshes are built. Positions use the same frame as the ribbon.
+pub(crate) struct Join {
+    row: u32,
+    centre: Vec2,
+    half: f32,
+    velocity: Vec2,
+}
+
+#[derive(Default)]
+struct Ribbons {
+    wide: MeshArrays,
+    streams: MeshArrays,
+    joins: Vec<Join>,
+    // First row of the first and last spans of each stream.
+    borders: Vec<u32>,
+    // The part normally supplied by a neighbouring tile.
+    halves: Vec<edges::HalfSpan>,
+}
+
+pub(crate) fn draped_with_joins(
+    pkg: &WorldPackage,
+    key: TileKey,
+    keep: Keep,
+    ground: &dyn Fn(f64, f64) -> Option<f64>,
+    detail: Option<&ocw_world::water_detail::WaterTile>,
+    pending: Option<(&MeshArrays, &mut Vec<edges::Edge>)>,
+) -> (MeshArrays, Vec<Join>) {
+    let Ribbons {
+        mut wide,
+        streams,
+        joins,
+        borders,
+        mut halves,
+    } = ribbon_parts(pkg, key, keep, ground, detail, true);
     let grid = drape::Grid {
         origin: key.origin(f64::from(pkg.tile_size_m)),
         spacing: pkg.spacing_m(),
+        cells: f64::from(pkg.samples - 1),
     };
     // The tile's last row belongs to its neighbour, which a streamed tile
     // does not know: its own ground reaches there as well.
@@ -295,8 +346,38 @@ pub fn draped_arrays(
                 .flatten()
         })
     };
-    wide.append(drape::drape(&streams, grid, &own));
-    wide
+    let mut surface = drape::drape(&streams, grid, &own, &joins, &borders);
+    halves.retain(|span| {
+        let known = pkg.tiles.contains_key(&span.key);
+        if !known && pending.is_some() {
+            return true;
+        }
+        // A caller can supply ground separately from the line data.
+        // If both lines are present they already meet at the midpoint.
+        // Only a streamed mesh needs a spare half for a later unload.
+        if span.repeated(pkg) {
+            return pending.is_some();
+        }
+        let mut half = span.drape(&streams, grid, &own);
+        if !known {
+            span.keep_own_ground(&mut half, pkg);
+        }
+        append(&mut surface, half);
+        false
+    });
+    if let Some((roads, pending)) = pending {
+        edges::separate(pkg, key, &mut surface, pending);
+        for span in halves {
+            if let Some(edge) = span.wait(&streams, grid, &own) {
+                pending.push(edge);
+            }
+        }
+        for edge in pending {
+            edge.keep_roads(roads);
+        }
+    }
+    append(&mut wide, surface);
+    (wide, joins)
 }
 
 pub(crate) fn ribbon_arrays_except(
@@ -306,9 +387,36 @@ pub(crate) fn ribbon_arrays_except(
     ground: &dyn Fn(f64, f64) -> Option<f64>,
     detail: Option<&ocw_world::water_detail::WaterTile>,
 ) -> MeshArrays {
-    let (mut wide, streams) = ribbon_parts(pkg, key, keep, ground, detail, false);
+    let Ribbons {
+        mut wide, streams, ..
+    } = ribbon_parts(pkg, key, keep, ground, detail, false);
     wide.append(streams);
     wide
+}
+
+/// WATR is ordered downstream, but the terrain can have been moved
+/// since the line was made. Animate only a falling profile. Use the
+/// same slope, width and speed limits as the fitted channel.
+fn stream_current(points: &[[f32; 4]], row: usize) -> Vec2 {
+    let a = points[row.saturating_sub(1)];
+    let p = points[row];
+    let b = points[(row + 1).min(points.len() - 1)];
+    // Both adjoining legs must fall. An average across a dip can
+    // otherwise animate against the slope on one of them.
+    if (row > 0 && a[1] <= p[1]) || (row + 1 < points.len() && p[1] <= b[1]) {
+        return Vec2::ZERO;
+    }
+    let incoming = Vec2::new(p[0] - a[0], p[2] - a[2]);
+    let outgoing = Vec2::new(b[0] - p[0], b[2] - p[2]);
+    let dir = incoming + outgoing;
+    let len = dir.length();
+    if len < 0.01 || incoming.dot(dir) < 0. || outgoing.dot(dir) < 0. {
+        return Vec2::ZERO;
+    }
+    let slope = (a[1] - b[1]) / len;
+    let half_width = 0.5 * p[3].max(0.);
+    let speed = (0.12 + 3.5 * (slope * half_width).sqrt()).min(1.8);
+    dir * (speed / len)
 }
 
 /// The wide rivers and the streams; with `levels` the streams at their
@@ -320,8 +428,8 @@ fn ribbon_parts(
     ground: &dyn Fn(f64, f64) -> Option<f64>,
     detail: Option<&ocw_world::water_detail::WaterTile>,
     levels: bool,
-) -> (MeshArrays, MeshArrays) {
-    let mut parts = (MeshArrays::default(), MeshArrays::default());
+) -> Ribbons {
+    let mut parts = Ribbons::default();
     let Some(lines) = pkg
         .look
         .water_lines
@@ -331,15 +439,61 @@ fn ribbon_parts(
         return parts;
     };
     let areas = AreaWater::of(pkg, key, detail);
+    let mut through = Vec::new();
+    let mut mouths = Vec::new();
     for (line, l) in lines.iter().enumerate() {
         let n = l.points.len();
         if n < 2 {
             continue;
         }
         let wide = f64::from(l.width_m) >= 8.0;
-        let m = if wide { &mut parts.0 } else { &mut parts.1 };
+        let kind = if !wide && levels && detail::banks_enabled() {
+            KIND_DRAPED
+        } else {
+            KIND_RIVER
+        };
+        let m = if wide {
+            &mut parts.wide
+        } else {
+            &mut parts.streams
+        };
         let base = m.positions.len() as u32;
-        for row in ocw_world::water_lines::ribbon_rows(&l.points) {
+        let current = kind == KIND_DRAPED && currents_enabled();
+        let replaced = |j| detail.is_some_and(|t| t.replaced.contains(&[line as u32, j as u32]));
+        let mut rows = ocw_world::water_lines::ribbon_rows(&l.points);
+        let mut ends = if !wide && levels {
+            let ends = edges::match_ends(&l.points, &mut rows, pkg, key, &replaced, base as usize);
+            // An end can meet a late neighbour or touch a road. Keep
+            // the terrain cuts there so the two sides agree on heights
+            // and a short culvert fade cannot reach up a whole span.
+            parts.borders.push(base / 3);
+            if rows.len() > 2 {
+                parts.borders.push(base / 3 + rows.len() as u32 - 2);
+            }
+            ends
+        } else {
+            edges::Ends::default()
+        };
+        let end = rows.len() - 1;
+        for (j, row) in rows.into_iter().enumerate() {
+            let velocity = if !current || (j == 0 && ends.quiet_start) {
+                Vec2::ZERO
+            } else if j == end
+                && let Some(v) = ends.last_flow
+            {
+                v
+            } else {
+                stream_current(&l.points, j)
+            };
+            if !wide && levels && j > 0 && j + 1 < n && replaced(j - 1) != replaced(j) {
+                let [a, centre, b] = row.map(|[x, _, z]| Vec2::new(x, z));
+                parts.joins.push(Join {
+                    row: base / 3 + j as u32,
+                    centre,
+                    half: (b - a).length() * 0.5,
+                    velocity,
+                });
+            }
             for (i, [x, level, z]) in row.into_iter().enumerate() {
                 let across = if i == 1 { 1.0 } else { 0.0 };
                 let g = (wide || !levels)
@@ -349,18 +503,22 @@ fn ribbon_parts(
                 let y = g.map_or(level, |g| level.max(g + RIBBON_LIFT_M));
                 let depth = if wide {
                     // The water over the channel; 0 on the banks.
-                    g.map_or(1.0, |g| (level - g).max(0.0)) * across
+                    g.map_or(1.0, |g| (level - g).max(0.0)) * across + BANK_DEPTH_M * (1.0 - across)
                 } else {
-                    STREAM_DEPTH_M * across
+                    stream_depth(across)
                 };
                 m.positions.push([x, y, z]);
                 m.normals.push([0.0, 1.0, 0.0]);
                 m.colors.push([1.0; 4]);
-                m.uvs.push([depth - (1.0 - across) * 0.02, KIND_RIVER]);
+                m.uvs.push([depth, kind]);
+                if current {
+                    let speed = if i == 1 { velocity } else { velocity * 0.35 };
+                    m.uvs_b.push(speed.to_array());
+                }
             }
         }
-        for j in 0..n - 1 {
-            if detail.is_some_and(|t| t.replaced.contains(&[line as u32, j as u32])) {
+        for j in 0..end {
+            if replaced(j) {
                 continue;
             }
             if areas
@@ -376,14 +534,34 @@ fn ribbon_parts(
             if keep.is_some_and(|f| !f(mid)) {
                 continue;
             }
+            if j == 0
+                && let Some(head) = ends.start.take()
+            {
+                parts.halves.push(head);
+            }
+            if j + 1 == end
+                && let Some(tail) = ends.end.take()
+            {
+                parts.halves.push(tail);
+            }
             let r = base + 3 * j as u32;
             let q = r + 3;
+            if kind == KIND_DRAPED && lines.len() > 1 {
+                // A cut at the tile edge is a continuation, even on
+                // the last segment of the line stored by this tile.
+                if j + 1 == end && ends.last_flow.is_none() {
+                    mouths.push((base, q));
+                } else {
+                    through.push((base, r));
+                }
+            }
             // The bank-to-centre direction comes first so the front
             // faces point up (+y), independent of the flow direction.
             ribbon_quad(m, [r, r + 1, q + 1, q]);
             ribbon_quad(m, [r + 1, r + 2, q + 2, q + 1]);
         }
     }
+    edges::blend_mouths(&mut parts.streams, &through, &mut mouths);
     parts
 }
 
@@ -396,7 +574,7 @@ fn currents_enabled() -> bool {
     *ENABLED
 }
 
-/// Append two surfaces. The first detailed stream adds a flow attribute
+/// Append two surfaces. The first moving stream adds a flow attribute
 /// to the whole mesh, including any lake or old ribbon already present.
 pub fn append(a: &mut MeshArrays, mut b: MeshArrays) {
     if !a.uvs_b.is_empty() || !b.uvs_b.is_empty() {
@@ -410,6 +588,8 @@ pub fn append(a: &mut MeshArrays, mut b: MeshArrays) {
 mod tests {
     use super::*;
     use ocw_world::water_lines::{WaterLine, WaterLines};
+
+    mod streams;
 
     /// One flat 100 m tile at 400 m with these rivers.
     fn package(lines: Vec<WaterLine>) -> WorldPackage {

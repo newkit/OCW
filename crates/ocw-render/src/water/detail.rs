@@ -2,13 +2,16 @@
 //! through the detail leaves the original tile intact. The original grid
 //! vertices remain at the start of the terrain for height queries.
 
-use bevy::math::Vec3;
+use bevy::math::{Vec2, Vec3};
 use ocw_world::landuse::{LandClass, LandUseTile};
 use ocw_world::package::{TileKey, WorldPackage};
 use ocw_world::water_detail::{Surface, WaterTile};
 use std::sync::Arc;
 
-use super::{KIND_LAKE, KIND_POND, KIND_RIVER, KIND_STREAM, Keep, MeshArrays};
+use super::{
+    Join, KIND_DRAPED, KIND_LAKE, KIND_POND, KIND_RIVER, KIND_STREAM, Keep, MeshArrays,
+    stream_depth,
+};
 
 /// Keep the same bed and current for a native visual comparison.
 pub(crate) fn banks_enabled() -> bool {
@@ -18,58 +21,121 @@ pub(crate) fn banks_enabled() -> bool {
     *ENABLED
 }
 
-/// OCW's colour map paints water over entire land-use cells. A narrow
-/// fitted stream would leave a blue halo on the grass. Continue the
-/// nearest dry ground under it before filtering and making mip levels.
-/// Only the tint changes. The original areas, plants and classes stay
-/// in the tile for the fallback and for other users of the land use.
+/// A narrow stream has its own surface. The much wider, filtered water
+/// class underneath would show up as a blue stripe wherever a fitted
+/// channel ends. Restore only the ground tint, leaving the original land
+/// use, levels and geometry available to all the other tile users.
 pub(crate) fn bank_colours(
-    patch: &WaterTile,
-    n: u32,
+    pkg: &WorldPackage,
+    key: TileKey,
+    patch: Option<&WaterTile>,
     lu: &LandUseTile,
     cells: u32,
 ) -> Option<LandUseTile> {
-    if !banks_enabled() || cells < n || !cells.is_multiple_of(n) {
+    let n = pkg.samples.checked_sub(1)?;
+    let lines = pkg
+        .look
+        .water_lines
+        .as_ref()
+        .and_then(|w| w.tiles.get(&key));
+    if !banks_enabled()
+        || n == 0
+        || cells < n
+        || !cells.is_multiple_of(n)
+        || (patch.is_none() && lines.is_none())
+    {
         return None;
     }
     let scale = cells / n;
-    let mut dry = None;
-    for (&id, cell) in &patch.cells {
-        let (x, z) = (id % n, id / n);
-        if !cell.replace_area && !lu.water.is_empty() {
-            let i = (n + 1) * z + x;
+    let mut dry: Option<LandUseTile> = None;
+    let mut restore = |c: u32, r: u32, replace_area: bool| {
+        let k = (r * cells + c) as usize;
+        if lu.classes[k] != LandClass::Water
+            || dry
+                .as_ref()
+                .is_some_and(|map| map.classes[k] != LandClass::Water)
+        {
+            return;
+        }
+        // Keep any lake, sea or wide river which supplies its own surface.
+        if !replace_area && !lu.water.is_empty() {
+            let i = (n + 1) * (r / scale) + c / scale;
             if [i, i + 1, i + n + 1, i + n + 2]
                 .iter()
                 .all(|&j| lu.water_level(j).is_some())
             {
-                continue;
+                return;
             }
         }
-        for r in z * scale..(z + 1) * scale {
-            for c in x * scale..(x + 1) * scale {
-                let k = (r * cells + c) as usize;
-                if lu.classes[k] != LandClass::Water {
-                    continue;
+        let mut best = (u32::MAX, LandClass::Meadow);
+        for j in r.saturating_sub(2)..=(r + 2).min(cells - 1) {
+            for i in c.saturating_sub(2)..=(c + 2).min(cells - 1) {
+                let ground = lu.classes[(j * cells + i) as usize];
+                let d = i.abs_diff(c).pow(2) + j.abs_diff(r).pow(2);
+                if d < best.0 && ground != LandClass::Water {
+                    best = (d, ground);
                 }
-                let map = dry.get_or_insert_with(|| LandUseTile {
-                    classes: lu.classes.clone(),
-                    water: Vec::new(),
-                });
-                let mut best = (u32::MAX, LandClass::Meadow);
-                for j in r.saturating_sub(2)..=(r + 2).min(cells - 1) {
-                    for i in c.saturating_sub(2)..=(c + 2).min(cells - 1) {
-                        let ground = lu.classes[(j * cells + i) as usize];
-                        let d = i.abs_diff(c).pow(2) + j.abs_diff(r).pow(2);
-                        if d < best.0 && ground != LandClass::Water {
-                            best = (d, ground);
-                        }
-                    }
+            }
+        }
+        dry.get_or_insert_with(|| LandUseTile {
+            classes: lu.classes.clone(),
+            water: Vec::new(),
+        })
+        .classes[k] = best.1;
+    };
+    if let Some(patch) = patch {
+        for (&id, cell) in &patch.cells {
+            let (x, z) = (id % n, id / n);
+            for r in z * scale..(z + 1) * scale {
+                for c in x * scale..(x + 1) * scale {
+                    restore(c, r, cell.replace_area);
                 }
-                map.classes[k] = best.1;
             }
         }
     }
+    if let Some(lines) = lines {
+        stream_cells(pkg, key, lines, cells, |c, r| restore(c, r, false));
+    }
     dry
+}
+
+fn stream_cells(
+    pkg: &WorldPackage,
+    key: TileKey,
+    lines: &[ocw_world::water_lines::WaterLine],
+    cells: u32,
+    mut visit: impl FnMut(u32, u32),
+) {
+    // Mirror landuse::rasterise_pieces: it marks at least half the
+    // diagonal on either side. Visit only cells close to each span.
+    let step = pkg.tile_size_m / cells as f32;
+    let origin = Vec2::from(key.origin(f64::from(pkg.tile_size_m)).map(|x| x as f32));
+    let local = |p: [f32; 4]| (Vec2::new(p[0], p[2]) - origin) / step;
+    for l in lines.iter().filter(|l| l.width_m < 8.) {
+        let radius = (l.half_width() / step).max(0.71);
+        for w in l.points.windows(2) {
+            let (a, b) = (local(w[0]), local(w[1]));
+            let ab = b - a;
+            let len2 = ab.length_squared();
+            if len2 <= 0. || !len2.is_finite() {
+                continue;
+            }
+            let range = |a: f32, b: f32| {
+                let lo = (a.min(b) - radius) as u32;
+                let hi = ((a.max(b) + radius).ceil() as u32).min(cells);
+                lo..hi
+            };
+            for r in range(a.y, b.y) {
+                for c in range(a.x, b.x) {
+                    let p = Vec2::new(c as f32 + 0.5, r as f32 + 0.5);
+                    let t = ((p - a).dot(ab) / len2).clamp(0., 1.);
+                    if p.distance_squared(a + t * ab) <= radius * radius {
+                        visit(c, r);
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn active(
@@ -129,7 +195,83 @@ fn coarse(terrain: &MeshArrays, n: usize, x: f32, z: f32) -> f32 {
     }
 }
 
-pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water: &mut MeshArrays) {
+/// Ease from the original ribbon into a fitted bed over four metres.
+/// Follow the bed's own distance along the channel. Projecting on the
+/// last straight section cuts the outer bank off at a bend. Walk only
+/// connected faces so a nearby stream with the same stations is untouched.
+pub(super) fn transitions<'a>(
+    patch: &WaterTile,
+    joins: &'a [Join],
+    origin: Vec2,
+    cells: u32,
+) -> Vec<Option<(&'a Join, f32)>> {
+    if joins.is_empty() || !banks_enabled() {
+        return Vec::new();
+    }
+    const LENGTH: f32 = 4.;
+    const EPS: f32 = 0.01;
+    let step = patch.size_m / cells as f32;
+    // A vertex on a grid edge belongs to both cells. WDET rounds
+    // positions to 1/1024 m and the ride origin may be kilometres away.
+    let near = |x: f32| ((x - EPS) / step) as u32..=(((x + EPS) / step) as u32).min(cells - 1);
+    let faces = |p: Vec2| {
+        near(p.y)
+            .flat_map(move |z| near(p.x).filter_map(move |x| patch.cells.get(&(z * cells + x))))
+            .flat_map(|cell| &cell.faces)
+            .filter(|f| f.surface != Surface::Pond)
+    };
+    let point = |i: u32| {
+        let [x, _, z] = patch.vertices[i as usize].bed;
+        Vec2::new(x, z)
+    };
+    let mut weights = vec![None; patch.vertices.len()];
+    let mut pending = Vec::new();
+    for j in joins {
+        if j.half < EPS {
+            continue;
+        }
+        let centre = j.centre - origin;
+        let distance = |i| point(i).distance_squared(centre);
+        let Some(start) = faces(centre)
+            .filter(|f| f.surface == Surface::Stream)
+            .flat_map(|f| f.indices)
+            .filter(|&i| distance(i) < EPS * EPS)
+            .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+        else {
+            continue;
+        };
+        let station = patch.vertices[start as usize].station_m;
+        pending.push(start);
+        while let Some(i) = pending.pop() {
+            let v = patch.vertices[i as usize];
+            let along = (v.station_m - station).abs();
+            // The dry lip takes part. Below -1 m the ground is unchanged.
+            if v.shore_m <= -1. || along >= LENGTH {
+                continue;
+            }
+            let t = 1. - along / LENGTH;
+            let entry = &mut weights[i as usize];
+            if entry.is_some_and(|(_, w)| w >= t) {
+                continue;
+            }
+            *entry = Some((j, t));
+            for f in faces(point(i)) {
+                if f.indices.contains(&i) {
+                    pending.extend(f.indices);
+                }
+            }
+        }
+    }
+    weights
+}
+
+pub(crate) fn apply(
+    patch: &WaterTile,
+    n: usize,
+    terrain: &mut MeshArrays,
+    water: &mut MeshArrays,
+    joins: &[Join],
+) {
     // All original indices still name grid corners, in sixes per cell.
     // Both streams of cells are in row order. Walk them once.
     let mut cells = patch.cells.keys().copied().peekable();
@@ -149,15 +291,16 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
     terrain.indices.truncate(dst);
     let base = terrain.positions.len() as u32;
     let [ox, _, oz] = terrain.positions[0];
+    let ends = transitions(patch, joins, Vec2::new(ox, oz), (n - 1) as u32);
     let step = patch.size_m / (n - 1) as f32;
     let mut normals = vec![Vec3::ZERO; patch.vertices.len()];
     let mut wet = vec![u32::MAX; patch.vertices.len()];
     let banks = banks_enabled();
-    let flow = !patch.replaced.is_empty() && super::currents_enabled();
+    let flow = !water.uvs_b.is_empty() || (!patch.replaced.is_empty() && super::currents_enabled());
     if flow {
         water.uvs_b.resize(water.positions.len(), [0.; 2]);
     }
-    for v in &patch.vertices {
+    for (j, v) in patch.vertices.iter().enumerate() {
         let [x, h, z] = v.bed;
         let far = coarse(terrain, n, x / step, z / step);
         terrain.positions.push([ox + x, h, oz + z]);
@@ -166,11 +309,16 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
         // The signed distance interpolates across the shore at 1.
         // Original ground has 0 in this slot. The dry corners are
         // negative so the effect ends before the unchanged grid.
-        let shore = if banks {
+        let mut shore = if banks {
             1. + v.shore_m.clamp(-step, 2.)
         } else {
             0.
         };
+        if shore > 0.
+            && let Some(&Some((_, t))) = ends.get(j)
+        {
+            shore *= 1. - t;
+        }
         terrain.uvs_b.push([far - h, shore]);
     }
     for f in patch.cells.values().flat_map(|c| &c.faces) {
@@ -181,13 +329,13 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
         let kind = match f.surface {
             Surface::Bank => None,
             Surface::Pond => Some(if banks { KIND_POND } else { KIND_LAKE }),
-            Surface::Stream => Some(KIND_RIVER),
+            Surface::Stream => Some(if banks { KIND_STREAM } else { KIND_RIVER }),
         };
         for i in f.indices {
             terrain.indices.push(base + i);
             let j = i as usize;
             normals[j] += normal;
-            let Some(kind) = kind else {
+            let Some(mut kind) = kind else {
                 continue;
             };
             if wet[j] == u32::MAX {
@@ -199,22 +347,28 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
                 water.colors.push([1.; 4]);
                 // At a draped join the bed is slightly below the wet
                 // edge. Fade it like the adjoining zero-depth bank.
-                let depth = if f.surface == Surface::Stream {
-                    (v.level - h).min(0.37 * v.shore_m - 0.02)
+                let mut depth = if f.surface == Surface::Stream {
+                    (v.level - h).min(stream_depth(v.shore_m))
                 } else {
                     v.level - h
                 };
-                // Keep the draped end row exactly like the old ribbon.
-                // Its zero velocity is in the tile even with motion off.
-                let kind = if banks && f.surface == Surface::Stream && v.flow != [0.; 2] {
-                    KIND_STREAM
-                } else {
-                    kind
-                };
+                // Match the ribbon at every point across the section,
+                // including a stream wider than two metres. The bank
+                // tapers into the wet gravel drawn on the ribbon.
+                let mut velocity = Vec2::from(v.flow);
+                if f.surface == Surface::Stream
+                    && let Some(&Some((end, t))) = ends.get(j)
+                {
+                    let across = (v.shore_m / end.half).clamp(0., 1.);
+                    let target = stream_depth(across);
+                    depth += t * (target - depth);
+                    kind += t * (KIND_DRAPED - kind);
+                    velocity = velocity.lerp(end.velocity * (0.35 + 0.65 * across), t);
+                }
                 water.uvs.push([depth, kind]);
                 if flow {
                     water.uvs_b.push(if f.surface == Surface::Stream {
-                        v.flow
+                        velocity.to_array()
                     } else {
                         [0.; 2]
                     });
