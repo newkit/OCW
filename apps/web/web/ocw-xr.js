@@ -15,6 +15,7 @@
 //   ocwXr.readback(w)      the test copy's pixels (copy=fbo, below)
 //   ocwXr.pair(code)       the sensor bridge (14I Q7 (b), 10D.2): the code the
 //                          desktop app shows, typed into the page's panel
+//                          ("Pair trainer" beside Enter VR opens it)
 //                          before Enter VR (or ?bridge=CODE in the link)
 //   ocwXr.report(reason)   the beacon (14I W3 / W4): the session's numbers to
 //                          the desktop over the bridge (every 10 s in VR and
@@ -132,7 +133,7 @@
     pending: new Map(), queued: new Map(), nextId: 1,
     t0: 0, lastWork: 0, frames: 0, copy: "", copies: 0, insidePresents: 0, outsidePresents: 0, error: "",
     testFbo: null, workMs: [],
-    beacon: {sent: 0, last: "", error: "", timer: null}, pairTimer: null,
+    beacon: {sent: 0, last: "", error: "", timer: null}, pairTimer: null, pairClose: 0, pairDone: false, placeTimer: null,
     level: null, pads: 0,
     shots: {sent: 0, error: "", bytes: 0, next: 0, now: false, last: null},
     // The copy's GL objects (the canvas's texture, the triangle's program)
@@ -181,6 +182,9 @@
   const TICK_MS = 250, TICK_MAX_MS = 1000;
   // How often the beacon reports during a session (ms).
   const BEACON_MS = 10000;
+  // How long the bridge's panel says "paired" before it closes, and how
+  // often the buttons' place is looked at (ms).
+  const PAIRED_MS = 2000, PLACE_MS = 250;
   // The left-eye pictures over the bridge: the first after FIRST_SHOT_MS,
   // then every SHOT_MS; at most SHOT_B64 characters of base64 (the
   // bridge's report is at most 16 KB with its JSON).
@@ -263,7 +267,47 @@
       n.hidden = true;
       doc.body.appendChild(n);
     }
-    return {button: b, note: n, pair: pairPanel()};
+    return {button: b, note: n, pair: pairPanel(), show: pairButton()};
+  }
+
+  // Where the two buttons, the bridge's panel and a note stand: the page
+  // knows the HUD (index.html, ocwScreen.placeVr) – never on the junction
+  // choice, so ocw-junction.js never has to hide Enter VR.
+  function place() {
+    const screen = root.ocwScreen;
+    if (!screen || !screen.placeVr) return;
+    const {button, note: n, pair: panel, show} = ui();
+    screen.placeVr(button, show, panel);
+    if (n.hidden) return;
+    n.style.bottom = "auto";
+    n.style.transform = "none";
+    if (!screen.placeNote(n)) for (const k of ["left", "top", "bottom", "transform", "maxWidth"]) n.style[k] = "";
+  }
+
+  // The sensor bridge's button beside Enter VR: opens and closes the panel,
+  // and says when the desktop's trainer drives the ride.
+  function pairButton() {
+    let b = doc.getElementById("ocw-xr-pair-show");
+    if (b) return b;
+    b = doc.createElement("button");
+    b.id = "ocw-xr-pair-show";
+    b.type = "button";
+    b.hidden = true;
+    b.textContent = "Pair trainer";
+    b.title = "Trainer from the desktop app";
+    b.onclick = () => openPair(pairPanel().hidden);
+    doc.body.appendChild(b);
+    return b;
+  }
+
+  function openPair(on) {
+    pairPanel().hidden = !on;
+    st.pairClose = 0;
+    const b = pairButton();
+    if (b.setAttribute) b.setAttribute("aria-expanded", String(on));
+    place();
+    const to = doc.getElementById(on ? "ocw-xr-code" : "ocw-canvas");
+    if (to && to.focus) to.focus();
   }
 
   // The sensor bridge's panel (14I Q7 (b)): pair with the desktop app before
@@ -275,12 +319,16 @@
     p.id = "ocw-xr-pair";
     p.hidden = true;
     p.innerHTML =
-      '<label for="ocw-xr-code">Trainer from the desktop app</label>' +
+      '<header><label for="ocw-xr-code">Trainer from the desktop app</label>' +
+      '<button type="button" id="ocw-xr-pair-hide" aria-label="Close">×</button></header>' +
       '<div class="row"><input id="ocw-xr-code" autocomplete="off" autocapitalize="characters" spellcheck="false"' +
       ' placeholder="code, e.g. 7K2M-Q9XP-4DA" maxlength="20"><button type="submit">Pair</button></div>' +
       '<div id="ocw-xr-pair-state">Desktop: Settings → Devices → Trainer → Share with a browser shows the code.</div>';
     p.onsubmit = (e) => { e.preventDefault(); pair(doc.getElementById("ocw-xr-code").value); };
+    p.onkeydown = (e) => { if (e.key === "Escape") openPair(false); };
     doc.body.appendChild(p);
+    const x = doc.getElementById("ocw-xr-pair-hide");
+    if (x) x.onclick = () => openPair(false);
     return p;
   }
 
@@ -301,6 +349,15 @@
       const w = j.rider_power_w != null ? ` · ${Math.round(j.rider_power_w)} W` : "";
       line.textContent = `Bridge ${b.code}: ${b.state || "…"}${b.paired ? w : ""}`;
       line.className = b.paired ? "ok" : "";
+      const show = pairButton();
+      const label = b.paired ? "Trainer ●" + w.replace(" ·", "") : "Pairing …";
+      if (show.textContent !== label) show.textContent = label;
+      show.className = b.paired ? show.className.replace(/ ?\bok\b|$/, " ok") : show.className.replace(/ ?\bok\b/, "");
+      // Paired: the panel closes by itself after a moment, once.
+      if (b.paired && !st.pairDone && !pairPanel().hidden) {
+        if (!st.pairClose) st.pairClose = performance.now() + PAIRED_MS;
+        else if (performance.now() >= st.pairClose) { st.pairDone = true; openPair(false); }
+      }
     }
     return b;
   }
@@ -338,6 +395,7 @@
     n.textContent = text;
     n.className = error ? "error" : "";
     n.hidden = !text;
+    place();
   }
 
   // Why this browser cannot enter VR (null: it can be asked).
@@ -360,12 +418,17 @@
     event("supported", ok ? "true" : "false");
     button.hidden = !ok;
     if (ok) gate();
-    // The pairing panel: with a headset (and in the test's emulator).
-    const panel = pairPanel();
-    panel.hidden = !ok;
+    // The bridge's button: with a headset (and in the test's emulator).
+    pairButton().hidden = !ok;
+    pairPanel().hidden = true;
     if (!st.pairTimer) st.pairTimer = setInterval(pairState, 1000);
     pairState();
     note(ok ? "" : st.why, false);
+    if (!st.placeTimer && root.ocwScreen) {
+      st.placeTimer = setInterval(() => { if (!st.session) place(); }, PLACE_MS);
+      root.addEventListener("ocw-junction", place);
+      root.addEventListener("resize", place);
+    }
     if (!ok) setTimeout(() => note("", false), 15000);
     console.log(`ocw-xr: immersive-vr ${ok ? "supported" : "not supported"}${ok ? "" : " – " + st.why}`);
     return ok;
@@ -746,7 +809,6 @@
     if (st.statusTimer) { clearInterval(st.statusTimer); st.statusTimer = null; }
     statusLine();
     report("end");
-    pairPanel().hidden = false;
     st.session = null;
     st.layer = null;
     st.space = null;

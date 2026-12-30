@@ -275,6 +275,7 @@ const cases = {
     await p.offer(); p.press(); await p.run(2000);
     is(p, "no ride", riding(p));
     p.press(); await p.run(500);
+    is(p, "the trainer's box opened by itself", p.elements["ocw-xr-pair"].hidden === true);
     is(p, "leaving looks like a failure", p.xr.state().state === "ended" && !p.xr.state().failed && !p.elements["ocw-xr-note"].textContent);
     await wellAgain(p);
   },
