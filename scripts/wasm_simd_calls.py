@@ -2,8 +2,8 @@
 """Keeps Safari from drawing half a rider: no small SIMD function in a
 browser module (spec 14 Phase 10, 10G *Safari and small SIMD functions*).
 
-    scripts/wasm_simd_calls.py MODULE.wasm            pad them, in place
-    scripts/wasm_simd_calls.py MODULE.wasm --check    only look; exit 1 if there is one
+    python3 scripts/wasm_simd_calls.py MODULE.wasm            pad them, in place
+    python3 scripts/wasm_simd_calls.py MODULE.wasm --check    only look, exit 1 if there is one
 
 **The fault it works around.** WebKit's optimising wasm compiler (OMG)
 copies small functions into the functions that call them. When the copied
@@ -34,7 +34,7 @@ INLINE_MAX = 500
 # What a padded function's body measures (a margin for how it is counted).
 PADDED = 504
 
-CUSTOM, IMPORT, ELEMENT, CODE = 0, 2, 9, 10
+CUSTOM, IMPORT, FUNCTION, ELEMENT, CODE = 0, 2, 3, 9, 10
 END, RETURN, NOP, SIMD = 0x0B, 0x0F, 0x01, 0xFD
 
 
@@ -43,10 +43,13 @@ class Unknown(ValueError):
 
 
 def leb(b, i):
+    """A varuint32 (indices, counts, section lengths and subopcodes)."""
     r = s = 0
     while True:
         x = b[i]
         i += 1
+        if s == 28 and x > 15:
+            raise ValueError("number too large for a WebAssembly index")
         r |= (x & 0x7F) << s
         s += 7
         if x < 0x80:
@@ -78,6 +81,19 @@ def _memarg(b, i):
     return _skip(b, i, 2 if align & 0x40 else 1)
 
 
+def _valtype(b, i):
+    """The one-byte value types our builds emit. Typed references have
+    another immediate, so blindly skipping a byte can hide a call."""
+    if b[i] not in (0x7F, 0x7E, 0x7D, 0x7C, 0x7B, 0x70, 0x6F):
+        raise Unknown(f"value type {b[i]:#x}")
+    return i + 1
+
+
+def _type_or_index(b, i):
+    # A non-negative signed LEB128 index, an empty block (0x40) or a type.
+    return _valtype(b, i) if 0x40 < b[i] < 0x80 else _skip(b, i)
+
+
 # Instructions followed by this many LEB128 numbers (0x00 – 0xD2).
 _NUMBERS = {op: 0 for op in (0x00, 0x01, 0x05, 0x0B, 0x0F, 0x1A, 0x1B, 0xD1)}
 _NUMBERS |= {op: 1 for op in (0x02, 0x03, 0x04, 0x0C, 0x0D, 0x10, 0x12, 0x3F, 0x40, 0x41, 0x42, 0xD0, 0xD2)}
@@ -86,6 +102,12 @@ _NUMBERS |= {op: 2 for op in (0x11, 0x13)}
 _NUMBERS |= {op: 0 for op in range(0x45, 0xC5)}
 # The same after the prefix 0xFC (saturating conversions, bulk memory).
 _BULK = {op: 0 for op in range(0, 8)} | {8: 2, 9: 1, 10: 2, 11: 1, 12: 2, 13: 1, 14: 2, 15: 1, 16: 1, 17: 1}
+# SIMD and Relaxed SIMD. A new opcode can have immediates that resemble a
+# call or another instruction. As with 0xFC, stop until we know its layout.
+_SIMD = set(range(0x114)) - {
+    0x9A, 0xA2, 0xA5, 0xA6, 0xAF, 0xB0, 0xB2, 0xB3, 0xB4, 0xBB,
+    0xC2, 0xC5, 0xC6, 0xCF, 0xD0, 0xD2, 0xD3, 0xD4, 0xE2, 0xEE,
+}
 
 
 def scan(body):
@@ -95,8 +117,9 @@ def scan(body):
     simd, calls, refs = False, set(), set()
     groups, i = leb(body, 0)
     for _ in range(groups):
-        i = _skip(body, i) + 1
+        i = _valtype(body, _skip(body, i))
     end = len(body)
+    op = None
     numbers = _NUMBERS
     while i < end:
         op = body[i]
@@ -109,6 +132,8 @@ def scan(body):
             elif op == 0xD2:
                 f, i = leb(body, i)
                 refs.add(f)
+            elif op in (0x02, 0x03, 0x04, 0xD0):
+                i = _type_or_index(body, i)
             else:
                 while n:
                     while body[i] & 0x80:
@@ -120,6 +145,8 @@ def scan(body):
         elif op == SIMD:
             simd = True
             sub, i = leb(body, i)
+            if sub not in _SIMD:
+                raise Unknown(f"instruction 0xfd {sub}")
             if sub <= 11 or 92 <= sub <= 93:  # loads and stores
                 i = _memarg(body, i)
             elif sub in (12, 13):  # v128.const, i8x16.shuffle
@@ -137,7 +164,8 @@ def scan(body):
             i = _skip(body, i, n + 1)
         elif op == 0x1C:
             n, i = leb(body, i)
-            i += n
+            for _ in range(n):
+                i = _valtype(body, i)
         elif op == 0xFC:
             sub, i = leb(body, i)
             if sub not in _BULK:
@@ -147,6 +175,8 @@ def scan(body):
             raise Unknown(f"instruction {op:#x}")
     if i != end:
         raise ValueError("a function's code ends in the middle of an instruction")
+    if op != END:
+        raise ValueError("a function without an end")
     return simd, calls, refs
 
 
@@ -159,32 +189,39 @@ def _expr(b, i):
         if op == 0xD2:
             f, i = leb(b, i)
             refs.add(f)
-        elif op in (0x23, 0x41, 0x42, 0xD0):
+        elif op == 0xD0:
+            i = _type_or_index(b, i)
+        elif op in (0x23, 0x41, 0x42):
             i = _skip(b, i)
         elif op == 0x43:
             i += 4
         elif op == 0x44:
             i += 8
         elif op == SIMD:
-            i += 17
+            sub, i = leb(b, i)
+            if sub != 12:  # v128.const
+                raise Unknown(f"instruction 0xfd {sub} in a constant expression")
+            i += 16
         elif op not in (0x6A, 0x6B, 0x6C, 0x7C, 0x7D, 0x7E):
             raise Unknown(f"instruction {op:#x} in a constant expression")
     return i + 1, refs
 
 
-def table_functions(b, i):
+def table_functions(b):
     """The functions an element section (from its contents) puts into
     tables: anything may call them through one."""
     out = set()
-    count, i = leb(b, i)
+    count, i = leb(b, 0)
     for _ in range(count):
         kind, i = leb(b, i)
+        if kind > 7:
+            raise Unknown(f"element segment {kind}")
         if not kind & 1:  # active: a table (kind & 2) and an offset
             if kind & 2:
                 i = _skip(b, i)
             i, _ = _expr(b, i)
         if kind & 3:  # an element kind or a reference type
-            i += 1
+            i = _valtype(b, i) if kind & 4 else i + 1
         n, i = leb(b, i)
         for _ in range(n):
             if kind & 4:
@@ -193,12 +230,14 @@ def table_functions(b, i):
             else:
                 f, i = leb(b, i)
                 out.add(f)
+    if i != len(b):
+        raise ValueError("unexpected element section length")
     return out
 
 
-def imported_functions(b, i):
+def imported_functions(b):
     """How many functions an import section (from its contents) brings."""
-    count, i = leb(b, i)
+    count, i = leb(b, 0)
     n = 0
     for _ in range(count):
         for _ in range(2):
@@ -210,29 +249,38 @@ def imported_functions(b, i):
             n += 1
             i = _skip(b, i)
         elif kind == 3:
-            i += 2
+            i = _valtype(b, i) + 1
         elif kind == 4:
             i = _skip(b, i + 1)
-        else:  # a table (its type first) or a memory
-            limits = b[i + 1] if kind == 1 else b[i]
-            i = _skip(b, i + (2 if kind == 1 else 1), 2 if limits & 1 else 1)
+        elif kind in (1, 2):  # a table (its type first) or a memory
+            if kind == 1:
+                i = _valtype(b, i)
+            i = _skip(b, i + 1, 2 if b[i] & 1 else 1)
+        else:
+            raise Unknown(f"import {kind}")
+    if i != len(b):
+        raise ValueError("unexpected import section length")
     return n
 
 
 def pad(body):
     """`body` with a tail that is never run, `PADDED` bytes long."""
-    if body[-1] != END:
-        raise ValueError("a function without an end")
-    return body[:-1] + bytes([RETURN]) + bytes([NOP]) * (PADDED - len(body) - 1) + bytes([END])
+    return bytes(body[:-1]) + bytes([RETURN]) + bytes([NOP]) * (PADDED - len(body) - 1) + bytes([END])
 
 
 def sections(data):
     """(id, start of the section, start of its contents, its end)."""
-    if data[:4] != b"\0asm":
+    if data[:8] != b"\0asm\x01\0\0\0":
         raise ValueError("not a WebAssembly module")
     i = 8
+    seen = set()
     while i < len(data):
         size, j = leb(data, i + 1)
+        if j + size > len(data):
+            raise ValueError("incomplete WebAssembly section")
+        if data[i] != CUSTOM and data[i] in seen:
+            raise ValueError(f"duplicate WebAssembly section {data[i]}")
+        seen.add(data[i])
         yield data[i], i, j, j + size
         i = j + size
 
@@ -253,29 +301,45 @@ def exposed(bodies, first, table):
     return [k for k, body in enumerate(bodies) if simd[k] and len(body) <= INLINE_MAX and k + first in open_to]
 
 
-def padded(data):
-    """The module with every such function padded, how many those were and
-    the number of functions."""
-    first, table, bodies = 0, set(), []
+def padding_targets(data):
+    """Views into the original bodies and which ones need a tail. This
+    lets the preview check a large module without also rebuilding it."""
+    first, declared, table, bodies = 0, 0, set(), []
+    view = memoryview(data)
     for sid, _, i, end in sections(data):
         if sid == CUSTOM:
             n, j = leb(data, i)
+            if j + n > end:
+                raise ValueError("incomplete WebAssembly custom section")
             name = data[j:j + n].decode("utf-8", "replace")
             if name.startswith((".debug_", "metadata.code.")):
                 raise ValueError(f"the section {name} names places in the code, which would move")
         elif sid == IMPORT:
-            first = imported_functions(data, i)
+            first = imported_functions(view[i:end])
+        elif sid == FUNCTION:
+            declared, i = leb(data, i)
+            if _skip(data, i, declared) != end:
+                raise ValueError("incomplete function section")
         elif sid == ELEMENT:
-            table = table_functions(data, i)
+            table = table_functions(view[i:end])
         elif sid == CODE:
             count, i = leb(data, i)
             for _ in range(count):
                 size, i = leb(data, i)
-                bodies.append(data[i:i + size])
+                bodies.append(view[i:i + size])
                 i += size
             if i != end:
                 raise ValueError("the code section does not end with its last function")
-    small = exposed(bodies, first, table)
+    if declared != len(bodies):
+        raise ValueError(f"{declared} functions declared, {len(bodies)} bodies found")
+    return bodies, exposed(bodies, first, table)
+
+
+def padded(data):
+    """The padded module, the number of changed functions and the total."""
+    bodies, small = padding_targets(data)
+    if not small:
+        return data, 0, len(bodies)
     for k in small:
         bodies[k] = pad(bodies[k])
     out = [data[:8]]
@@ -298,10 +362,11 @@ def main():
     a = p.parse_args()
     with open(a.module, "rb") as f:
         data = f.read()
-    new, small, count = padded(data)
     if a.check:
-        print(f"{small} of {count} functions use SIMD and are small enough for WebKit to copy")
+        bodies, small = padding_targets(data)
+        print(f"{len(small)} of {len(bodies)} functions use SIMD and are small enough for WebKit to copy")
         sys.exit(1 if small else 0)
+    new, small, count = padded(data)
     if small:
         part = a.module + ".part"
         with open(part, "wb") as f:
@@ -311,4 +376,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except IndexError:
+        sys.exit("incomplete WebAssembly module")
+    except (ValueError, OSError) as e:
+        sys.exit(str(e))

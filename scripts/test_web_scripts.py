@@ -630,7 +630,7 @@ class SafariAndSmallSimdFunctions(unittest.TestCase):
         funcs = [b"\x00" + b + b"\x0b" for b in bodies]
         return w, b"\0asm\x01\0\0\0" + section(1, b"\x60\x01\x7f\x01\x7f") \
             + section(2, b"\x01m\x01f\x00\x00") + section(3, *[b"\x00"] * len(bodies)) \
-            + section(4, b"\x70\x00\x08") \
+            + section(4, b"\x70\x00\x08") + section(7, b"\x01f\x00\x01") \
             + (section(9, b"\x00\x41\x00\x0b" + w.to_leb(len(table)) + bytes(table)) if table else b"") \
             + section(10, *[w.to_leb(len(f)) + f for f in funcs])
 
@@ -674,9 +674,50 @@ class SafariAndSmallSimdFunctions(unittest.TestCase):
         self.assertEqual(w.padded(m), (m, 0, 3))
 
     def test_what_it_cannot_read_stops_the_build(self):
-        w, m = self.module([b"\xfe\x10\x02\x00"])
+        # An atomic instruction, a reserved SIMD opcode, a future one.
+        for op in (b"\xfe\x10\x02\x00", b"\xfd\x9a\x01", b"\xfd\x80\x04"):
+            with self.subTest(op=op):
+                w, m = self.module([op])
+                with self.assertRaises(w.Unknown):
+                    w.padded(m)
+
+    def test_typed_references_are_not_scanned_as_instructions(self):
+        w = load("wasm_simd_calls", "wasm_simd_calls.py")
+        # ref null func in a local group, select or block has two bytes.
+        # Its second byte (0x70) would look like an i32.rem_u instruction.
+        for body in (b"\x01\x01\x63\x70\x0b", b"\x00\x1c\x01\x64\x70\x0b",
+                     b"\x00\x02\x63\x70\x0b\x0b"):
+            with self.subTest(body=body), self.assertRaises(w.Unknown):
+                w.scan(body)
         with self.assertRaises(w.Unknown):
-            w.padded(m)
+            w.imported_functions(b"\x01\x00\x00\x03\x63\x70\x00")
+        with self.assertRaises(w.Unknown):
+            w.table_functions(b"\x01\x05\x63\x70\x00")
+
+    def test_exact_limit_and_the_result_of_a_call_in_a_wasm_engine(self):
+        body = self.SIMD_ADD + b"\x01" * (500 - len(self.SIMD_ADD) - 2)
+        w, m = self.module([b"\x20\x00\x10\x02", body, body + b"\x01"], table=(3,))
+        new, small, _ = w.padded(m)
+        self.assertEqual((small, self.sizes(w, new)), (1, [6, w.PADDED, 501]))
+        node = shutil.which("node") or shutil.which("nodejs")
+        if not node:
+            self.skipTest("no Node.js here")
+        js = """for (const hex of process.argv.slice(1)) {
+          const mod = new WebAssembly.Module(Buffer.from(hex, "hex"));
+          const { f } = new WebAssembly.Instance(mod, {m: {f: x => x}}).exports;
+          for (const x of [0, -27, 2147483647]) if (f(x) !== x) throw Error(String(x));
+        }"""
+        subprocess.run([node, "-e", js, m.hex(), new.hex()], check=True)
+
+    def test_a_partial_module_cannot_pass_the_site_check(self):
+        w, m = self.module([b"\x20\x00"])
+        # Incomplete header, wrong version, missing code, broken body,
+        # interrupted custom section (its length is 2 but only 1 remains).
+        # A final 0x0b can also be the value in i32.const 11.
+        for partial in (m[:4], m[:4] + b"\x02\0\0\0", m[:-8], m[:-1] + b"\x01",
+                        m[:-3] + b"\x01\x41\x0b", m + b"\0\x02\0"):
+            with self.subTest(partial=partial), self.assertRaises(ValueError):
+                w.padded(partial)
 
     def test_the_check_and_the_padding_on_a_file(self):
         with tempfile.TemporaryDirectory() as d:
@@ -704,6 +745,35 @@ class SafariAndSmallSimdFunctions(unittest.TestCase):
                 self.assertIn("not padded for Safari (ocw_web_webgl2_bg.wasm", str(e.exception))
                 self.assertIn(why, str(e.exception))
 
+    def test_each_page_checks_the_modules_it_serves(self):
+        with tempfile.TemporaryDirectory() as d:
+            w, m = self.module([b"\x20\x00\x10\x02", self.SIMD_ADD])
+            Path(d, "sizes.txt").write_text("wasm features: +simd128\n")
+            for name in ("ocw_web", "ocw_web_webgl2", "ocw_workshop"):
+                Path(d, name + "_bg.wasm").write_bytes(w.padded(m)[0])
+            Path(d, "ocw_web_webxr_bg.wasm").write_bytes(m)
+            Path(d, "ocw_workshop_webgl2_bg.wasm").write_bytes(m)
+            site.check_modules(d, "make web-preview")
+            with self.assertRaisesRegex(SystemExit, "ocw_web_webxr_bg.wasm"):
+                site.xr_site(d, [], d)
+            with self.assertRaisesRegex(SystemExit, "ocw_workshop_webgl2_bg.wasm"):
+                site.workshop_site(d, d)
+
+    def test_the_vr_box_can_still_use_a_local_debug_build(self):
+        test = load("test_web_vr_box", "test-web-vr-box.py")
+        with tempfile.TemporaryDirectory() as root:
+            w, m = self.module([b"\x20\x00\x10\x02", self.SIMD_ADD])
+            build, out = Path(root, "debug"), Path(root, "sites")
+            build.mkdir()
+            name = "ocw_web_webxr_bg.wasm"
+            (build / name).write_bytes(m)
+            (build / "ocw_web_webxr.js").write_text("")
+            (build / "sizes.txt").write_text("profile: dev\nwasm features: +simd128\n")
+            test.make_sites(build, out)
+            self.assertEqual((build / name).read_bytes(), m)
+            self.assertEqual((out / "dev" / name).read_bytes(), m)
+            self.assertEqual((out / "xr" / "xr" / name).read_bytes(), w.padded(m)[0])
+
     def test_the_watch_of_the_dressing_room(self):
         t = load("test_workshop_webkit", "test-workshop-webkit.py")
         lit = [30] * 1200 + [70] * 300
@@ -718,6 +788,38 @@ class SafariAndSmallSimdFunctions(unittest.TestCase):
         # In a desktop window only the mirror's part changes: the draws tell.
         w = t.Watcher(lit, 225)
         self.assertEqual([w.look(lit, 121) for _ in range(4)], [False, False, False, True])
+
+    def test_a_frozen_picture_does_not_pass_for_a_whole_rider(self):
+        t = load("test_workshop_webkit", "test-workshop-webkit.py")
+        lit = [70] * 1500
+        w = t.Watcher(lit, 225)
+        self.assertFalse(w.enough())
+        for _ in range(t.LOST_LOOKS):
+            w.look(lit, 225)
+        self.assertTrue(w.enough())
+        # A healthy page can still schedule callbacks after the renderer
+        # stalls. Those callbacks must not count as fresh pictures.
+        node = shutil.which("node") or shutil.which("nodejs")
+        if not node:
+            self.skipTest("no Node.js here")
+        mock = """let time = 500;
+          Object.defineProperty(globalThis, "performance", {value: {now: () => time}});
+          const window = {requestAnimationFrame: f => f(time)};
+          class WebGL2RenderingContext {
+            drawArrays() {} bindFramebuffer() {} getParameter() { return null; }
+            readPixels(x, y, w, h, format, type, pixels) { pixels.fill(70); }
+          }
+          const gl = new WebGL2RenderingContext();
+          gl.drawingBufferHeight = gl.drawingBufferWidth = 1;
+        """
+        run = """window.requestAnimationFrame(() => gl.drawArrays());
+          const w = window.ocwWatch;
+          if (!w.grid || w.draws !== 1) throw Error("missing the app's frame");
+          const first = w.at;
+          for (let i = 0; i < 120; i++) { time += 500; window.requestAnimationFrame(() => {}); }
+          if (w.at !== first) throw Error("counted callbacks without draws");
+        """
+        subprocess.run([node, "-e", mock + t.WATCH + run], check=True)
 
 
 class MeasureWebStart(unittest.TestCase):

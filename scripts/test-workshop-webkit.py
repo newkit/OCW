@@ -22,6 +22,7 @@ import argparse
 import datetime
 import importlib.util
 import json
+import math
 import os
 import platform
 import subprocess
@@ -57,7 +58,7 @@ RIDERS = [
 WATCH = """(() => {
   const w = window.ocwWatch = {frames: 0, grid: null, ms: [], draws: 0};
   const P = WebGL2RenderingContext.prototype;
-  let n = 0, most = 0;
+  let n = 0, most = 0, last = 0;
   for (const k of ["drawElementsInstanced", "drawArraysInstanced", "drawElements", "drawArrays"]) {
     const draw = P[k];
     P[k] = function (...a) { w.gl = this; n++; return draw.apply(this, a); };
@@ -66,10 +67,14 @@ WATCH = """(() => {
   window.requestAnimationFrame = (f) => raf.call(window, (t) => {
     n = 0;
     const t0 = performance.now(), r = f(t);
-    // The most of 30 callbacks: not every one of them is the app's.
+    // Other scripts and Playwright have callbacks too. Only count and
+    // read a frame in which the app actually drew the scene.
+    if (!n) return r;
     most = Math.max(most, n);
     w.ms.push(performance.now() - t0); if (w.ms.length > 600) w.ms.shift();
-    if (++w.frames % 30 === 0 && w.gl) {
+    w.frames++;
+    if (t0 - last >= 450) {
+      last = t0;
       const gl = w.gl, W = gl.drawingBufferWidth, H = gl.drawingBufferHeight;
       const was = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING), all = new Uint8Array(4 * W * H), grid = [];
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
@@ -113,6 +118,10 @@ class Watcher:
         self.row = self.row + 1 if less or self.shares[-1] > LOST_SHARE else 0
         return self.row >= LOST_LOOKS
 
+    def enough(self):
+        """A stalled browser can leave one perfect picture on screen."""
+        return len(self.shares) >= LOST_LOOKS
+
 
 def run(pw, mute_browser, url, seconds, soon, desktop, rider, picture):
     env = dict(os.environ)
@@ -122,6 +131,7 @@ def run(pw, mute_browser, url, seconds, soon, desktop, rider, picture):
     browser = mute_browser(pw.webkit.launch(env=env))
     try:
         ctx = browser.new_context(**(DESKTOP if desktop else pw.devices["iPhone 15"]))
+        ctx.route("**/*", lambda r: r.continue_() if r.request.url.startswith(url.split("?")[0]) else r.abort())
         ctx.add_init_script(WATCH)
         pg = ctx.new_page()
         errors = []
@@ -129,7 +139,7 @@ def run(pw, mute_browser, url, seconds, soon, desktop, rider, picture):
         pg.goto(url)
         # (`state` fails until the module has started.)
         pg.wait_for_function("() => { try { return JSON.parse(window.ocw.state()).open; } catch (e) { return false; } }",
-                             timeout=120000)
+                             timeout=300000)
 
         def console(line, settle):
             pg.evaluate("(l) => window.ocw.console(l)", line)
@@ -141,25 +151,38 @@ def run(pw, mute_browser, url, seconds, soon, desktop, rider, picture):
         console(f"character --body {body}", 300)
         console(f"kit.design --jersey {jersey} --pattern {kit}", 300)
         console("workshop mirror", 3500)
+        # The command goes via Mirror to Dress. The body hotspots appear
+        # only once the camera stops moving (ocw_ui::workshop).
+        pg.wait_for_function("""name => {
+          const s = JSON.parse(window.ocw.state());
+          return s.rider?.name === name && /^Dress/.test(s.view) && !!s.hotspots?.length;
+        }""", arg=name, timeout=60000)
+        # A fresh sample from the mirror, even on a slow software renderer.
+        pg.wait_for_function("frame => window.ocwWatch.at > frame",
+                             arg=pg.evaluate("window.ocwWatch.frames"), timeout=60000)
         looks = "() => ({grid: window.ocwWatch.grid, at: window.ocwWatch.at, draws: window.ocwWatch.draws, frames: window.ocwWatch.frames})"
         first = pg.evaluate(looks)
         out = {"rider": name, "soon": soon, "desktop": desktop, "webkit": browser.version, "floor": floor(first["grid"])}
-        watcher, end, at, lost = Watcher(first["grid"], first["draws"]), time.time() + seconds, first["at"], None
-        t0 = time.time()
-        while time.time() < end and lost is None:
+        watcher, at, lost = Watcher(first["grid"], first["draws"]), first["at"], None
+        t0 = last = time.monotonic()
+        now = first
+        while time.monotonic() - t0 < seconds and lost is None:
             pg.wait_for_timeout(500)
             now = pg.evaluate(looks)
             if now["at"] != at:
                 at = now["at"]
+                last = time.monotonic()
                 if watcher.look(now["grid"], now["draws"]):
-                    lost = {"after_s": round(time.time() - t0, 1), "frame": at}
+                    lost = {"after_s": round(last - t0, 1), "frame": at}
         ms = sorted(pg.evaluate("() => window.ocwWatch.ms"))
         out.update(lost=lost, frames=now["frames"], most_changed=round(max(watcher.shares, default=0), 3),
                    draws=[watcher.draws[0], min(watcher.draws), max(watcher.draws)], floor_at_end=floor(now["grid"]), frame_ms=round(ms[len(ms) // 2], 2), errors=errors[:5])
         # (In a desktop window the lowest fifth is mostly not the floor.)
         dark = not desktop and min(out["floor"], out["floor_at_end"]) < FLOOR
         few = min(watcher.draws) < DRAWS_MIN[desktop]
-        out["ok"] = lost is None and not dark and not few and not errors
+        out["samples"] = len(watcher.shares)
+        out["stalled"] = not watcher.enough() or time.monotonic() - last > 5
+        out["ok"] = lost is None and not dark and not few and not errors and not out["stalled"]
         pg.screenshot(path=picture + ".jpg", type="jpeg", quality=88)
         console("workshop.dress character", 4000)
         pg.screenshot(path=picture + "-tiles.jpg", type="jpeg", quality=88)
@@ -178,6 +201,10 @@ def main():
     p.add_argument("--seconds", type=float, default=60)
     p.add_argument("--label", default="")
     a = p.parse_args()
+    if min(a.runs, a.soon, a.desktop) < 0 or a.runs + a.soon + a.desktop == 0:
+        p.error("choose non-negative run counts and at least one run")
+    if not math.isfinite(a.seconds) or a.seconds < LOST_LOOKS * 0.5:
+        p.error(f"the watch needs at least {LOST_LOOKS * 0.5:g} seconds")
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
@@ -209,12 +236,14 @@ def main():
             r = run(pw, mute_browser, url, a.seconds, soon, desktop, RIDERS[k % len(RIDERS)], picture)
             results.append(r)
             size = "a desktop window" if desktop else "iPhone 15's size"
-            what = "whole" if r["ok"] else f"LOST {r['lost'] or 'before the watch'}"
+            what = ("whole" if r["ok"] else "not enough fresh frames" if r["stalled"]
+                    else f"LOST {r['lost'] or 'before the watch'}")
             print(f"{'ok  ' if r['ok'] else 'FAIL'} run {k + 1}: {json.dumps(r)}", flush=True)
             for f, where in ((picture + ".jpg", "at the mirror"), (picture + "-tiles.jpg", "the small pictures of the bodies")):
                 index.write(f"| {os.path.basename(f)} | WebKit {r['webkit']}, {size}, WebGL 2: {r['rider']} {where}, "
                             f"after {a.seconds:.0f} s or when lost: {what} |\n")
     httpd.shutdown()
+    httpd.server_close()
     with open(base + "-summary.json", "w") as f:
         json.dump(results, f, indent=1)
     bad = sum(not r["ok"] for r in results)

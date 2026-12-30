@@ -52,6 +52,8 @@
 # environment replaces them, so the flag is added to it. Every release
 # build checks that cargo's module uses SIMD (scripts/wasm_features.py); the
 # page tells a browser without it that it is too old (ocw-gpu.js `simd`).
+# After optimisation, scripts/wasm_simd_calls.py protects the release
+# modules against incorrect SIMD inlining in WebKit (10G).
 #
 # Bevy chooses WebGPU or WebGL 2 when it is compiled (its shaders, limits
 # and bind group layouts differ), so there are two modules: the `webgpu` /
