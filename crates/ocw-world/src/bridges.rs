@@ -1117,16 +1117,20 @@ impl BridgeMesh {
     }
 
     /// The two triangles of the quad a, b, c, d (vertices around its edge),
-    /// wound to face its normals.
+    /// each wound to face the quad's normals: on the inside of a kink the
+    /// deck's edge stands still or goes back a millimetre between two
+    /// sections, and the one triangle there says nothing about the other.
     fn face(&mut self, [a, b, c, d]: [u32; 4]) {
         let p = |i: u32| self.positions[i as usize];
         let n = [a, b, c, d]
             .iter()
             .fold([0.0; 3], |s, &i| add(s, self.normals[i as usize]));
-        if dot(cross(sub(p(b), p(a)), sub(p(c), p(a))), n) >= 0.0 {
-            self.indices.extend([a, b, c, a, c, d]);
-        } else {
-            self.indices.extend([a, c, b, a, d, c]);
+        for [a, b, c] in [[a, b, c], [a, c, d]] {
+            if dot(cross(sub(p(b), p(a)), sub(p(c), p(a))), n) >= 0.0 {
+                self.indices.extend([a, b, c]);
+            } else {
+                self.indices.extend([a, c, b]);
+            }
         }
     }
 
@@ -2268,6 +2272,48 @@ pub(crate) mod tests {
                         continue;
                     }
                     assert!(dot(n, m.normals[t[0] as usize]) >= -1e-4, "{s:?} {r:?}");
+                }
+            }
+        }
+    }
+
+    /// A bridge with a kink of 13 degrees where its deck's edge comes nearer
+    /// to the road 0.1 m behind it (Andorra, way 759206634): the deck's top
+    /// had a hole there, 0.3 m long and as wide as the bridge.
+    #[test]
+    fn a_deck_has_no_hole_at_a_kink() {
+        let kink = [
+            [-5.8372, 125.881, 32.9648],
+            [-5.4897, 125.6887, 37.6655],
+            [-5.5356, 125.677, 37.9485],
+            [-6.336, 125.473, 42.8838],
+            [-7.1365, 125.268, 47.8193],
+        ];
+        for at in (0..60).map(|k| 4.3 + k as f32 * 0.02) {
+            let mut b = bridge(BridgeStructure::Beam, Railing::Parapet);
+            b.points = kink.to_vec();
+            b.width_m = 3.5;
+            b.rails = Some([vec![], vec![]]);
+            let near = vec![[0.0, 0.0], [at - 2.9, 0.0], [at, 0.55], [12.0, 0.28]];
+            for reach in [[vec![], near.clone()], [near, vec![]]] {
+                b.sides.reach = reach;
+                let m = bridge_mesh(&b);
+                let covered = |x: f32, z: f32| {
+                    m.indices.as_chunks::<3>().0.iter().any(|t| {
+                        let v = t.map(|i| m.positions[i as usize]);
+                        let turn =
+                            |a: V3, b: V3| (b[2] - a[2]) * (x - a[0]) - (b[0] - a[0]) * (z - a[2]);
+                        let c = [0, 1, 2].map(|k| turn(v[k], v[(k + 1) % 3]));
+                        m.pieces[t[0] as usize] == BridgePiece::DeckTop
+                            && c.iter().all(|c| *c >= -1e-5)
+                    })
+                };
+                for k in 0..60 {
+                    let s = 4.0 + k as f32 * 0.025;
+                    for off in [-1.7, -0.8, 0.0, 0.8, 1.7] {
+                        let p = b.side_point(s, off);
+                        assert!(covered(p[0], p[2]), "a hole at {s} {off}, reach at {at}");
+                    }
                 }
             }
         }

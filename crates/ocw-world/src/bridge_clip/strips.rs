@@ -50,7 +50,8 @@ pub const LOOSE_M: f32 = 8.0;
 /// A barrier in the strip stands along at least this share of the stretch
 /// the strip is too narrow for each way's own, in one piece.
 pub const WHOLE: f32 = 0.8;
-/// … or this one, where it begins at the stretch's end.
+/// … or this one, where it begins at the stretch's end or is
+/// [`LOOSE_M`] long.
 pub const MOST: f32 = 0.5;
 /// Other roads' mouths shorter than this do not end such a stretch (m).
 const MOUTH_M: f32 = 1.0;
@@ -335,7 +336,11 @@ fn whole_or_none(places: &mut [Place]) {
             .max_by(|a, b| long(a).total_cmp(&long(b)))
             .filter(|r| {
                 let at_an_end = r[0] < from + 0.05 || r[1] > to - 0.05;
-                let share = if at_an_end { MOST } else { WHOLE };
+                let share = if at_an_end || long(r) >= LOOSE_M {
+                    MOST
+                } else {
+                    WHOLE
+                };
                 long(r) + super::STEP_M >= share * of
             });
         for p in part {
@@ -703,6 +708,9 @@ mod tests {
         };
         assert_eq!(strip(30.0, &[[0.0, 10.0], [14.3, 22.0], [23.0, 30.0]]), 0);
         assert_eq!(strip(30.0, &[[24.0, 30.0]]), 0);
+        // Between the squares at both ends of a bridge (way 547248607).
+        assert_eq!(strip(26.0, &[[4.0, 22.0]]), 1);
+        assert_eq!(strip(12.0, &[[3.0, 10.0]]), 0);
         assert_eq!(strip(30.0, &[[0.0, 26.0], [28.0, 30.0]]), 1);
         assert_eq!(strip(30.0, &[[0.0, 30.0]]), 1);
     }
