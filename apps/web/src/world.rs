@@ -176,6 +176,9 @@ pub struct WorldOptions {
     /// (spec 4.7.5 *A start picked in a room*): its graph blocks are
     /// loaded beside the ride's start's, the hello names it.
     pub pick: Option<(f64, f64)>,
+    /// The rider's own place (*Where I am*, spec 3.2.9; never from the
+    /// address): the ride starts there, nothing says where.
+    pub own: Option<crate::here::OwnPlace>,
     /// A grid zone's free ride loads only the graph blocks around the
     /// rider (`?lean=0`: the whole zone, as before).
     pub lean: bool,
@@ -215,6 +218,7 @@ impl WorldOptions {
             near: None,
             at: None,
             pick: None,
+            own: None,
             lean: true,
         }
     }
@@ -225,6 +229,7 @@ impl WorldOptions {
         self.near.is_some()
             || self.at.is_some()
             || self.pick.is_some()
+            || self.own.is_some()
             || ocw_worldstore::stream::grid::source_of(&self.spec)
                 .is_some_and(|s| s.start.is_some())
     }
@@ -242,7 +247,7 @@ impl WorldOptions {
     /// [`Self::start_place`]). `None` on a server: its ride's start rules.
     fn own_place(&self, remote: bool) -> Option<(f64, f64)> {
         let at = self.at.filter(|_| self.near.is_none());
-        (self.pick.or(at)).filter(|_| !remote && self.rides_free())
+        (self.own.map(|o| (o.0, o.1)).or(self.pick).or(at)).filter(|_| !remote && self.rides_free())
     }
 
     /// An earth is opened around the place its address names, else around
@@ -289,7 +294,7 @@ impl WorldOptions {
     /// Where a free ride starts in the metres of `pkg`: `?near=`, `?at=`,
     /// or the place an earth's spec names (`#LAT,LON`).
     pub fn start_place(&self, pkg: &WorldPackage) -> Option<[f64; 2]> {
-        if let Some((lat, lon)) = self.pick {
+        if let Some((lat, lon)) = self.own.map(|o| (o.0, o.1)).or(self.pick) {
             return Some(pkg.projection().project(lat, lon));
         }
         self.near.or_else(|| {
@@ -767,8 +772,15 @@ pub fn world_ride_on(
     {
         return Err(NO_ROAD_NEAR.into());
     }
+    let own = opts.own.is_some();
     let (edge, offset_m, forward) = place
-        .and_then(|p| net.start_near(p))
+        .and_then(|p| {
+            if own {
+                ocw_client::here::run_up(&net, p)
+            } else {
+                net.start_near(p)
+            }
+        })
         .or_else(|| net.random_start(1))
         .ok_or("the road graph is empty")?;
     let p = net.geometry(edge).point_at(offset_m);
@@ -1152,6 +1164,9 @@ pub struct WorldStream {
     /// Since when (s) the ride is on a tile that is not here, and the line
     /// that says so.
     off_ground: Option<(f64, &'static str)>,
+    /// The ride started at the rider's own place (spec 3.2.9): the log
+    /// does not say where it is.
+    quiet: bool,
 }
 
 /// The HUD's line while the map tile under the rider is missing in a ride
@@ -1194,6 +1209,7 @@ impl WorldStream {
         progress.place = options.place.clone();
         // The title is there from the first frame.
         let screen = progress.lines();
+        let quiet = options.own.is_some();
         let shared = StreamShared {
             progress,
             ..StreamShared::default()
@@ -1229,7 +1245,25 @@ impl WorldStream {
             roads_shown: false,
             ground_wait: None,
             off_ground: None,
+            quiet,
         }
+    }
+
+    /// The log says no more where the rider is (spec 3.2.9).
+    pub fn keep_quiet(&mut self) {
+        self.quiet = true;
+        *RIDER_AT.lock().expect("not poisoned") = None;
+    }
+
+    /// The ride is over: its driver ends, what it holds goes.
+    pub fn end(self) {
+        *RIDER_AT.lock().expect("not poisoned") = None;
+        let mut s = self.shared.lock().expect("not poisoned");
+        *s = StreamShared {
+            ended: true,
+            ..StreamShared::default()
+        };
+        s.progress.stage = Stage::Failed;
     }
 
     /// Whether the ride may start: nothing is on its way any more and the
@@ -1373,10 +1407,12 @@ impl WorldStream {
                 crate::heap::summary(),
                 crate::gpu_memory::GpuMemory::now().summary()
             )),
-            self.last_centre.map_or(String::new(), |c| format!(
-                "; rider at {:.0},{:.0}",
-                c[0], c[1]
-            )),
+            self.last_centre
+                .filter(|_| !self.quiet)
+                .map_or(String::new(), |c| format!(
+                    "; rider at {:.0},{:.0}",
+                    c[0], c[1]
+                )),
         )
     }
 
@@ -1729,7 +1765,7 @@ pub fn stream_world(world: &mut World) {
         stream.watch_ground(now, centre);
         if let Some(c) = centre {
             stream.last_centre = centre;
-            *RIDER_AT.lock().expect("not poisoned") = Some(c);
+            *RIDER_AT.lock().expect("not poisoned") = (!stream.quiet).then_some(c);
         }
         let ahead_cap = world
             .get_resource::<crate::memory::AheadCap>()
@@ -2177,6 +2213,7 @@ fn start_ride(world: &mut World, stream: &mut WorldStream, ride: WorldRide, now:
     stage("session started");
     world.insert_resource(Session(session));
     world.insert_resource(Place(zone));
+    crate::here::carry_over(world);
     if let Some(mut view) = world.get_resource_mut::<RideView>() {
         view.free_ride = true;
         view.riders.clear();
@@ -2228,11 +2265,39 @@ pub struct WebWorldPlugin {
     pub session: SessionConfig,
 }
 
+/// The far view's loader for the world of `options`.
+pub fn far_view_loader(options: &WorldOptions) -> Option<ocw_ui::far_view::FarViewLoader> {
+    let index = options.far_view_index()?;
+    #[cfg(target_arch = "wasm32")]
+    let fetch: Box<dyn ocw_ui::far_view::LodFetch> = Box::new(crate::browser::FarViewFetch);
+    #[cfg(not(target_arch = "wasm32"))]
+    let fetch: Box<dyn ocw_ui::far_view::LodFetch> =
+        Box::new(ocw_ui::far_view::NativeFetch::default());
+    // The page's trust: a signed root checked by it; an unsigned
+    // `lod.json` or untrusted root only with the unsigned switch
+    // (spec 4.7.4 S-3c).
+    let params = ocw_worldstore::stream::grid::IndexParams {
+        trust: options.trust_store(),
+        now_unix_s: ocw_server::unix_now_ms() / 1000,
+        policy: if options.allow_unsigned {
+            ocw_world::manifest::UnsignedPolicy::Warn
+        } else {
+            ocw_world::manifest::UnsignedPolicy::Refuse
+        },
+    };
+    Some(ocw_ui::far_view::FarViewLoader::new(index, fetch).with_params(params))
+}
+
+/// The streaming's systems (they rest without a [`WorldStream`]).
+pub fn add_systems(app: &mut App) {
+    app.add_systems(PreUpdate, stream_world)
+        .add_systems(Update, ground_note.after(ocw_ui::ViewExtrasSet));
+}
+
 impl Plugin for WebWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(WorldStream::new(self.options.clone(), self.session.clone()))
-            .add_systems(PreUpdate, stream_world)
-            .add_systems(Update, ground_note.after(ocw_ui::ViewExtrasSet));
+        app.insert_resource(WorldStream::new(self.options.clone(), self.session.clone()));
+        add_systems(app);
         // The route library of the page's world (spec 2.7 Q1 (a)).
         if let Some(url) = &self.options.library {
             app.insert_resource(crate::routes::WebRouteLibrary::new(
@@ -2254,27 +2319,8 @@ impl Plugin for WebWorldPlugin {
             });
         }
         // The far view from the grid's pyramid (spec 4.7.4 S-3b).
-        if let Some(index) = self.options.far_view_index() {
-            #[cfg(target_arch = "wasm32")]
-            let fetch: Box<dyn ocw_ui::far_view::LodFetch> = Box::new(crate::browser::FarViewFetch);
-            #[cfg(not(target_arch = "wasm32"))]
-            let fetch: Box<dyn ocw_ui::far_view::LodFetch> =
-                Box::new(ocw_ui::far_view::NativeFetch::default());
-            // The page's trust: a signed root checked by it; an unsigned
-            // `lod.json` or untrusted root only with the unsigned switch
-            // (spec 4.7.4 S-3c).
-            let params = ocw_worldstore::stream::grid::IndexParams {
-                trust: self.options.trust_store(),
-                now_unix_s: ocw_server::unix_now_ms() / 1000,
-                policy: if self.options.allow_unsigned {
-                    ocw_world::manifest::UnsignedPolicy::Warn
-                } else {
-                    ocw_world::manifest::UnsignedPolicy::Refuse
-                },
-            };
-            app.insert_resource(
-                ocw_ui::far_view::FarViewLoader::new(index, fetch).with_params(params),
-            );
+        if let Some(far) = far_view_loader(&self.options) {
+            app.insert_resource(far);
         }
         #[cfg(not(target_arch = "wasm32"))]
         app.add_systems(

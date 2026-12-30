@@ -1408,6 +1408,7 @@ class OldMaps(unittest.TestCase):
         self.assertNotIn('"/worlds/grid/"', page)
         for f in ("build-web.sh", "web-remote.sh", "web-preview-site.py"):
             self.assertIn("ocw-old-maps.js", (HERE / f).read_text(), f)
+            self.assertIn("ocw-here.js", (HERE / f).read_text(), f)
 
 
 class RoomImage(unittest.TestCase):

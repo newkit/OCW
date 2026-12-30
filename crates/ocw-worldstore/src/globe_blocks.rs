@@ -31,7 +31,7 @@ use ocw_world::grid::files::ZoneEntry;
 use crate::names::NameView;
 use crate::stream::grid::route_line::{RouteLine, route_line};
 use crate::stream::grid::{
-    GridVersion, IndexParams, fetch_block, open_index, pick_zone, source_of,
+    GridVersion, IndexParams, fetch_block, open_index, pick_zone, source_of, spec_from,
 };
 use crate::stream::{ChunkStore, RangeFetch};
 use crate::world_list::{ListedArea, ListedWorld};
@@ -507,30 +507,52 @@ fn zone_of<'a>(v: &'a GridVersion, spec: &str, block: &str) -> Result<&'a ZoneEn
     }
 }
 
+/// Whether a zone of `v` has the block.
+fn holds(v: &GridVersion, block: &str) -> bool {
+    (v.index.zones.iter()).any(|z| z.blocks.iter().any(|b| b.name == block))
+}
+
 /// Fetches blocks of the listed worlds: each world's version opened once
 /// ([`open_index`]: its signed root and block manifests checked, kept in
 /// the store), then the block as a ride fetches it ([`fetch_block`]: from
 /// the store by its SHA-256, else over the network, checked and kept).
+/// The earth is opened around a place, so once for each land that hangs
+/// together.
 #[derive(Debug, Default)]
 pub struct BlockSource {
-    versions: Mutex<HashMap<String, Arc<GridVersion>>>,
+    versions: Mutex<HashMap<String, Vec<Arc<GridVersion>>>>,
 }
 
 impl BlockSource {
+    /// The version of `spec` with `block`.
     async fn version<F: RangeFetch, S: ChunkStore>(
         &self,
         fetch: &F,
         spec: &str,
+        block: &str,
         params: &IndexParams,
         keep: Option<&S>,
     ) -> Result<Arc<GridVersion>, String> {
-        let known = self.versions.lock().ok().and_then(|v| v.get(spec).cloned());
+        let known = self.versions.lock().ok().and_then(|m| {
+            let vs = m.get(spec)?;
+            vs.iter().find(|v| holds(v, block)).cloned()
+        });
         if let Some(v) = known {
             return Ok(v);
         }
-        let v = Arc::new(open_index(fetch, spec, params, keep).await?);
-        if let Ok(mut m) = self.versions.lock() {
-            m.insert(spec.to_owned(), v.clone());
+        // The earth's address names no place: opened there it would have
+        // only the land of its first region.
+        let at = GridBlock::parse(block).map(|b| {
+            let half = f64::from(b.size) / 2.0;
+            let mid = |km: i32| (f64::from(km) + half) * 1000.0;
+            b.zone.inverse(mid(b.e_km), mid(b.n_km))
+        });
+        let there = at.map_or_else(|| spec.to_owned(), |(lat, lon)| spec_from(spec, lat, lon));
+        let v = Arc::new(open_index(fetch, &there, params, keep).await?);
+        if holds(&v, block)
+            && let Ok(mut m) = self.versions.lock()
+        {
+            m.entry(spec.to_owned()).or_default().push(v.clone());
         }
         Ok(v)
     }
@@ -546,7 +568,7 @@ impl BlockSource {
         params: &IndexParams,
         keep: Option<&S>,
     ) -> Result<RouteLine, String> {
-        let v = self.version(fetch, spec, params, keep).await?;
+        let v = self.version(fetch, spec, start_block, params, keep).await?;
         let zone = zone_of(&v, spec, start_block)?;
         route_line(fetch, &v, zone, name, start_block, keep).await
     }
@@ -560,16 +582,20 @@ impl BlockSource {
         keep: Option<&S>,
     ) -> Result<BlockLines, String> {
         let spec = &ask.key.spec;
-        let v = self.version(fetch, spec, params, keep).await?;
-        let zone = pick_zone(&v.index, source_of(spec).and_then(|s| s.zone).as_deref())?;
         let name = ask.key.block.name();
+        let v = self.version(fetch, spec, &name, params, keep).await?;
+        let zone = zone_of(&v, spec, &name)?;
         let b = zone
             .blocks
             .iter()
             .find(|b| b.name == name)
             .ok_or_else(|| format!("{spec}: no graph block {name}"))?;
-        let frame = zone.frame()?;
         let (bytes, _) = fetch_block(fetch, &v.base_url, b, keep, v.root_sha256.is_some()).await?;
+        // Its region's frame (a zone may hold several regions).
+        let frame = match ocw_world::grid::earth::block_frame(&bytes) {
+            Ok((_, f)) => f,
+            Err(_) => zone.frame()?,
+        };
         block_lines(&bytes, &ask.key, &frame)
     }
 }

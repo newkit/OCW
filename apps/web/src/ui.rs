@@ -1015,6 +1015,8 @@ pub fn hud_layout_view_json(
         "console_button": touch.console,
         // The slot of the page's Devices button after it.
         "devices_slot": touch.devices,
+        // The slot of the page's Where I am button, the last.
+        "here_slot": touch.here,
         // The bands of the faster / slower marks and feedback.
         "zone_bands": touch.zone_bands,
         "big_lines": boxes.big_lines,
@@ -1502,7 +1504,7 @@ pub fn gpx_on(world: &World) -> bool {
 
 /// `ride.save`: the ride so far as a FIT download (and a GPX file beside
 /// it, spec 3.2.4a); a new recording starts.
-fn save_ride(world: &mut World) -> Result<String, String> {
+pub(crate) fn save_ride(world: &mut World) -> Result<String, String> {
     // The ride ends: a Strava recording in it is written too.
     crate::strava::stop(world);
     let (ride, virtual_s) = {
