@@ -542,5 +542,21 @@ fn channel(
             }
         }
     }
-    cells::build(g, &triangles, None)
+    let tile = cells::build(g, &triangles, None)?;
+    // Between the sections too, where a grid edge drops away beside it.
+    for f in tile.cells.values().flat_map(|c| &c.faces) {
+        if f.surface != Surface::Stream {
+            continue;
+        }
+        for v in f.indices.map(|i| &tile.vertices[i as usize]) {
+            let [x, _, z] = v.bed.map(f64::from);
+            if v.shore_m.abs() < 0.02
+                && f64::from(v.level) - ground([x + g.origin.x, z + g.origin.y])?
+                    > MAX_RAISED_M + 0.2
+            {
+                return Err(Skip::Raised);
+            }
+        }
+    }
+    Ok(tile)
 }

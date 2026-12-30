@@ -163,18 +163,24 @@ impl WaterTile {
     }
 
     /// Whether water lies at local (x, z) or within `r` metres of it (the
-    /// foot of a trunk).
+    /// foot of a trunk, the rim of a patch on the ground).
     pub fn wet(&self, samples: u32, x: f32, z: f32, r: f32) -> bool {
         let at = |x, z| {
             self.sample(samples as usize, x, z)
                 .is_some_and(|s| s.level.is_some())
         };
         at(x, z)
-            || (r > 0.0
-                && (0..8).any(|i| {
-                    let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                    at(x + c * r, z + s * r)
-                }))
+            || (r > 0.0 && {
+                // Rings half a metre apart: no brook slips in between.
+                let rings = (r / 0.5).ceil();
+                (1..=rings as u32).any(|ring| {
+                    let r = r * ring as f32 / rings;
+                    (0..8).any(|i| {
+                        let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                        at(x + c * r, z + s * r)
+                    })
+                })
+            })
     }
 
     /// Whether any water lies in the box from `lo` to `hi` (local x, z), by
@@ -552,6 +558,17 @@ pub(crate) fn fixture(size_m: f32, samples: u32) -> Arc<WaterTile> {
 mod tests {
     use super::*;
     const KEY: TileKey = TileKey { x: 5, z: -2 };
+
+    #[test]
+    fn a_wide_patch_finds_a_narrow_brook_between_its_centre_and_its_rim() {
+        // Half a metre of water at the corner of the tile.
+        let tile = fixture(10., 21);
+        assert!(tile.wet(21, 0.2, 0.2, 0.));
+        assert!(!tile.wet(21, 2., 0.25, 0.));
+        assert!(!tile.wet(21, 2., 0.25, 1.));
+        assert!(tile.wet(21, 2., 0.25, 1.8));
+        assert!(tile.wet(21, 2., 0.25, 3.5));
+    }
 
     #[test]
     fn records_are_bounded_versioned_and_cut_on_whole_tiles() {

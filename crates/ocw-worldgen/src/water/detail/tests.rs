@@ -616,6 +616,31 @@ fn water_on_a_cross_slope_lies_in_the_slope_and_not_on_a_wall() {
     }
 }
 
+/// Near the ends of a bed, where it runs out into the ribbon, the ground
+/// can drop away beside it on one point of the grid (Schaan
+/// 47.18854,9.55321: 1.1 m, 2026-12-30).
+#[test]
+fn a_dip_near_the_end_leaves_no_water_on_a_wall() {
+    let mut refused = 0;
+    for dip in 1..9 {
+        for (row, point) in (19..43).flat_map(|p| [(20, p), (21, p)]) {
+            let mut pkg = earth();
+            let plan = stream(&mut pkg, [102.5, 102.], [202.5, 102.]);
+            pkg.tiles.get_mut(&KEY).unwrap().heights[row * 201 + point] -= dip as f32 * 0.5;
+            let report = plan.bake(&mut pkg, &HashSet::new());
+            refused += report.retained.get(&Skip::Raised).copied().unwrap_or(0);
+            if report.reaches > 0 {
+                assert!(
+                    raised(&pkg) <= 0.71,
+                    "{dip} {row} {point}: {}",
+                    raised(&pkg)
+                );
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
 /// A pond in Andorra stood 2.5 m above the hillside below it (42.45211,
 /// 1.46944, 2026-12-30).
 #[test]
