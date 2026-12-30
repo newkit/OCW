@@ -642,7 +642,7 @@ class SkippedStepTest(unittest.TestCase):
         self.assertEqual(wb.not_here("BrowserType.launch: Executable doesn't exist at ~/x"), "it is not installed")
         self.assertIsNone(wb.not_here("Timeout 30000ms exceeded"))
         for env, want in (({}, 0), ({"OCW_SKIP_EXIT": "77"}, 77), ({"OCW_SKIP_EXIT": "77", "OCW_NEED_PLAYWRIGHT": "1"}, 1)):
-            with mock.patch.dict(os.environ, env), mock.patch("builtins.print") as p:
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch("builtins.print") as p:
                 self.assertEqual(wb.skipped("t", "why"), want)
                 self.assertIn("SKIPPED", p.call_args[0][0])
 
