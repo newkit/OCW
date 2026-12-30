@@ -70,6 +70,7 @@ pub mod light_grid;
 pub mod light_look;
 pub mod lod;
 pub mod lod_blend;
+pub mod look_around;
 mod maps_library;
 pub mod material_stream;
 pub mod materials;
@@ -309,6 +310,9 @@ pub struct RideView {
     /// A guided camera path being played (spec §14 Phase 13 G5, flyover
     /// videos): the camera is put here instead of following the rider.
     pub guided_camera: Option<GuidedCamera>,
+    /// Looking around with the phone at the rider's real place (spec
+    /// 3.2.9): the camera stands there; the ride goes on.
+    pub look_around: Option<look_around::LookView>,
     /// The ride photographer (spec §2.11): the person or the drone and
     /// the flash; `None`: nobody there.
     pub photographer: Option<photographer::PhotographerView>,
@@ -512,6 +516,7 @@ impl RideView {
             hit_warning: None,
             camera_fx: CameraFx::default(),
             guided_camera: None,
+            look_around: None,
             photographer: None,
             photographers: Vec::new(),
             strava_s: None,
