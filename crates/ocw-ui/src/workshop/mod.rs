@@ -358,9 +358,24 @@ pub fn keeps_damage(capture: bool, no_hearts: bool) -> bool {
     !capture && !no_hearts
 }
 
+/// The same phone budget for the workshop in a ride and in its own page.
+/// The renderer already uses this limit on WebGL 2, including on desktops.
+fn picture_budget(
+    quality: Option<Res<crate::quality::QualityContext>>,
+    thumbs: Option<ResMut<ocw_render::thumbs::Thumbnails>>,
+) {
+    if let Some(q) = quality
+        && (q.device.ios || q.device.handheld())
+        && let Some(mut thumbs) = thumbs
+    {
+        thumbs.cache.set_cap(ocw_render::thumbs::CACHE_SIZE_GL);
+    }
+}
+
 impl Plugin for WorkshopPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PageNavigation>();
+        app.init_resource::<PageNavigation>()
+            .add_systems(Startup, picture_budget);
         if !app.is_plugin_added::<WorkshopCorePlugin>() {
             app.add_plugins(WorkshopCorePlugin);
         }

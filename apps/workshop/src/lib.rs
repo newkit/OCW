@@ -691,12 +691,6 @@ pub fn app(options: PageOptions, back: ReturnTo, start: AccountStart) -> App {
         app.insert_resource(bevy::light::PointLightShadowMap { size });
     }
     if memory.phone {
-        // The GL renderer also uses this budget on larger devices. A phone
-        // using WebGPU still has the same limit on pictures (4T).
-        app.world_mut()
-            .resource_mut::<ocw_render::thumbs::Thumbnails>()
-            .cache
-            .set_cap(ocw_render::thumbs::CACHE_SIZE_GL);
         app.add_systems(Startup, move || {
             info!(
                 "phone memory: shadow map at most {}², point shadow cube {}²",

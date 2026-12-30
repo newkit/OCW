@@ -1105,6 +1105,29 @@ fn app_with(storage: &PageStorage, open: Open, api: GpuApi, device: DeviceInfo) 
 }
 
 #[test]
+fn webgpu_uses_the_same_phone_picture_limit_in_the_shared_workshop() {
+    use ocw_render::thumbs::Thumbnails;
+
+    // Install the shared workshop through its plugins without the standalone
+    // page's renderer setup. The ride can open the same pages directly.
+    for (device, limit) in [
+        (iphone(), 48),
+        (DeviceInfo::from_json(r#"{"mobile":true}"#), 48),
+        (DeviceInfo::default(), 160),
+    ] {
+        let mut app = app_with(
+            &PageStorage::memory(),
+            Open::Workshop,
+            GpuApi::WebGpu,
+            device,
+        );
+        app.init_resource::<Thumbnails>();
+        frames(&mut app, 2);
+        assert_eq!(state_of(&app)["pictures"]["limit"], limit);
+    }
+}
+
+#[test]
 fn a_phone_takes_the_small_shadow_maps_and_desktops_keep_theirs() {
     let p = phone_memory(&iphone());
     assert!(p.phone);
