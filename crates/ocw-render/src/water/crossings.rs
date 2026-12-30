@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use bevy::math::{DVec3, Vec3, Vec3Swizzles};
+use bevy::math::{DVec3, Vec2, Vec3, Vec3Swizzles};
+use ocw_world::package::{TileKey, WorldPackage};
 
 use crate::package::MeshArrays;
 use crate::road_mesh::{Kind, decode_b};
@@ -20,9 +21,9 @@ const COVERS: [u8; 4] = [
     Kind::Sidewalk as u8,
 ];
 
-/// Vertical drop needed at the worst point of the overlap. Both surfaces
+/// Vertical drop at each corner needed to clear the overlap. Both surfaces
 /// are planar, so it suffices to check the vertices of their intersection.
-fn drop_for(water: [Vec3; 3], road: [Vec3; 3]) -> f32 {
+fn drop_for(water: [Vec3; 3], road: [Vec3; 3], stream: bool) -> Vec3 {
     let lo = road[0].min(road[1]).min(road[2]);
     let hi = road[0].max(road[1]).max(road[2]);
     let a = water[0].min(water[1]).min(water[2]);
@@ -34,14 +35,14 @@ fn drop_for(water: [Vec3; 3], road: [Vec3; 3]) -> f32 {
         || b.y + UNDER_M <= lo.y
         || a.y >= hi.y + OVER_M
     {
-        return 0.;
+        return Vec3::ZERO;
     }
     // Clip in double precision. A large origin and a thin road triangle
     // otherwise amplify millimetres of rounding into a spurious drop.
     let road = road.map(|p| p.as_dvec3());
     let normal = (road[1] - road[0]).cross(road[2] - road[0]);
     if normal.y <= 1e-8 {
-        return 0.;
+        return Vec3::ZERO;
     }
     // Clip to the three sides of the road triangle in xz. The intersection
     // of two triangles has at most six vertices.
@@ -69,19 +70,40 @@ fn drop_for(water: [Vec3; 3], road: [Vec3; 3]) -> f32 {
             (p, dp) = (q, dq);
         }
         if len < 3 {
-            return 0.;
+            return Vec3::ZERO;
         }
         poly = next;
         n = len;
     }
-    let height = |p: DVec3| ((p - road[0]).dot(normal) / normal.y) as f32;
-    if poly[..n].iter().all(|&p| height(p) >= OVER_M) {
-        return 0.;
+    let height = |p: DVec3| (p - road[0]).dot(normal) / normal.y;
+    if poly[..n].iter().all(|&p| height(p) >= f64::from(OVER_M)) {
+        return Vec3::ZERO;
     }
-    poly[..n]
-        .iter()
-        .map(|&p| height(p) + UNDER_M)
-        .fold(0., f32::max)
+    // A road touching one bank used to pull the entire section under
+    // the ground, sometimes five metres from the crossing. On a stream,
+    // distribute the correction by the contribution of each corner at
+    // the contact point. With barycentric weights w, dot(w, drop) is
+    // exactly the required clearance there. Taking componentwise maxima
+    // keeps every contact clear independent of the order of the roads.
+    let [a, b, c] = water.map(|p| p.as_dvec3().xz());
+    let area = (b - a).perp_dot(c - a);
+    let mut drop = DVec3::ZERO;
+    for &p in &poly[..n] {
+        let dy = height(p) + f64::from(UNDER_M);
+        if dy <= 0. {
+            continue;
+        }
+        let limit = if stream && area.abs() > 1e-8 {
+            let u = (p.xz() - a).perp_dot(c - a) / area;
+            let v = (b - a).perp_dot(p.xz() - a) / area;
+            let w = DVec3::new(1. - u - v, u, v).max(DVec3::ZERO);
+            w * (dy / w.length_squared())
+        } else {
+            DVec3::splat(dy)
+        };
+        drop = drop.max(limit);
+    }
+    drop.as_vec3()
 }
 
 /// Long or unusually wide spans go through the direct check. Bound the
@@ -96,21 +118,82 @@ fn cells(t: [Vec3; 3]) -> Option<impl Iterator<Item = (i32, i32)>> {
     Some((x0..=x1).flat_map(move |x| (z0..=z1).map(move |z| (x, z))))
 }
 
+/// Retain just the road faces next to the few stream triangles waiting
+/// for ground, including the shoulders. The full road mesh is packed
+/// and released after this build.
+pub(super) fn near(water: &MeshArrays, roads: &MeshArrays) -> MeshArrays {
+    let mut out = MeshArrays::default();
+    let mut places = std::collections::HashSet::new();
+    let all = water.indices.as_chunks::<3>().0.iter().any(|t| {
+        if let Some(keys) = cells(t.map(|i| Vec3::from(water.positions[i as usize]))) {
+            places.extend(keys);
+            false
+        } else {
+            true
+        }
+    });
+    for t in roads.indices.as_chunks::<3>().0 {
+        if let Some(uv) = roads.uvs_b.get(t[0] as usize)
+            && !COVERS.contains(&decode_b(uv[0]).1)
+        {
+            continue;
+        }
+        let tri = t.map(|i| roads.positions[i as usize]);
+        if all
+            || cells(tri.map(Vec3::from)).is_none_or(|mut keys| keys.any(|k| places.contains(&k)))
+        {
+            let b = out.positions.len() as u32;
+            out.positions.extend(tri);
+            out.indices.extend([b, b + 1, b + 2]);
+        }
+    }
+    out
+}
+
 /// Lowers the water under the drawn roads. Where roads lie over each other
 /// the way from under the upper one may end on the lower one, so what has
 /// moved is looked at again until nothing moves.
 pub fn under_roads(water: &mut MeshArrays, roads: &MeshArrays) {
+    fit_crossings(water, roads, None);
+}
+
+pub(crate) fn fit_crossings(
+    water: &mut MeshArrays,
+    roads: &MeshArrays,
+    pkg: Option<&WorldPackage>,
+) {
     if water.indices.is_empty() || roads.indices.is_empty() {
         return;
     }
     let all = water.indices.as_chunks::<3>().0.to_vec();
     let mut faces = all.clone();
     for _ in 0..MOST_ROUNDS {
-        let moved = lower(water, &faces, roads);
-        let touched = |t: &&[u32; 3]| t.iter().any(|&i| moved[i as usize]);
+        let lowered = lower(water, &faces, roads);
+        // Rounding alone is no move.
+        let touched = |t: &&[u32; 3]| t.iter().any(|&i| lowered[i as usize] > 1e-3);
         faces = all.iter().filter(touched).copied().collect();
         if faces.is_empty() {
             return;
+        }
+        // The water dives through grass before passing under the road.
+        // On a fold even the untouched end of a face can be closer
+        // to the ground than the ribbon's nominal lift. Limit depth
+        // on all three corners so the interpolated edge fades before
+        // it meets the grass. Keep negative depths below ground.
+        for &v in faces.iter().flatten() {
+            let i = v as usize;
+            if let Some([depth, kind]) = water.uvs.get_mut(i)
+                && *kind == super::KIND_DRAPED
+            {
+                let [x, y, z] = water.positions[i];
+                let mut lift = super::RIBBON_LIFT_M - lowered[i];
+                if let Some(h) = pkg.and_then(|p| p.surface_height(x.into(), z.into())) {
+                    lift = lift.min(y - h as f32);
+                }
+                // The first two centimetres of correction do not thin
+                // the middle of the stream upstream of the crossing.
+                *depth = depth.min(super::stream_depth(lift / (super::RIBBON_LIFT_M - 0.02)));
+            }
         }
     }
 }
@@ -119,10 +202,10 @@ pub fn under_roads(water: &mut MeshArrays, roads: &MeshArrays) {
 /// to the road below, and that one the next: a round for each of them.
 const MOST_ROUNDS: usize = 64;
 
-/// One round for the faces `all`: which vertices it moved. Index the small
+/// One round for the faces `all` returns the drop at each vertex. Index the small
 /// ribbon mesh and walk the road mesh once. Combine the limits before
 /// moving shared vertices so road order cannot affect them.
-fn lower(water: &mut MeshArrays, all: &[[u32; 3]], roads: &MeshArrays) -> Vec<bool> {
+fn lower(water: &mut MeshArrays, all: &[[u32; 3]], roads: &MeshArrays) -> Vec<f32> {
     let mut index = HashMap::<_, Vec<[u32; 3]>>::new();
     let mut large = Vec::new();
     let tri = |t: [u32; 3]| t.map(|i| Vec3::from(water.positions[i as usize]));
@@ -145,9 +228,13 @@ fn lower(water: &mut MeshArrays, all: &[[u32; 3]], roads: &MeshArrays) -> Vec<bo
         }
         let road = t.map(|i| Vec3::from(roads.positions[i as usize]));
         let mut check = |&w: &[u32; 3]| {
-            let dy = drop_for(tri(w), road);
-            if dy > 0. {
-                for i in w {
+            let stream = water
+                .uvs
+                .get(w[0] as usize)
+                .is_some_and(|uv| uv[1] == super::KIND_DRAPED);
+            let drop = drop_for(tri(w), road, stream);
+            if drop != Vec3::ZERO {
+                for (i, dy) in w.into_iter().zip(drop.to_array()) {
                     lower[i as usize] = lower[i as usize].max(dy);
                 }
             }
@@ -163,12 +250,91 @@ fn lower(water: &mut MeshArrays, all: &[[u32; 3]], roads: &MeshArrays) -> Vec<bo
             all.iter().for_each(check);
         }
     }
-    // Rounding alone is no move.
-    let moved = lower.iter().map(|&dy| dy > 1e-3).collect();
-    for (p, dy) in water.positions.iter_mut().zip(lower) {
+    for (p, &dy) in water.positions.iter_mut().zip(&lower) {
         p[1] -= dy;
     }
-    moved
+    lower
+}
+
+/// On a diagonal crossing one bank can already be underground
+/// while the centre of the last row is still above the grass.
+/// Turn the shallow edge across this row, including terrain cuts.
+/// Only an actual line end qualifies. Two adjacent triangles can
+/// split their common edge differently when one fits the terrain.
+pub(crate) fn fade_ends(water: &mut MeshArrays, pkg: &WorldPackage, key: TileKey) {
+    let Some(lines) = pkg
+        .look
+        .water_lines
+        .as_ref()
+        .and_then(|w| w.tiles.get(&key))
+    else {
+        return;
+    };
+    let point = |p: [f32; 3]| Vec3::from(p).xz();
+    let covered: Vec<_> = water
+        .positions
+        .iter()
+        .zip(&water.uvs)
+        .filter(|(_, uv)| uv[1] == super::KIND_DRAPED && uv[0] < super::BANK_DEPTH_M - 0.001)
+        .map(|(&p, _)| point(p))
+        .collect();
+    if covered.is_empty() {
+        return;
+    }
+    let mut ends = Vec::new();
+    for line in lines
+        .iter()
+        .filter(|l| l.width_m < 8. && l.points.len() >= 2)
+    {
+        let p = &line.points;
+        let n = p.len();
+        for (end, b) in [(p[0], p[1]), (p[n - 1], p[n - 2])] {
+            // A shared row is not a culvert.
+            if super::edges::near_border(end, key, pkg.tile_size_m) {
+                continue;
+            }
+            let [x, _, z, width] = end;
+            let centre = Vec2::new(x, z);
+            let Some(along) = (Vec2::new(b[0], b[2]) - centre).try_normalize() else {
+                continue;
+            };
+            let on_end = |q: Vec2| {
+                let v = q - centre;
+                v.length_squared() <= (width * 0.5 + 0.005).powi(2) && v.dot(along).abs() < 0.005
+            };
+            if covered.iter().copied().any(on_end) {
+                for (i, (&v, uv)) in water.positions.iter().zip(&mut water.uvs).enumerate() {
+                    if uv[1] == super::KIND_DRAPED && on_end(point(v)) {
+                        uv[0] = uv[0].min(super::BANK_DEPTH_M);
+                        ends.push(i as u32);
+                    }
+                }
+            }
+        }
+    }
+    if ends.is_empty() {
+        return;
+    }
+    // A ground cut can leave a wet corner just centimetres from a
+    // buried one. Soften that edge over half a metre. Only the faces
+    // touching the end take part, even where another stream meets it.
+    const FADE_M: f32 = 0.5;
+    ends.sort_unstable();
+    for face in water.indices.as_chunks::<3>().0 {
+        if !face.iter().any(|i| ends.binary_search(i).is_ok()) {
+            continue;
+        }
+        let corners = face.map(|i| i as usize);
+        for i in corners {
+            if water.uvs[i][0] >= super::BANK_DEPTH_M - 0.001 {
+                continue;
+            }
+            for j in corners {
+                let d = point(water.positions[i]).distance(point(water.positions[j]));
+                water.uvs[j][0] = water.uvs[j][0].min(super::stream_depth(d / FADE_M));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -181,6 +347,29 @@ mod tests {
             indices: vec![0, 1, 2],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_culvert_at_one_corner_leaves_the_upstream_end_in_place() {
+        // Malbun. A few centimetres of overlap on the shoulder pulled
+        // several metres of just one half of the stream out of view.
+        let mut stream = triangle([[0., 11., 0.], [0., 11., 1.], [5., 11., 1.]]);
+        stream.uvs = vec![[0.35, super::super::KIND_DRAPED]; 3];
+        let road = triangle([[4.8, 10.9, -1.], [4.8, 10.9, 3.], [7., 10.9, 1.]]);
+        under_roads(&mut stream, &road);
+        let [a, b, c] = [0, 1, 2].map(|i| stream.positions[i][1]);
+        assert!(a > 10.99 && b > 10.99);
+        assert_eq!(stream.uvs[0][0], 0.35);
+        assert_eq!(stream.uvs[1][0], 0.35);
+        // Even where the water first reaches the grass, the
+        // interpolated depth already fades to zero opacity.
+        let t = super::super::RIBBON_LIFT_M / (a - c);
+        let at_grass = stream.uvs[0][0] * (1. - t) + stream.uvs[2][0] * t;
+        assert!(at_grass <= super::super::BANK_DEPTH_M);
+        // The whole clipped triangle is at least 5 cm under the road.
+        assert!(c <= 10.8501);
+        assert!(a * 0.04 + c * 0.96 <= 10.8501);
+        assert!(b * 0.04 + c * 0.96 <= 10.8501);
     }
 
     #[test]

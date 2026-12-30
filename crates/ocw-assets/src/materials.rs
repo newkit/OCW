@@ -1071,7 +1071,7 @@ mod tests {
     /// The materials drawn in another colour than their picture's (realism
     /// stage TX1c) are these and no others; above all not the worn, cracked
     /// asphalt (decided 2026-12-23: picture, colour and size stay), and not
-    /// meadow and farmland, whose pictures the season colours first.
+    /// meadow and farmland, whose colours follow the season.
     #[test]
     fn only_the_wrong_pictures_are_tinted() {
         let m = MaterialManifest::parse(SHIPPED).unwrap_or_else(|e| panic!("{e:#?}"));

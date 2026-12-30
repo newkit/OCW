@@ -18,7 +18,8 @@
 //!
 //! A line belongs to the tile of each of its segments' midpoints; a line
 //! crossing a tile border is cut there with its border segment in both
-//! tiles (the pieces overlap by one segment, the client draws both).
+//! tiles. A renderer can use that repeated segment to join the two
+//! pieces without drawing the shared strip of a stream twice.
 
 use std::collections::BTreeMap;
 
