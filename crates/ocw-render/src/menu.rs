@@ -1899,7 +1899,7 @@ fn spawn_grid(
             ));
             let (picture, label) = cell_parts(grid, cell);
             let thumb = match (cell.thumb.as_ref(), thumbs.as_mut()) {
-                (Some(k), Some(t)) => Some((k.aspect(), t.image(k, images))),
+                (Some(k), Some(t)) => Some(t.picture(k, images)),
                 _ => None,
             };
             node.with_children(|c| {
@@ -1917,14 +1917,9 @@ fn spawn_grid(
                     height: vh(GRID_ICON_VH),
                     ..default()
                 });
-                if let Some((aspect, img)) = thumb {
-                    // The rendering (square for the character's tiles),
-                    // on a dark ground until it has been drawn.
-                    icon.insert((
-                        ImageNode::new(img),
-                        BackgroundColor(Color::srgb(0.16, 0.16, 0.17)),
-                    ));
-                    let (w, h) = thumb_picture_vh(aspect);
+                if let Some(rendering) = thumb {
+                    icon.insert(rendering);
+                    let (w, h) = thumb_picture_vh(crate::thumbs::THUMB_ASPECT);
                     icon.entry::<Node>().and_modify(move |mut n| {
                         n.width = vh(w);
                         n.height = vh(h);

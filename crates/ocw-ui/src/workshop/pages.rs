@@ -203,8 +203,8 @@ pub(super) fn front_hub(rim: Vec3, rear: Vec3) -> Vec3 {
 /// What the small pictures of a group frame.
 fn shot_of(id: GroupId) -> RiderShot {
     match id {
-        GroupId::Part(Slot::Jersey) | GroupId::Design => RiderShot::Torso,
-        GroupId::Part(Slot::Glasses) => RiderShot::FaceFront,
+        GroupId::Part(Slot::Jersey) => RiderShot::Torso,
+        GroupId::Design => RiderShot::Chest,
         GroupId::Part(s) => MirrorSlot::Kit(s).shot(),
         GroupId::Char(c) => MirrorSlot::Char(c).shot(),
         _ => RiderShot::Body,
@@ -807,15 +807,20 @@ impl Workshop {
             }
             What::SpareFrame(i) => {
                 let f = ctx.cat.get(&ctx.garage.item(*i)?.part)?;
-                return part(f, f.profile?, here.look.frame);
+                return Some(ThumbKey::Part(PartThumb {
+                    profile: f.profile?,
+                    slot: ocw_render::thumb_shots::FRAMESET.into(),
+                    model: f.model.clone(),
+                    paint: here.look.frame,
+                }));
             }
             _ => {}
         }
         let (look, kit) = self.dressed(ctx, Some(what));
-        let shot = if matches!(id, GroupId::Colour(_)) {
-            RiderShot::FaceFront
-        } else {
-            shot_of(id)
+        let shot = match what {
+            _ if matches!(id, GroupId::Colour(_)) => RiderShot::Glasses,
+            What::Free(super::picker::Free::Hair(i)) => RiderShot::of_hair(*i),
+            _ => shot_of(id),
         };
         Some(ThumbKey::Rider(RiderThumb { look, kit, shot }))
     }

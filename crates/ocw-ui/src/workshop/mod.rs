@@ -2657,11 +2657,12 @@ fn workshop_input(
     mut console: ResMut<ConsoleState>,
     mut state: ResMut<WorkshopState>,
     mut ride_now: ResMut<RideNow>,
-    (host, mut navigation, signed_out, panel): (
+    (host, mut navigation, signed_out, panel, menu): (
         Option<Res<WorkshopHost>>,
         ResMut<PageNavigation>,
         Option<Res<SignedOut>>,
         Option<Res<ocw_render::workshop_page::PagePointer>>,
+        Option<Res<ocw_render::menu::MenuView>>,
     ),
 ) {
     let ride_url = host.as_ref().and_then(|h| h.ride_url);
@@ -2687,6 +2688,9 @@ fn workshop_input(
     let under_menu = *context == InputContext::Menu;
     if std::mem::replace(&mut st.under_menu, under_menu) && !under_menu {
         st.replaced = st.pointer_at.map(|at| (now, at));
+    }
+    if let Some(scene) = &mut st.scene {
+        scene.menu_below = under_menu && menu.is_some_and(|m| m.side);
     }
     let twice = st.replaced.is_some_and(|(t, at)| {
         now - t < DOUBLE_PRESS_S
@@ -3269,7 +3273,9 @@ fn write_view(
                 .map(|p| (*p, "Photo".to_string()))
         } else {
             room_sel.filter(|_| keys_or_pad).and_then(|it| {
-                Workshop::room_item_pos(&ctx, it).map(|p| (p, it.name(scene.stand).to_string()))
+                scene
+                    .room_mark(&ctx, it)
+                    .map(|p| (p, it.name(scene.stand).to_string()))
             })
         },
         moving: scene.cam.moving(),

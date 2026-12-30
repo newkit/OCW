@@ -689,7 +689,7 @@ weight_g = 2950
 fits = ["road"]
 standard = { speeds = 11, shifting = "mech", brake = "disc", family = "road" }
 includes = ["crankset.road-compact.entry", "cassette.road-11.entry", "chain.11-speed.entry"]
-model = "groupset-mech"
+model = "groupset-mech-11"
 sources = "groupset.road.entry"
 priced = 2026-11-13
 
@@ -735,7 +735,7 @@ fits = ["road", "tt"]
 standard = { speeds = 12, shifting = "electronic", brake = "disc", family = "road" }
 efficiency = 1
 includes = ["crankset.road-race.upper", "cassette.road-race.upper", "chain.12-speed-race.upper"]
-model = "groupset-electronic"
+model = "groupset-electronic-race"
 sources = "groupset.road.upper"
 priced = 2026-11-13
 
@@ -782,7 +782,7 @@ fits = ["gravel"]
 standard = { speeds = 12, shifting = "electronic", brake = "disc", family = "gravel" }
 efficiency = 1
 includes = ["crankset.gravel-1x.top", "cassette.gravel-12.top", "chain.12-speed-race.top"]
-model = "groupset-gravel-electronic"
+model = "groupset-gravel-top"
 sources = "groupset.gravel.top"
 priced = 2026-11-13
 

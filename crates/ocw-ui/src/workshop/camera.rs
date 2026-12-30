@@ -241,6 +241,12 @@ impl Shot {
 /// the wall of bikes behind them.
 const PAGE_FROM: Vec3 = Vec3::new(-0.42, 0.0, 0.91);
 
+/// The share of an upright window's height that the page *Name, height,
+/// weight* leaves free over it: it is as high as its width asks for.
+pub fn over_menu(aspect: f32) -> f32 {
+    (0.95 - 0.57 * aspect).clamp(0.38, 0.75)
+}
+
 /// Where a camera at `eye` looks so that `subject` is at `at` of its picture
 /// (−1 … 1, right and up); `tan`: of half its field of view.
 pub fn aimed(eye: Vec3, subject: Vec3, at: Vec2, tan: f32, aspect: f32) -> Vec3 {
@@ -294,6 +300,9 @@ pub struct Poses<'a> {
     pub aspect: f32,
     /// A phone on its side: the panel's share of the window's width.
     pub side: Option<f32>,
+    /// The menu's page about the rider is open: on an upright window it
+    /// covers less than the panel.
+    pub menu_below: bool,
     /// How near the views beside the panel are (< 1 closer).
     pub zoom: f32,
 }
@@ -334,10 +343,12 @@ impl Poses<'_> {
         let stand = self.stand_centre();
         // The free area (shares of the window) and its middle.
         let (free, mid) = if aspect < 1.0 {
-            (
-                Vec2::new(1.0, UPRIGHT_TOP),
-                Vec2::new(0.0, 1.0 - UPRIGHT_TOP),
-            )
+            let top = if self.menu_below {
+                over_menu(aspect)
+            } else {
+                UPRIGHT_TOP
+            };
+            (Vec2::new(1.0, top), Vec2::new(0.0, 1.0 - top))
         } else {
             let right = if page { WIDE_RIGHT } else { LIST_RIGHT };
             let panel = self.side.unwrap_or(right / 720.0 / aspect).min(0.6);
@@ -659,12 +670,46 @@ mod tests {
         assert!(!m.moving());
     }
 
+    /// Regression (the pictures of stage 4, 2026-12-29: a small rider high
+    /// over an empty floor): over *Name, height, weight* on an upright phone
+    /// the rider is whole, large and in the middle of what the page leaves.
+    #[test]
+    fn the_rider_fills_what_the_menu_leaves() {
+        let l = layout();
+        for size in [
+            Vec2::new(390.0, 844.0),
+            Vec2::new(360.0, 640.0),
+            Vec2::new(430.0, 932.0),
+        ] {
+            for scale in [0.88, 1.0, 1.12] {
+                let p = Poses {
+                    scale,
+                    menu_below: true,
+                    ..poses(&l, size.x / size.y)
+                };
+                let pose = p.pose(View::List(Shot::Body), &Orbit::default());
+                let (feet, _) = l.mirror_rider();
+                let head = ocw_render::thumbs::head_centre(scale, 0.0).y + 0.12 * scale;
+                let at = |y: f32| pose.to_screen(size, feet + Vec3::Y * y).unwrap();
+                let (top, bottom) = (at(head), at(0.0));
+                let free = size.y * over_menu(size.x / size.y);
+                let what = format!("{size} {scale}: {top} {bottom} of {free}");
+                assert!(top.y > 0.0 && bottom.y < free, "{what}");
+                assert!(bottom.y - top.y > 0.6 * free, "{what}");
+                let mid = 0.5 * (top.y + bottom.y) / free;
+                assert!((0.4..0.6).contains(&mid), "{what}");
+                assert!((top.x - size.x * 0.5).abs() < size.x * 0.12, "{what}");
+            }
+        }
+    }
+
     fn poses(l: &Layout, aspect: f32) -> Poses<'_> {
         Poses {
             layout: l,
             scale: 1.0,
             aspect,
             side: None,
+            menu_below: false,
             zoom: 1.0,
         }
     }

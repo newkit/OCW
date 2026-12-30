@@ -615,15 +615,20 @@ pub fn go_ride_sign(layout: &ocw_assets::workshop::Layout) -> Vec3 {
 }
 
 /// Where the sign hangs (logical px, its middle): on the door where that is
-/// in the picture (`door`), else at the left edge, a quarter down – clear of
-/// the top left corner (the account page's back button), the hearts and the
-/// edge buttons. In an upright window the bikes are at both places: at the
-/// bottom, on the floor.
+/// in the picture (`door`), else at the bottom, on the free floor: at the
+/// left, in an upright window in the middle – clear of the bikes and of the
+/// top corners.
 pub fn go_ride_place(size: Vec2, door: Option<Vec2>) -> Vec2 {
     if size.y > size.x {
         return Vec2::new(size.x * 0.5, size.y - 44.0);
     }
-    door.unwrap_or_else(|| Vec2::new(size.x * 0.02 + 110.0, size.y * 0.28))
+    door.unwrap_or_else(|| Vec2::new(size.x * 0.02 + 110.0, size.y - 44.0))
+}
+
+/// Where the sign with a hung bike's name is: on the rail over the bike. Under
+/// it, in the room, the bike on the stand is in front of the wall.
+pub fn name_sign(h: &ocw_assets::workshop::Hook) -> Vec3 {
+    Vec3::new(h.hook.x, h.hook.y + 0.04, h.card.z)
 }
 
 /// The garage door's roller-shutter grey, its slats a little lighter.
@@ -1069,11 +1074,11 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
                     TextLayout::no_wrap(),
                 ));
             });
-            // The ride window.
+            // The ride window: on the free floor, below the bikes.
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    top: vh(8.5),
+                    bottom: vh(3.0),
                     right: vw(2.0),
                     width: vw(RIDE_WINDOW_VW),
                     aspect_ratio: Some(16.0 / 9.0),
@@ -1089,8 +1094,9 @@ fn spawn_ui(commands: &mut Commands, image: Handle<Image>) -> Entity {
             root.spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    bottom: vh(9.0),
-                    left: vw(4.0),
+                    // (Over "Go Ride!".)
+                    bottom: px(92),
+                    left: vw(2.0),
                     max_width: vw(55.0),
                     padding: UiRect::axes(vh(1.6), vh(1.0)),
                     border_radius: BorderRadius::all(vh(1.0)),
@@ -1557,6 +1563,14 @@ fn draw_ui(
         } else {
             Display::None
         };
+        // On an upright window where the panel has it: lower it is on the
+        // logo.
+        let upright = windows.single().is_ok_and(|w| w.height() > w.width());
+        (n.left, n.top) = if upright {
+            (px(10.0 / k), px(18.0 / k))
+        } else {
+            (vw(2.0), vh(8.5))
+        };
     }
     // Cards and the ring follow the camera: rebuilt every frame (a few
     // nodes), placed from this frame's camera (the view the app wrote just
@@ -1607,7 +1621,9 @@ fn draw_ui(
             let Some(h) = layout.hooks.get(i) else {
                 continue;
             };
-            let Some(at) = project(h.card) else { continue };
+            let Some(at) = project(name_sign(h)) else {
+                continue;
+            };
             let focused = view.focus == Some(i);
             let lines = if focused {
                 b.card.clone()
@@ -1621,7 +1637,7 @@ fn draw_ui(
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(at.x - 115.0),
-                        top: px(at.y - 14.0 - 26.0 * (lines.len() as f32 - 1.0)),
+                        top: px(at.y - 14.0),
                         width: px(230.0),
                         justify_content: JustifyContent::Center,
                         ..default()
@@ -1671,7 +1687,7 @@ fn draw_ui(
         // The "+" hook.
         if let Some(h) = layout.hooks.last()
             && rooms
-            && let Some(at) = project(h.card)
+            && let Some(at) = project(name_sign(h))
         {
             commands.entity(cards).with_children(|c| {
                 c.spawn((
@@ -1910,24 +1926,29 @@ fn standing_pose(c: &ocw_core::Character, t: f32) -> ocw_assets::pose::Pose {
 }
 
 /// Every node of the standing rider in the workshop's world (yaw, idle
-/// pose at `t`): the same transforms [`spawn_rider_model`] and
-/// [`sync_rider`] give the node entities, composed as Bevy's transform
-/// propagation composes them.
+/// pose at `t`).
 pub fn standing_rider_nodes(
     layout: &Layout,
     c: &ocw_core::Character,
     yaw: f32,
     t: f32,
 ) -> Vec<Mat4> {
-    let model = ocw_assets::shipped::rider_model();
     let c = c.validated();
-    let scale = body_scale(&c);
-    let pose = standing_pose(&c, t);
+    standing_nodes(standing_rider_root(layout, body_scale(&c), yaw), &c, t)
+}
+
+/// The nodes of the rider standing at `root`: the same transforms
+/// [`spawn_rider_model`] and [`sync_rider`] give the node entities, composed
+/// as Bevy's transform propagation composes them.
+pub fn standing_nodes(root: Transform, c: &ocw_core::Character, t: f32) -> Vec<Mat4> {
+    let model = ocw_assets::shipped::rider_model();
+    let scale = body_scale(c);
+    let pose = standing_pose(c, t);
     let posed: HashMap<&str, Quat> = pose.rotations().into_iter().collect();
-    let root = standing_rider_root(layout, scale, yaw).to_matrix();
+    let root = root.with_scale(Vec3::ONE).to_matrix();
     let mut out: Vec<Mat4> = Vec::with_capacity(model.nodes.len());
     for (i, node) in model.nodes.iter().enumerate() {
-        let mut translation = ocw_assets::rider::node_translation(model, i, &c);
+        let mut translation = ocw_assets::rider::node_translation(model, i, c);
         let mut rotation = node.rotation;
         if node.name == ocw_assets::pose::nodes::PELVIS {
             (translation, rotation) = pose.pelvis;
