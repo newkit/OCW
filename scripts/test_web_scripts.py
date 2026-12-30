@@ -1409,6 +1409,7 @@ class OldMaps(unittest.TestCase):
         for f in ("build-web.sh", "web-remote.sh", "web-preview-site.py"):
             self.assertIn("ocw-old-maps.js", (HERE / f).read_text(), f)
             self.assertIn("ocw-here.js", (HERE / f).read_text(), f)
+            self.assertIn("ocw-look.js", (HERE / f).read_text(), f)
 
 
 class RoomImage(unittest.TestCase):

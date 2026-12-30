@@ -80,6 +80,10 @@ struct Look {
 /// Give up on the maps after this long (s).
 const LOOK_S: f64 = 25.0;
 
+/// The systems of this module: the look-around view comes after them.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HereSet;
+
 pub struct HerePlugin;
 
 impl Plugin for HerePlugin {
@@ -89,6 +93,7 @@ impl Plugin for HerePlugin {
             (step, mark)
                 .chain()
                 .in_set(crate::ViewExtrasSet)
+                .in_set(HereSet)
                 .run_if(resource_exists::<HereIcon>)
                 .run_if(resource_exists::<HereHost>),
         );

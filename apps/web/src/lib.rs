@@ -85,6 +85,7 @@ pub mod here;
 mod input_effect;
 pub mod junction_box;
 pub mod loading;
+pub mod look_around;
 pub mod materials;
 pub mod memory;
 #[cfg(test)]
@@ -1653,6 +1654,14 @@ pub fn page_xr_shot(json: &str) -> String {
         Ok(data) => bridge::report("xr-shot", data).err().unwrap_or_default(),
         Err(e) => format!("not JSON: {e}"),
     }
+}
+
+/// `window.ocw.lookEvent(kind, values)`: what the look-around control and
+/// the orientation sensors said (spec 3.2.9, `ocw-look.js`).
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = lookEvent)]
+pub fn look_event(kind: &str, values: &[f64]) {
+    look_around::say(kind, values);
 }
 
 /// `window.ocw.hereEvent(kind, lat, lon, accuracy)`: what the location

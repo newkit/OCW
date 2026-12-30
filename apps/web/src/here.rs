@@ -85,7 +85,7 @@ impl LocationSource for PageSource {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn page_call(name: &str, arg: Option<&str>) {
+pub(crate) fn page_call(name: &str, arg: Option<&str>) {
     use wasm_bindgen::{JsCast, JsValue};
     let Some(w) = web_sys::window() else { return };
     let f = js_sys::Reflect::get(&w, &name.into()).ok();
@@ -98,7 +98,7 @@ fn page_call(name: &str, arg: Option<&str>) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn page_call(_name: &str, _arg: Option<&str>) {}
+pub(crate) fn page_call(_name: &str, _arg: Option<&str>) {}
 
 /// The page's own options, for a ride that starts in the page.
 #[derive(Resource, Clone)]
@@ -157,7 +157,7 @@ impl Plugin for WebHerePlugin {
 
 /// Whose settings the page's help names.
 #[cfg(target_arch = "wasm32")]
-fn device() -> ocw_client::here::Device {
+pub(crate) fn device() -> ocw_client::here::Device {
     let nav = web_sys::window().map(|w| w.navigator());
     let ua = nav.as_ref().and_then(|n| n.user_agent().ok());
     device_of(
@@ -167,7 +167,7 @@ fn device() -> ocw_client::here::Device {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn device() -> ocw_client::here::Device {
+pub(crate) fn device() -> ocw_client::here::Device {
     device_of("", 0)
 }
 

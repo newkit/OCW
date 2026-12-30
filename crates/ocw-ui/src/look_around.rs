@@ -203,3 +203,140 @@ fn step(world: &mut World) {
     }
     world.insert_resource(icon);
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use ocw_client::here::{self, Here, RideNow};
+    use ocw_client::look_around::Reading;
+    use ocw_render::here::HereView;
+    use ocw_world::Route;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Said {
+        events: Vec<Event>,
+        stops: u32,
+        shown: String,
+    }
+
+    /// The device, held by the test.
+    struct Hand(Arc<Mutex<Said>>);
+
+    impl OrientationSource for Hand {
+        fn poll(&mut self) -> Vec<Event> {
+            std::mem::take(&mut self.0.lock().unwrap().events)
+        }
+        fn stop(&mut self) {
+            self.0.lock().unwrap().stops += 1;
+        }
+        fn show(&mut self, json: &str) {
+            self.0.lock().unwrap().shown = json.into();
+        }
+    }
+
+    struct NoPlace;
+
+    impl crate::here::LocationSource for NoPlace {
+        fn poll(&mut self) -> Vec<here::Event> {
+            Vec::new()
+        }
+        fn stop(&mut self) {}
+        fn show(&mut self, _: &str) {}
+    }
+
+    /// The location mode, on at a public square.
+    fn located() -> Here {
+        let mut h = Here::default();
+        h.event(here::Event::Started, 0.0);
+        let fix = here::Fix::read(47.139, 9.522, 5.0).unwrap();
+        h.event(here::Event::Fix(fix), 0.1);
+        h.tick(0.2, 0.1);
+        let there = here::Found::Loaded {
+            rider_m: 5.0,
+            road_m: 5.0,
+        };
+        h.found(there, &RideNow::default(), 0.3);
+        assert_eq!(h.light(), Light::On);
+        h
+    }
+
+    fn app(hand: &Arc<Mutex<Said>>) -> App {
+        let mut view = RideView::new(Route::test_loop());
+        view.riders.push(ocw_render::RiderView {
+            id: ocw_core::RiderId(1),
+            name: "Ada Rider".into(),
+            state: Default::default(),
+            power_w: 0.0,
+            cadence_rpm: None,
+            heart_rate_bpm: None,
+            is_local: true,
+            bike: Default::default(),
+            look: None,
+            parts: Vec::new(),
+            crash: None,
+            wobble: 0.0,
+            damage: None,
+            cue: Default::default(),
+            signs: Default::default(),
+        });
+        view.here = Some(HereView {
+            at: [30.0, 40.0],
+            accuracy_m: 5.0,
+        });
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, LookAroundPlugin))
+            .insert_resource(view)
+            .insert_resource(ocw_render::Ground(Arc::new(|_, _| Some(450.0))))
+            .insert_resource(HereIcon::new(located(), Box::new(NoPlace)))
+            .insert_resource(LookIcon::new(View::default(), Box::new(Hand(hand.clone()))));
+        app.update();
+        app
+    }
+
+    fn look(app: &App) -> Option<LookView> {
+        app.world().resource::<RideView>().look_around
+    }
+
+    #[test]
+    fn a_tap_puts_the_camera_there_and_the_end_of_the_location_gives_it_back() {
+        let hand = Arc::new(Mutex::new(Said::default()));
+        let mut app = app(&hand);
+        assert!(look(&app).is_none(), "only offered");
+        assert!(hand.lock().unwrap().shown.contains("\"offered\":true"));
+        // Upright, to the east.
+        let east = Reading {
+            alpha: 270.0,
+            beta: 90.0,
+            gamma: 0.0,
+            absolute: true,
+            compass: None,
+        };
+        hand.lock().unwrap().events = vec![Event::Started, Event::Reading(east, 0.0)];
+        app.update();
+        let l = look(&app).expect("the view is on");
+        assert_eq!(l.eye, [30.0, 451.6, 40.0]);
+        // True east, some degrees beyond the compass's.
+        let az = l.look[0].atan2(-l.look[2]).to_degrees();
+        assert!((92.0..95.0).contains(&az), "{az}");
+        assert!(app.world().resource::<LookDrag>().on);
+        // A finger's drag to the left turns it to the right.
+        app.world_mut().resource_mut::<LookDrag>().moved = Vec2::new(-100.0, 0.0);
+        app.update();
+        let l = look(&app).unwrap();
+        assert!(l.look[0].atan2(-l.look[2]).to_degrees() > az + 5.0);
+        // The location goes off.
+        app.world_mut()
+            .resource_mut::<HereIcon>()
+            .here
+            .event(here::Event::Stopped, 1.0);
+        app.update();
+        assert!(look(&app).is_none());
+        assert!(!app.world().resource::<LookDrag>().on);
+        let said = hand.lock().unwrap();
+        assert_eq!(said.stops, 1, "the sensors are let go");
+        assert!(said.shown.contains("\"offered\":false"));
+    }
+}

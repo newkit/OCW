@@ -179,6 +179,8 @@ fn marker(
     // marker (the maps still have the dot).
     let now = view
         .as_ref()
+        // Standing in it, looking around: the sign would hide the world.
+        .filter(|v| v.look_around.is_none())
         .and_then(|v| v.here)
         .zip(ground.as_ref())
         .and_then(|(h, g)| Some((h, (g.0)(h.at[0], h.at[1])?)));

@@ -719,7 +719,8 @@ pub(crate) fn touch_steer(world: &mut World) {
         touch.map_pinch = 0.0;
     }
     // (The ride's camera is not on the screen while looking around.)
-    if !looking && on_map.is_none() && (frame.camera_drag != (0.0, 0.0) || frame.camera_zoom != 0.0) {
+    if !looking && on_map.is_none() && (frame.camera_drag != (0.0, 0.0) || frame.camera_zoom != 0.0)
+    {
         world.resource_mut::<CameraOrbit>().apply(
             Vec2::new(frame.camera_drag.0, frame.camera_drag.1),
             frame.camera_zoom as f32,
@@ -1252,6 +1253,52 @@ mod tests {
         let json = state_json(app.world());
         assert!(json.contains("\"autodrive\": true"), "{json}");
         assert!(json.contains("\"tip_seen\": true"), "{json}");
+    }
+
+    /// Looking around with the phone (spec 3.2.9): a finger turns the
+    /// picture and neither steers nor changes the power nor moves the
+    /// ride's camera; one that begins on the navi or a button does not.
+    #[test]
+    fn a_finger_turns_the_look_around_view_and_does_not_steer() {
+        let mut app = app_with(|app| {
+            app.insert_resource(crate::look_around::LookDrag {
+                on: true,
+                ..Default::default()
+            });
+        });
+        app.world_mut()
+            .resource_mut::<Ride>()
+            .client
+            .set_virtual_device(true);
+        app.update();
+        let (l0, orbit) = (line(&app), *app.world().resource::<CameraOrbit>());
+        let moved = |app: &App| app.world().resource::<crate::look_around::LookDrag>().moved;
+        touch(&mut app, 1, TouchPhase::Started, 1000.0, 650.0);
+        app.update();
+        touch(&mut app, 1, TouchPhase::Moved, 900.0, 640.0);
+        app.update();
+        assert_eq!(moved(&app), Vec2::new(-100.0, -10.0));
+        // A second finger: nothing turns, and the ride's camera stays.
+        touch(&mut app, 2, TouchPhase::Started, 300.0, 400.0);
+        app.update();
+        touch(&mut app, 2, TouchPhase::Moved, 500.0, 400.0);
+        touch(&mut app, 1, TouchPhase::Moved, 700.0, 640.0);
+        app.update();
+        assert_eq!(moved(&app), Vec2::ZERO);
+        touch(&mut app, 1, TouchPhase::Ended, 700.0, 640.0);
+        touch(&mut app, 2, TouchPhase::Ended, 500.0, 400.0);
+        app.update();
+        hold(&mut app, 3, 1000.0, 500.0, 1);
+        assert_eq!(line(&app), l0);
+        assert_eq!(*app.world().resource::<CameraOrbit>(), orbit);
+        assert_eq!(take(&mut app), ThrottleKeys::default());
+        // The view off: the same tap steers again.
+        app.world_mut()
+            .resource_mut::<crate::look_around::LookDrag>()
+            .on = false;
+        app.update();
+        hold(&mut app, 4, 1000.0, 400.0, 1);
+        assert!((line(&app) - l0 - TAP_LINE_STEP_M).abs() < 1e-6);
     }
 
     #[test]

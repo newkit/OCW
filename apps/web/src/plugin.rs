@@ -134,7 +134,8 @@ impl Plugin for WebSessionPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(crate::here::PageRide(self.config.clone()))
             .init_resource::<RideCount>()
-            .add_plugins(crate::here::WebHerePlugin);
+            .add_plugins(crate::here::WebHerePlugin)
+            .add_plugins(crate::look_around::WebLookAroundPlugin);
         match &self.config.world {
             // A world package (B2): the session starts when its first
             // tiles are there (`crate::world`).

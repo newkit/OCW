@@ -367,6 +367,8 @@
   <script src="ocw-junction.js" crossorigin="anonymous"></script>
   <!-- Where I am (spec 3.2.9): the location button of the button row. -->
   <script src="ocw-here.js" crossorigin="anonymous"></script>
+  <!-- Look around with the phone (spec 3.2.9). -->
+  <script src="ocw-look.js" crossorigin="anonymous"></script>
   <!-- The GPU choice and the WebGPU watchdog (B7, B8a). -->
   <script src="ocw-gpu.js" crossorigin="anonymous"></script>
   <!-- Waiting for a hosted ride's room (spec 6.2): the page's copy of
@@ -922,7 +924,7 @@
         if (mp.shown && mp.rect) boxes.push(mp.rect);
         if (mp.bar) boxes.push(mp.bar);
         if (mp.workout) boxes.push(mp.workout);
-        for (const id of ["ocw-devices-show", "ocw-devices-note", "ocw-devices", "ocw-here", "ocw-here-card", "ocw-preview-bar"]) {
+        for (const id of ["ocw-devices-show", "ocw-devices-note", "ocw-devices", "ocw-here", "ocw-here-card", "ocw-look", "ocw-look-reset", "ocw-look-card", "ocw-preview-bar"]) {
           const e = document.getElementById(id);
           if (e && e !== skip && !e.hidden && getComputedStyle(e).display !== "none") {
             const r = e.getBoundingClientRect();
