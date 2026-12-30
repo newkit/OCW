@@ -32,6 +32,8 @@
 //!   where a photo is taken, the person or drone and the flash.
 //! - [`globe`]: the region picker's globe (spec 4.7.4 R-3), and
 //!   [`region_selection`]: what it shares with the region page's dropdowns.
+//! - [`look_around`]: the phone as a window into the world: sensors to camera
+//!   rotation, declination, smoothing (spec 3.2.9).
 //! - [`room_wait`]: waiting for a hosted ride's room (spec 6.2): the card,
 //!   its countdown on the server's clock, the polls and the end states.
 //! - [`world_trust`]: following the host to a world signed by a user key
@@ -69,6 +71,7 @@ pub mod input;
 pub mod join;
 pub mod live_air;
 pub mod live_road;
+pub mod look_around;
 pub mod menu;
 pub mod motion;
 pub mod netmeter;

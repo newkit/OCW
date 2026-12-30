@@ -565,6 +565,9 @@ fn middle(view: &RideView) -> Option<[f64; 3]> {
     if let Some(f) = &view.flight {
         return Some(f.pos);
     }
+    if let Some(l) = &view.look_around {
+        return Some(l.eye);
+    }
     let l = view.local()?;
     let p = view.track(l.id).sample(l.state.distance).position;
     Some([p[0], p[1] + EYES_M, p[2]])

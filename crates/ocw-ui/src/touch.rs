@@ -358,6 +358,49 @@ fn cursor(world: &mut World) -> Option<Pos> {
     q.single(world).ok()?.cursor_position().map(pos)
 }
 
+/// One finger's way over the picture for the look-around view; whether the
+/// view is on. A finger that began on something with a tap of its own is
+/// not taken, and with a second one down nothing turns.
+fn look_drag(world: &mut World, events: &[TouchEvent], taken: &[Rect]) -> bool {
+    let Some(mut d) = world.get_resource_mut::<crate::look_around::LookDrag>() else {
+        return false;
+    };
+    if !d.on {
+        return false;
+    }
+    for e in events {
+        match *e {
+            TouchEvent::Start { id, pos } if d.finger.is_none() => {
+                if !taken.iter().any(|r| r.contains(pos)) {
+                    d.finger = Some((id, Vec2::new(pos.x, pos.y)));
+                }
+            }
+            TouchEvent::Move { id, pos } => {
+                if let Some((f, from)) = d.finger
+                    && f == id
+                {
+                    let to = Vec2::new(pos.x, pos.y);
+                    d.finger = Some((id, to));
+                    d.moved += to - from;
+                }
+            }
+            TouchEvent::End { id, .. } | TouchEvent::Cancel { id } => {
+                if d.finger.is_some_and(|(f, _)| f == id) {
+                    d.finger = None;
+                }
+            }
+            TouchEvent::Start { .. } => {}
+        }
+    }
+    let fingers = (events.iter())
+        .filter(|e| matches!(e, TouchEvent::Move { .. }))
+        .count();
+    if fingers > 1 {
+        d.moved = Vec2::ZERO;
+    }
+    true
+}
+
 /// The frame's touch steering (see the module docs).
 pub(crate) fn touch_steer(world: &mut World) {
     let now = crate::now(world);
@@ -480,12 +523,19 @@ pub(crate) fn touch_steer(world: &mut World) {
         .map(|[x, y, w, h]| Rect::new(x, y, x + w, y + h))
         .filter(off_the_fan);
     zones.excluded.extend(navi);
+    // Looking around with the phone (spec 3.2.9): a finger on the
+    // picture turns it; it neither steers nor changes the power. The fan,
+    // the buttons and the navi keep their taps.
+    let looking = look_drag(world, &events, &zones.excluded);
+    if looking {
+        zones.excluded.push(Rect::new(0.0, 0.0, size.x, size.y));
+    }
     // The faster / slower zones (the top and bottom quarter of the safe
     // area) while the power is the virtual trainer's and the page shows
     // nothing over the ride; steering keeps the half between them.
     let virtual_power = crate::client(world).is_some_and(|c| c.virtual_device());
     let blocked = world.get_resource::<TouchBlocked>().is_some_and(|b| b.0);
-    let power_zones = (active && virtual_power && !blocked).then(|| PowerZones {
+    let power_zones = (active && virtual_power && !blocked && !looking).then(|| PowerZones {
         width: size.x,
         height: size.y,
         insets: zones.insets,
@@ -665,7 +715,8 @@ pub(crate) fn touch_steer(world: &mut World) {
     } else if frame.pinch_at.is_none() {
         touch.map_pinch = 0.0;
     }
-    if on_map.is_none() && (frame.camera_drag != (0.0, 0.0) || frame.camera_zoom != 0.0) {
+    // (The ride's camera is not on the screen while looking around.)
+    if !looking && on_map.is_none() && (frame.camera_drag != (0.0, 0.0) || frame.camera_zoom != 0.0) {
         world.resource_mut::<CameraOrbit>().apply(
             Vec2::new(frame.camera_drag.0, frame.camera_drag.1),
             frame.camera_zoom as f32,
@@ -677,6 +728,7 @@ pub(crate) fn touch_steer(world: &mut World) {
     }
     // A two-finger double tap resets the camera (spec 3.2.6 Q4).
     if frame.camera_reset
+        && !looking
         && let Some(mut input) = world.get_resource_mut::<ocw_render::camera::CameraInput>()
     {
         input.0.reset = true;

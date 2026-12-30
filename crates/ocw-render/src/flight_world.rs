@@ -235,6 +235,15 @@ pub fn stream_focus(view: &RideView) -> Option<StreamFocus> {
             ahead,
         });
     }
+    // Looking around with the phone: the ride's ring, around the eye. It is
+    // the same on every side, so a quick turn finds everything there.
+    if let Some(l) = &view.look_around {
+        return Some(StreamFocus {
+            centre: [l.eye[0], l.eye[2]],
+            radius: STREAM_RADIUS,
+            ahead: None,
+        });
+    }
     let local = view.local()?;
     let p = view.track(local.id).sample(local.state.distance).position;
     Some(StreamFocus {
@@ -377,6 +386,25 @@ mod tests {
         );
         assert!((f.ahead.unwrap()[0] - 650.0).abs() < 1e-9);
         assert_eq!(neighbour_reach_m(&guided), 500.0);
+    }
+
+    /// Looking around with the phone: the tiles stand around the eye, the
+    /// same ones in every direction, so half a turn in half a second needs
+    /// nothing that is not there.
+    #[test]
+    fn a_turn_of_the_phone_changes_no_tile() {
+        let mut v = RideView::new(Route::test_loop());
+        let at = |look: [f64; 3]| crate::look_around::LookView {
+            eye: [120.0, 460.0, -80.0],
+            look,
+            up: [0.0, 1.0, 0.0],
+        };
+        v.look_around = Some(at([0.0, 0.0, -1.0]));
+        let north = stream_focus(&v).unwrap();
+        assert_eq!(north.centre, [120.0, -80.0]);
+        assert_eq!((north.radius, north.ahead), (STREAM_RADIUS, None));
+        v.look_around = Some(at([0.0, 0.0, 1.0]));
+        assert_eq!(stream_focus(&v).unwrap(), north);
     }
 
     #[test]
