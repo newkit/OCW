@@ -371,8 +371,10 @@ pub(crate) fn tunnel_structures(
         .copied()
         .filter(|&i| g.edges[i as usize].tunnel)
         .collect();
-    for (ei, next) in ocw_world::tunnels::mouth::goes_on(g, &ways) {
-        let Some(t) = PackageTunnel::of(pkg, g, ei, next) else {
+    let ways = ocw_world::tunnels::mouth::goes_on(g, &ways);
+    let nearby = crate::tunnel_clear::Nearby::new(pkg, g, &ways);
+    for (ei, next) in ways {
+        let Some(t) = PackageTunnel::beside(pkg, g, &nearby, ei, next) else {
             continue;
         };
         let m = t.meshes(0);

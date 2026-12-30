@@ -11,9 +11,9 @@ Run from the checkout. The last test needs an adapter. On Linux a
 software Vulkan driver works.
 
 ```sh
-cargo test --locked --lib -p ocw-render -- banks_ gravel_favours water
-OCW_WATER_BANKS=off cargo test --locked --lib -p ocw-render -- banks_ water
-OCW_WATER_FLOW=off cargo test --locked --lib -p ocw-render -- water
+cargo test --locked --lib -p ocw-render -- banks_ gravel_favours water a_stream_ a_wide_river no_ground_is_blue
+OCW_WATER_BANKS=off cargo test --locked --lib -p ocw-render -- banks_ water a_stream_ a_wide_river no_ground_is_blue
+OCW_WATER_FLOW=off cargo test --locked --lib -p ocw-render -- water a_stream_
 WGPU_BACKEND=vulkan cargo test --locked -p ocw-render --test water_current_gpu -- --ignored
 ```
 
@@ -32,7 +32,12 @@ and the stream ends on visible ground, its temporary tip should
 fade inside the final known half span. Check that the fade goes
 away when the missing channel arrives.
 The near ground textures and distant colour map must lose the coarse
-stripe under a stream while retaining real water areas. The [GPU test](water-current.md) also checks the rendered join.
+stripe under a stream while retaining real water areas. Check two
+equally narrow lines on one tile. One runs through a wider mapped
+riverbed and one crosses a meadow. The meadow should show through up
+to the stream bank. The river should keep its full bed and the pond
+on the same tile should keep its water level. The [GPU test](water-current.md)
+also checks the rendered join.
 
 ## Local desktop ride
 

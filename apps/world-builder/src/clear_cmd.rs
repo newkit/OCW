@@ -8,7 +8,7 @@
 
 use std::fmt::Write;
 
-use ocw_render::road_rules::clear::KEYS;
+use ocw_render::road_rules::clear::{APART, KEYS};
 use ocw_render::road_rules::{RuleFinding, RuleReport};
 use ocw_world::WorldPackage;
 use ocw_worldgen::findings::CLEAR_OPEN;
@@ -16,6 +16,11 @@ use ocw_worldgen::lint::{Case, Found, LintReport, Place};
 
 /// Whether a class only gets listed yet, and what it waits for.
 fn open(key: &str) -> Option<&'static str> {
+    if key == APART {
+        // (Two carriageways over each other: the heights' class, listed
+        // wherever it is found.)
+        return Some("4.8.6 Q2");
+    }
     CLEAR_OPEN.iter().find(|(k, _)| *k == key).map(|(_, s)| *s)
 }
 
@@ -39,7 +44,7 @@ impl Clear {
     /// The counts per class, then the first `list` places of each.
     pub fn text(&self, pkg: &WorldPackage, list: usize) -> String {
         let mut out = String::from("in the roads' clear profile:\n");
-        for key in KEYS {
+        for key in KEYS.iter().copied().chain([APART]) {
             let (n, a) = self
                 .of(key)
                 .fold((0, 0.0), |(n, a), f| (n + 1, a + f64::from(f.value)));
@@ -47,7 +52,7 @@ impl Clear {
             let _ = writeln!(out, "  {key:<16} {n} place(s), {a:.1} m² ({state})");
         }
         let proj = pkg.projection();
-        for f in KEYS.iter().flat_map(|k| self.of(k).take(list)) {
+        for f in (KEYS.iter().copied().chain([APART])).flat_map(|k| self.of(k).take(list)) {
             let (lat, lon) = proj.unproject([f.at[0], f.at[2]]);
             let _ = writeln!(
                 out,

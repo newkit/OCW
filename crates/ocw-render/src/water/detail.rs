@@ -22,7 +22,7 @@ pub(crate) fn banks_enabled() -> bool {
 }
 
 /// A narrow stream has its own surface. The much wider, filtered water
-/// class underneath would show up as a blue stripe wherever a fitted
+/// class underneath would show up as a broad stripe wherever a fitted
 /// channel ends. Restore only the ground tint, leaving the original land
 /// use, levels and geometry available to all the other tile users.
 pub(crate) fn bank_colours(
@@ -77,11 +77,9 @@ pub(crate) fn bank_colours(
                 }
             }
         }
-        dry.get_or_insert_with(|| LandUseTile {
-            classes: lu.classes.clone(),
-            water: Vec::new(),
-        })
-        .classes[k] = best.1;
+        // The ground colour pass still needs the levels of every
+        // other pond or river on this tile.
+        dry.get_or_insert_with(|| lu.clone()).classes[k] = best.1;
     };
     if let Some(patch) = patch {
         for (&id, cell) in &patch.cells {
@@ -93,8 +91,36 @@ pub(crate) fn bank_colours(
             }
         }
     }
-    if let Some(lines) = lines {
-        stream_cells(pkg, key, lines, cells, |c, r| restore(c, r, false));
+    if let Some(lines) = lines
+        && lines.iter().any(|l| l.width_m < 8.)
+    {
+        // A narrow line can also run through a much wider mapped
+        // river (the Gran Valira). Keep the riverbed wherever water
+        // extends beyond the cells the lines alone could have marked.
+        // Mark every bend first so it never looks like a wider bed.
+        let mut ribbon = vec![false; lu.classes.len()];
+        let mut marked = Vec::new();
+        stream_cells(pkg, key, lines, cells, |c, r| {
+            let i = (r * cells + c) as usize;
+            if lu.classes[i] == LandClass::Water && !ribbon[i] {
+                ribbon[i] = true;
+                marked.push((c, r));
+            }
+        });
+        let beyond = |c: u32, r: u32| {
+            let i = (r * cells + c) as usize;
+            lu.classes[i] == LandClass::Water && !ribbon[i]
+        };
+        for (c, r) in marked {
+            if (c > 0 && beyond(c - 1, r))
+                || (c + 1 < cells && beyond(c + 1, r))
+                || (r > 0 && beyond(c, r - 1))
+                || (r + 1 < cells && beyond(c, r + 1))
+            {
+                continue;
+            }
+            restore(c, r, false);
+        }
     }
     dry
 }
