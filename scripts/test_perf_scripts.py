@@ -210,6 +210,93 @@ class Baselines(unittest.TestCase):
             self.assertEqual(set(pb.chart_data(f)[2]), {"tile"})
 
 
+class BrowserWorld(unittest.TestCase):
+    def setUp(self):
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        spec = importlib.util.spec_from_file_location("browser_perf", os.path.join(here, "test-web-perf.py"))
+        self.perf = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.perf)
+
+    def ride(self, heaps, query="world=earth%2Froot.json%2348%2C8"):
+        """The page can record frames while the map is missing."""
+        from unittest.mock import Mock, patch
+
+        def evaluate(js):
+            if "startCover" in js:
+                return '{"covered":false}'
+            if "heap" in js:
+                return next(samples)
+            if "frames" in js:
+                return json.dumps(run())
+            if "__raf" in js:
+                return "[]"
+            if "performance.now" in js:
+                return 1.0
+            self.fail(js)
+
+        samples = iter(heaps)
+        page = Mock()
+        page.eval.side_effect = evaluate
+        with patch.object(self.perf, "time") as clock:
+            clock.time.side_effect = range(0, 1000, 20)
+            url = "http://localhost/?" + query
+            result = self.perf.one_run(lambda _: page, url, Mock(seconds=2), "", 60)
+        page.close.assert_called_once()
+        return result
+
+    def test_world_needs_a_drawn_tile(self):
+        for sample in ['{"tiles_meshed":0}', '{}', 'null', 'broken', '{"tiles_meshed":true}']:
+            result, reason = self.ride([sample] * 6)
+            self.assertIsNone(result, sample)
+            self.assertIn("map", reason)
+
+    def test_waits_for_the_map_and_checks_it_again_before_saving(self):
+        ready = '{"tiles_meshed":7}'
+        result, reason = self.ride(['{}', ready, ready])
+        self.assertIsNone(reason)
+        self.assertEqual(result["rec"]["meta"]["tiles_meshed"], 7)
+        result, reason = self.ride([ready, '{"tiles_meshed":0}'])
+        self.assertIsNone(result)
+        self.assertIn("map", reason)
+
+    def test_builtin_hills_need_no_map(self):
+        result, reason = self.ride([], "route=hills&bots=4")
+        self.assertIsNone(reason)
+        self.assertTrue(result["rec"]["summary"])
+
+    def cli(self, out, replies, *args):
+        from unittest.mock import Mock, patch
+        perf = self.perf
+        tools = Mock()
+        tools.others_running.return_value = None
+        files = tools.web_serve.return_value
+        files.missing_build.return_value = None
+        files.server.return_value.server_address = ("127.0.0.1", 1)
+        with patch.object(perf, "load", return_value=tools), patch.object(perf, "one_run", side_effect=replies):
+            return perf.main(["--builds", "webgl2", "--runs", "1", "--no-wait", "--out", out,
+                              "--query", "world=earth", "--baselines", out, *args])
+
+    def test_incomplete_map_runs_fail_without_strict_or_a_new_baseline(self):
+        ride = ({"rec": run(), "raf": [], "start": 1.0}, None)
+        lost = (None, "map missing")
+        for args, replies in [(["--no-pictures"], [lost]), (["--only-pictures"], [lost]),
+                              (["--runs", "2", "--no-pictures"], [ride, lost]), ([], [ride, lost])]:
+            with self.subTest(args=args), tempfile.TemporaryDirectory() as d:
+                self.assertEqual(self.cli(d, replies, "--write-baseline", "test", *args), 1)
+                # Retain useful per-run evidence. No aggregate or baseline.
+                self.assertFalse(any(f.endswith(".json") for f in os.listdir(d)))
+                with open(os.path.join(d, "index.md")) as f:
+                    self.assertIn("INCOMPLETE MAP RUN", f.read())
+
+    def test_short_run_with_no_page_times_after_warmup_keeps_the_app_record(self):
+        ride = ({"rec": run(), "raf": [], "start": 1.0}, None)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(self.cli(d, [ride], "--no-pictures"), 0)
+            with open(os.path.join(d, "web-chromium-webgl2-hills.json")) as f:
+                self.assertEqual(json.load(f)["page_raf"], {})
+
+
 class Scenes(unittest.TestCase):
     def setUp(self):
         import importlib.util

@@ -1,0 +1,88 @@
+# Use the Malbun pilot and projection from water-banks.md.
+[defaults]
+world = "liechtenstein"
+args = [
+    "--world", "{world}#47.0700,9.6010",
+    "--virtual", "--free-ride", "--bots", "0", "--power", "0",
+    "--no-args-file", "--no-audio", "--no-ant", "--name", "OCW Water Test",
+    "--account-server", "off", "--record", "false", "--far-view", "off",
+    "--real-weather", "false", "--random-start", "false",
+]
+riders = '''
+active = "OCW Water Test"
+[[rider]]
+name = "OCW Water Test"
+weight_kg = 68.0
+height_cm = 175.0
+bike = "road-aero"
+'''
+cmds = [
+    "quality high", "view 2 auto off", "hud off", "hud.profile off", "fps off",
+    "traffic ufo off", "traffic road off", "traffic air off", "photographer off",
+]
+at = [
+    "1=time 2026-06-20 11:00", "1.2=time pause",
+    "1.4=weather clear wind=2 gust=2 dir=247.5 temp=17", "1.6=hud off",
+]
+pick = false
+
+# Start the stationary rider on a nearby uphill track for the stills.
+# Coasting during a slow render can trigger the pilot boundary warning.
+[[scene]]
+name = "malbun-meadow"
+description = "Looking uphill from the path across the end of a fitted stream bed"
+args = ["--start=-973.7,-362.5"]
+at = [
+    "3.3=camera.fov 27",
+    "3.4=camera.path key -432 1856.5 -70.5 52 -12",
+    "3.5=camera.path key -432 1856.5 -70.5 52 -12",
+    "3.8=camera.path play --seconds 900 --ease linear",
+]
+shot = 12
+
+[[scene]]
+name = "malbun-snow"
+description = "The stream above the path with snow covering both banks"
+args = ["--start=-973.7,-362.5"]
+at = [
+    "1.8=time 2027-01-15 12:45",
+    "2=weather clear wind=2 gust=2 dir=247.5 temp=-7",
+    "2.2=weather snowcover=1",
+    "3.3=camera.fov 27",
+    "3.4=camera.path key -432 1856.5 -70.5 52 -12",
+    "3.5=camera.path key -432 1856.5 -70.5 52 -12",
+    "3.8=camera.path play --seconds 900 --ease linear",
+]
+shot = 12
+
+[[scene]]
+name = "malbun-crossing"
+description = "Stream and banks on both sides of the path, seen from above"
+args = ["--start=-973.7,-362.5"]
+at = [
+    "3.3=camera.fov 55",
+    "3.4=camera.path key -436 1886 -75 0 -88",
+    "3.5=camera.path key -436 1886 -75 0 -88",
+    "3.8=camera.path play --seconds 900 --ease linear",
+]
+shot = 12
+
+[[scene]]
+name = "malbun-flight"
+description = "Uphill flight over two joins and the path between them"
+at = [
+    "1.95=camera.fov 46",
+    "2=camera.path key -464 1863 -53 61 -27",
+    "2.08=camera.path key -456 1859 -58 62 -22",
+    "2.16=camera.path key -448 1857 -65 64 -19",
+    "2.24=camera.path key -440 1856 -70 64 -16",
+    "2.32=camera.path key -432 1855 -73.5 61 -13",
+    "2.4=camera.path key -424 1855.5 -77 57 -11",
+    "2.48=camera.path key -416 1857 -80 53 -10",
+    "2.56=camera.path key -408 1859 -84 50 -11",
+    "2.64=camera.path key -400 1862 -88 49 -14",
+    "2.72=camera.path key -392 1867 -93 51 -18",
+    "3.5=camera.path play --seconds 6.25 --ease linear",
+]
+warmup = 3.625
+video = 6
