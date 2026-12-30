@@ -1205,9 +1205,12 @@ mod tests {
         tx.send(power(150.0)).unwrap();
         mx.send(power(210.0)).unwrap();
         d.poll(&mut client);
-        assert_eq!(d.forget("TRAINER"), 1);
-        assert!(d.poll(&mut client).is_empty());
         assert_eq!(client.power_w(), 210.0);
+        assert_eq!(d.forget("PEDALS"), 1);
+        assert!(d.poll(&mut client).is_empty());
+        tx.send(power(175.0)).unwrap();
+        assert_eq!(d.poll(&mut client).len(), 1);
+        assert_eq!(client.power_w(), 175.0);
 
         assert_eq!(d.forget("all"), 1);
         assert_eq!(d.poll(&mut client).len(), 1);
