@@ -1756,6 +1756,101 @@ mod tests {
         }
     }
 
+    /// Two ways side by side along +x on bridges of their own, not joined:
+    /// a road 6 m wide at 110 m and one `width` wide on its right.
+    fn beside_a_road(width: f64, centre: &[[f64; 2]], height: &dyn Fn(f64) -> f64) -> [Bridge; 2] {
+        let (x0, x1) = (centre[0][0], centre[centre.len() - 1][0]);
+        let mut road = edge(0, 0, 1, vec![[x0, 500.0], [x1, 500.0]], 6.0, 110.0);
+        road.class = RoadClass::Primary;
+        let mut other = edge(1, 2, 3, centre.to_vec(), width, 110.0);
+        other.class = RoadClass::Service;
+        for (k, y) in other.profile.iter_mut().enumerate() {
+            *y = height(k as f64 * PROFILE_STEP_M);
+        }
+        road.bridge = true;
+        other.bridge = true;
+        let g = RoadGraph {
+            vertices: vec![
+                [x0, 500.0],
+                [x1, 500.0],
+                centre[0],
+                centre[centre.len() - 1],
+            ],
+            edges: vec![road, other],
+            boundary_vertices: Default::default(),
+        };
+        let pkg = built(g, 100.0, &|_| Some(109.7));
+        assert!(ocw_world::bridge_clip::structure_conflicts(&pkg).is_empty());
+        let all = || pkg.bridges.as_ref().unwrap().values().flatten();
+        [0, 1].map(|e| all().find(|b| b.edge.0 == e).expect("bridge").clone())
+    }
+
+    /// Where a bus lane joins a trunk road on a bridge (Andorra, 42.51402 N
+    /// 1.55280 E) the lanes lie in each other, part for some metres and come
+    /// together again: a block of parapet 6 m long stood in the middle of
+    /// the road, one of each bridge.
+    #[test]
+    fn lanes_that_part_for_a_moment_get_no_wall_between_them() {
+        for apart in [5.45, 5.7, 6.2] {
+            let lane = [
+                [400.0, 504.0],
+                [417.0, 504.3],
+                [421.0, 500.0 + apart],
+                [427.0, 500.0 + apart],
+                [431.0, 504.3],
+                [445.0, 504.0],
+            ];
+            let [road, lane] = beside_a_road(3.5, &lane, &|_| 110.0);
+            assert!(
+                road.barriers(1).is_empty(),
+                "{apart}: {:?}",
+                road.barriers(1)
+            );
+            assert!(
+                lane.barriers(0).is_empty(),
+                "{apart}: {:?}",
+                lane.barriers(0)
+            );
+            // The outer sides are whole.
+            for (b, side) in [(&road, 0), (&lane, 1)] {
+                let r = b.barriers(side);
+                assert_eq!(r.len(), 1);
+                assert!(r[0].from_m() < 0.01 && r[0].to_m() > b.length_m() - 0.01);
+            }
+        }
+        // Lanes that lie apart for the most part and join at the end: the
+        // barrier between them stands along that part, in one piece.
+        let lane = [
+            [400.0, 505.4],
+            [430.0, 505.4],
+            [434.0, 504.3],
+            [440.0, 504.0],
+        ];
+        let [road, lane] = beside_a_road(3.5, &lane, &|_| 110.0);
+        let r = road.barriers(1);
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].from_m() < 0.01 && r[0].to_m() > 28.0, "{r:?}");
+        assert!(lane.barriers(0).is_empty(), "{:?}", lane.barriers(0));
+    }
+
+    /// A footway that climbs (Andorra, 42.47464 N 1.49052 E) or falls beside
+    /// the road: one barrier between the two, the higher way's, whole – the
+    /// road's parapet had the footway's railing on top of it for 7.5 m.
+    #[test]
+    fn of_two_ways_at_different_heights_the_higher_ones_barrier_stands() {
+        let path = [[400.0, 504.5], [430.0, 504.5]];
+        for (end, owner) in [(1.2, 1), (0.8, 1), (0.3, 0), (-0.3, 0), (-1.2, 0)] {
+            let [road, path] = beside_a_road(2.0, &path, &|s| {
+                110.0 + end * ((s - 15.0) / 15.0).clamp(0.0, 1.0)
+            });
+            let between = [road.barriers(1), path.barriers(0)];
+            assert!(between[1 - owner].is_empty(), "{end}: {between:?}");
+            let r = &between[owner];
+            assert_eq!(r.len(), 1, "{end}: {between:?}");
+            assert!(r[0].from_m() < 0.01 && r[0].to_m() > 29.9, "{end}: {r:?}");
+        }
+    }
+
     /// What a cut leaves of a railing.
     #[test]
     fn a_cut_leaves_no_stubs() {
@@ -1766,6 +1861,9 @@ mod tests {
         // Most of a short bridge's side stays, a whole one always.
         assert_eq!(cut(vec![[0.0, 2.2]], 4.0, [false; 2]).len(), 1);
         assert_eq!(cut(vec![[0.0, 1.5]], 1.5, [false; 2]).len(), 1);
+        // (A parapet of 1.8 m on a bridge of 2.7 m, Liechtenstein, 47.11147 N
+        // 9.53304 E: gone on one side only.)
+        assert_eq!(cut(vec![[0.0, 1.8]], 2.7, [false; 2]).len(), 1);
         // Where the railing goes on on the next deck it is no stub.
         let ring = vec![[0.0, 1.0], [4.0, 5.0]];
         assert_eq!(cut(ring.clone(), 5.0, [true, false]), vec![[0.0, 1.0]]);
