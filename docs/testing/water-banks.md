@@ -30,7 +30,13 @@ the border in both directions. Check both banks, including a bend whose first
 sample is just across the border. If the preceding tile is late
 and the stream ends on visible ground, its temporary tip should
 fade inside the final known half span. Check that the fade goes
-away when the missing channel arrives.
+away when the missing channel arrives. Watch for water hanging over
+the background when the neighbouring tile has arrived in memory but
+its ground is still being built. Check again with the same data in
+memory and the near ground going out of range. Keep the stream on
+the visible side right up to the edge of the ground, including when
+the source lies just beyond that edge.
+
 The near ground textures and distant colour map must lose the coarse
 stripe under a stream while retaining real water areas. Check two
 equally narrow lines on one tile. One runs through a wider mapped
@@ -203,6 +209,11 @@ build_malbun() {
       --bbox 47.0600,9.5900,47.0740,9.6102 --projection utm \
       --name 'Malbun water test' --id water/malbun --out "$out/build.ocwpkg" "$@"
     world-builder grid --world "$out/build.ocwpkg" --out "$out/grid"
+    if [ "${FAR:-no}" = yes ]; then
+        world-builder lod --world "$out/grid" --dem "$PILOT" \
+          --around 47.0700,9.6010 --l1-km 8 --l2-km 18 --l3-km 32 \
+          --out "$out/grid"
+    fi
     world-builder grid-root "$out/grid"
     root="$out/worlds/earth"
     world-builder earth merge --anywhere --earth "$root" --region "$out/grid" \
@@ -224,6 +235,18 @@ The camera keys assume a UTM origin of E 546000, N 5213000 in zone
 Use `--x11` on X11. For the six-second flight set `OCW_CAPTURE_FPS=24`
 and `OCW_SIZE=960x540`. Compare clients on the **same** tiles before
 comparing the two builds of the world.
+
+For a distance test set `FAR=yes` before building. Use the same
+inputs and a fresh output directory. In the console set `camera.fov 27`,
+clear the path with `camera.path clear` and enter
+`camera.path key -432 1856.5 -70.5 52 -12` twice. Start
+`camera.path play --seconds 60 --ease linear`. With the camera
+stationary, run `view 2 auto off`, then repeat with 10, 80, 1 and 2.
+Allow a few seconds between changes. Check `far.status` for changes
+in distant terrain and `world.stream` for missing tiles. The view
+setting can exceed the coverage of this small test region. Watch the
+join beside the pale rocks. Repeat the switches in flight and take
+timings in a separate pass without saving screenshots.
 
 * In the flight, watch the near bank in the first second, cross the
   path, then watch the middle of the meadow around three seconds in.

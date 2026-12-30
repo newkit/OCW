@@ -1,7 +1,7 @@
 //! A line belongs to the tile of the midpoint of each span. At a
-//! border, a few metres of its surface can be on ground that has not
-//! arrived. Save only the cut faces on that side. The original tile
-//! and its trees, ground and roads need no rebuild.
+//! border, part of its surface can belong on a different tile's
+//! ground. Draw those cut faces only while both tiles are drawn.
+//! The original tile and its trees, ground and roads need no rebuild.
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use ocw_world::package::{TileKey, WorldPackage};
@@ -293,6 +293,7 @@ impl HalfSpan {
             water,
             roads: default(),
             source: Some(self),
+            ready: false,
         })
     }
 }
@@ -302,6 +303,8 @@ pub(crate) struct Edge {
     source: Option<HalfSpan>,
     water: MeshArrays,
     roads: MeshArrays,
+    /// A piece over known ground leaves the worker already fitted.
+    ready: bool,
 }
 
 impl Edge {
@@ -309,8 +312,21 @@ impl Edge {
         (self.water.bytes() + self.roads.bytes()) as u64
     }
 
-    pub(super) fn keep_roads(&mut self, roads: &MeshArrays) {
-        self.roads = super::crossings::near(&self.water, roads);
+    /// If this worker already has the ground below the face, finish
+    /// the height and road clearance here and keep no road copy.
+    pub(super) fn prepare(&mut self, pkg: &WorldPackage, roads: &MeshArrays) {
+        let near = if roads.indices.is_empty() {
+            default()
+        } else {
+            super::crossings::near(&self.water, roads)
+        };
+        self.ready = self.source.is_none() && pkg.tiles.contains_key(&self.key);
+        if self.ready {
+            self.lift(pkg);
+            fit_crossings(&mut self.water, &near, Some(pkg));
+        } else {
+            self.roads = near;
+        }
     }
 
     /// The other tile might return, so keep the uncut piece.
@@ -325,13 +341,24 @@ impl Edge {
     }
 
     pub(super) fn finish(&mut self, pkg: &WorldPackage) -> MeshArrays {
+        if self.ready {
+            return std::mem::take(&mut self.water);
+        }
         if self.source.as_ref().is_some_and(|span| span.repeated(pkg)) {
             return default();
         }
-        // A vertex on the far edge can belong to a third, still
-        // missing tile. The new tile has that very same sample.
+        self.lift(pkg);
+        fit_crossings(&mut self.water, &self.roads, Some(pkg));
+        std::mem::take(&mut self.water)
+    }
+
+    /// A vertex on the far edge can belong to a third, still missing
+    /// tile, even on a warm load. The tile below the face has that
+    /// very same sample. Never extrapolate across a missing tile.
+    fn lift(&mut self, pkg: &WorldPackage) {
         let size = f64::from(pkg.tile_size_m);
-        let [ox, oz] = self.key.origin(size);
+        let key = self.source.as_ref().map_or(self.key, |span| span.owner);
+        let [ox, oz] = key.origin(size);
         let end = size - 1e-4;
         for [x, y, z] in &mut self.water.positions {
             let (x, z) = (f64::from(*x), f64::from(*z));
@@ -342,8 +369,6 @@ impl Edge {
                 *y = y.max(h as f32 + RIBBON_LIFT_M);
             }
         }
-        fit_crossings(&mut self.water, &self.roads, Some(pkg));
-        std::mem::take(&mut self.water)
     }
 }
 
@@ -377,7 +402,7 @@ pub(super) fn separate(
     for start in (0..m.indices.len()).step_by(3) {
         let t = [0, 1, 2].map(|i| m.indices[start + i]);
         let other = ground_tile(m, t, size);
-        if other != key && !pkg.tiles.contains_key(&other) {
+        if other != key {
             let index = edges
                 .iter()
                 .position(|e| e.key == other)
@@ -385,6 +410,7 @@ pub(super) fn separate(
                     edges.push(Edge {
                         key: other,
                         source: None,
+                        ready: false,
                         water: default(),
                         roads: default(),
                     });
@@ -416,6 +442,22 @@ pub(super) fn separate(
 #[derive(Component)]
 pub(crate) struct Waiting(usize, Edge);
 
+/// A tile's samples can arrive before its ground is drawn, and remain
+/// in memory when the ground goes out of range. Keep the small piece
+/// over that tile with its source but show it with the ground below.
+#[derive(Component)]
+pub(crate) struct OverGround(crate::package::TileId);
+
+impl OverGround {
+    fn visibility(&self, tiles: &crate::package::TileStreamer) -> Visibility {
+        if tiles.loaded.contains_key(&self.0) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    }
+}
+
 pub(crate) fn attach(commands: &mut Commands, parent: Entity, member: usize, edges: Vec<Edge>) {
     for edge in edges {
         commands.spawn((ChildOf(parent), Waiting(member, edge)));
@@ -423,22 +465,40 @@ pub(crate) fn attach(commands: &mut Commands, parent: Entity, member: usize, edg
 }
 
 /// A child goes with its tile if the rider leaves before the ground
-/// arrives. A known spring or an ordinary border piece leaves the
-/// query once drawn. A repeated half stays ready for the next
-/// time the adjoining tile leaves the draw distance.
+/// arrives. Once fitted, ordinary pieces only need visibility
+/// changes. Keep the spare half of a repeated span for when
+/// the adjoining tile goes out of range again.
 pub(crate) fn finish(
     mut commands: Commands,
     world: Res<PackageWorld>,
     tiles: Res<crate::package::TileStreamer>,
     materials: Res<PackageMaterials>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut waiting: Query<(Entity, &mut Waiting, Has<Mesh3d>)>,
+    mut waiting: Query<(Entity, &ChildOf, &mut Waiting, Has<Mesh3d>)>,
+    mut pieces: Query<(&OverGround, &mut Visibility)>,
 ) {
-    for (entity, mut wait, drawn) in &mut waiting {
+    if tiles.ground_changed {
+        for (ground, mut visibility) in &mut pieces {
+            visibility.set_if_neq(ground.visibility(&tiles));
+        }
+    }
+    let mut surface = |m: MeshArrays| {
+        (
+            Mesh3d(crate::mesh_kind::add(&mut meshes, m.mesh(), "water")),
+            MeshMaterial3d(materials.water.clone()),
+            NotShadowCaster,
+        )
+    };
+    let on_ground = |id| {
+        let ground = OverGround(id);
+        let visibility = ground.visibility(&tiles);
+        (ground, visibility)
+    };
+    for (entity, parent, mut wait, drawn) in &mut waiting {
         let id = (wait.0, wait.1.key);
         let substitute = wait.1.source.is_some();
         let changed = wait.is_added() || world.is_changed();
-        if !changed && (!substitute || !tiles.is_changed()) {
+        if !changed && (!substitute || !tiles.ground_changed) {
             continue;
         }
         let other_drawn = substitute && tiles.loaded.contains_key(&id);
@@ -449,7 +509,7 @@ pub(crate) fn finish(
         let Some(pkg) = world.set.members().get(id.0).and_then(|m| m.package()) else {
             continue;
         };
-        let known = pkg.tiles.contains_key(&id.1);
+        let known = wait.1.ready || pkg.tiles.contains_key(&id.1);
         let m = if let Some(span) = &wait.1.source
             && (!known || span.repeated(pkg))
         {
@@ -471,6 +531,24 @@ pub(crate) fn finish(
             m
         } else if known {
             commands.entity(entity).try_remove::<Waiting>();
+            if let Some(owner) = wait.1.source.as_ref().map(|s| s.owner) {
+                // A true spring can start just across a corner. Fit
+                // each piece to its own tile, which can arrive later
+                // than the one that told us this was a spring.
+                let mut outside = Vec::new();
+                separate(pkg, owner, &mut wait.1.water, &mut outside);
+                for mut e in outside {
+                    e.prepare(pkg, &wait.1.roads);
+                    let mut child = commands.spawn(ChildOf(parent.parent()));
+                    if e.ready {
+                        child.insert((surface(e.water), on_ground((id.0, e.key))));
+                    } else {
+                        child.insert(Waiting(id.0, e));
+                    }
+                }
+            } else {
+                commands.entity(entity).try_insert(on_ground(id));
+            }
             wait.1.finish(pkg)
         } else {
             continue;
@@ -479,10 +557,6 @@ pub(crate) fn finish(
             commands.entity(entity).try_despawn();
             continue;
         }
-        commands.entity(entity).try_insert((
-            Mesh3d(crate::mesh_kind::add(&mut meshes, m.mesh(), "water")),
-            MeshMaterial3d(materials.water.clone()),
-            NotShadowCaster,
-        ));
+        commands.entity(entity).try_insert(surface(m));
     }
 }

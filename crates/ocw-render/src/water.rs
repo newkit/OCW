@@ -373,7 +373,7 @@ pub(crate) fn draped_with_joins(
             }
         }
         for edge in pending {
-            edge.keep_roads(roads);
+            edge.prepare(pkg, roads);
         }
     }
     append(&mut wide, surface);

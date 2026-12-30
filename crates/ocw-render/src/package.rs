@@ -2309,6 +2309,9 @@ pub(crate) type TileId = (usize, TileKey);
 #[derive(Resource, Default)]
 pub(crate) struct TileStreamer {
     pub(crate) loaded: HashMap<TileId, Entity>,
+    /// A tile entered or left the drawn set during this streaming pass.
+    /// Water at tile boundaries only needs new visibility when this changes.
+    pub(crate) ground_changed: bool,
     /// The terrain material of each loaded tile (the orthophoto corridor
     /// is put on it, [`crate::ortho`]).
     pub(crate) terrain: HashMap<TileId, Handle<TerrainMaterial>>,
@@ -2900,6 +2903,7 @@ pub(crate) fn stream_tiles(
         Option<Res<crate::quality::RenderQuality>>,
     ),
 ) {
+    streamer.ground_changed = false;
     // A limited tree range: the far plant meshes come from the recipes
     // near the camera, the tiles are built without them (as `upload_tile`
     // decides).
@@ -3227,6 +3231,7 @@ pub(crate) fn stream_tiles(
         streamer.terrain.remove(&id);
         streamer.open_borders.gone(id);
         if let Some(e) = streamer.loaded.remove(&id) {
+            streamer.ground_changed = true;
             commands.entity(e).try_despawn();
             obstacles.remove_tile(id.0 as u32, (id.1.x, id.1.z));
             flight_obstacles
@@ -3952,6 +3957,7 @@ fn upload_tile(
     if let Some(c) = ground_colours {
         commands.entity(parent).insert(c);
     }
+    streamer.ground_changed = true;
     if let Some(old) = streamer.loaded.insert(id, parent) {
         if both {
             commands.entity(parent).insert((
@@ -5282,9 +5288,34 @@ mod tests {
             let mut world = app.world_mut().resource_mut::<PackageWorld>();
             Arc::make_mut(&mut world.set).update_tiles(0, both.clone());
         }
-        until(&mut app, "water on the late ground", |app| {
-            app.world().get::<Mesh3d>(pending).is_some()
+        // The data for the adjacent tile can arrive several frames
+        // before its surface is drawn. Keep the rider's reach short
+        // to make this ordering independent of the worker pool.
+        app.insert_resource(NearTileReach(Some(1.0)));
+        for _ in 0..3 {
+            app.update();
+            assert!(
+                !app.world()
+                    .resource::<TileStreamer>()
+                    .loaded
+                    .contains_key(&(0, east))
+            );
+            assert_eq!(
+                app.world().get::<Visibility>(pending),
+                Some(&Visibility::Hidden)
+            );
+        }
+        app.world_mut().remove_resource::<NearTileReach>();
+        until(&mut app, "the late ground", |app| {
+            app.world()
+                .resource::<TileStreamer>()
+                .loaded
+                .contains_key(&(0, east))
         });
+        assert_eq!(
+            app.world().get::<Visibility>(pending),
+            Some(&Visibility::Inherited)
+        );
         assert_eq!(west_tile(&app), before);
         assert!(app.world().get::<edges::Waiting>(pending).is_none());
         let mesh = app.world().get::<Mesh3d>(pending).unwrap();
@@ -5305,8 +5336,159 @@ mod tests {
             );
         }
         let id = mesh.0.id();
-        app.update();
-        assert_eq!(app.world().get::<Mesh3d>(pending).unwrap().0.id(), id);
+        for present in [false, true] {
+            app.insert_resource(NearTileReach((!present).then_some(1.0)));
+            until(&mut app, "neighbour in or out of reach", |app| {
+                app.world()
+                    .resource::<TileStreamer>()
+                    .loaded
+                    .contains_key(&(0, east))
+                    == present
+            });
+            assert_eq!(
+                app.world().get::<Visibility>(pending),
+                Some(&if present {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                })
+            );
+            assert!(app.world().resource::<TileStreamer>().ground_changed);
+            // The camera is still tracked every frame. This alone must
+            // not re-fit a spare half or scan the fitted pieces again.
+            app.update();
+            assert!(!app.world().resource::<TileStreamer>().ground_changed);
+            assert_eq!(app.world().get::<Mesh3d>(pending).unwrap().0.id(), id);
+            assert_eq!(west_tile(&app), before);
+        }
+    }
+
+    fn drawn_water(app: &mut App) -> Vec<[f32; 3]> {
+        let world = app.world_mut();
+        let mut water = world.query_filtered::<
+            (&Mesh3d, Option<&Visibility>),
+            With<MeshMaterial3d<crate::water::WaterMaterial>>,
+        >();
+        let meshes = world.resource::<Assets<Mesh>>();
+        let mut points = Vec::new();
+        for (handle, visibility) in water.iter(world) {
+            if visibility == Some(&Visibility::Hidden) {
+                continue;
+            }
+            let mesh = meshes.get(&handle.0).unwrap();
+            let p = mesh
+                .attribute(Mesh::ATTRIBUTE_POSITION)
+                .unwrap()
+                .as_float3()
+                .unwrap();
+            points.extend(mesh.indices().unwrap().iter().map(|i| p[i]));
+        }
+        points
+    }
+
+    #[test]
+    fn a_stream_from_a_spring_across_the_border_only_covers_drawn_ground() {
+        use ocw_world::water_lines::{WaterLine, WaterLines};
+
+        // x=102 is the spring. The whole 5 m span belongs to the west
+        // tile by its midpoint, including 2 m on the east tile.
+        let east = TileKey { x: 1, z: 0 };
+        let mut both = bumpy_row(0..2);
+        both.look.water_lines = Some(WaterLines::from_lines(
+            &[WaterLine {
+                width_m: 2.,
+                points: [102., 97.].map(|x| [x, -3. + x * 0.01, 32., 2.]).into(),
+            }],
+            100.,
+        ));
+        let extent = |app: &mut App| {
+            drawn_water(app)
+                .into_iter()
+                .fold([f32::INFINITY, f32::NEG_INFINITY], |[lo, hi], [x, _, _]| {
+                    [lo.min(x), hi.max(x)]
+                })
+        };
+        for late in [false, true] {
+            let mut first = both.clone();
+            if late {
+                first.tiles.remove(&east);
+            }
+            let mut app = stream_app(first);
+            app.insert_resource(NearTileReach(Some(1.0)));
+            until(&mut app, "only the west tile", |app| {
+                app.world().resource::<TileStreamer>().loaded.len() == 1
+            });
+            assert_eq!(extent(&mut app), [97., 100.]);
+            if late {
+                let mut world = app.world_mut().resource_mut::<PackageWorld>();
+                Arc::make_mut(&mut world.set).update_tiles(0, Arc::new(both.clone()));
+            }
+            for present in [false, true, false, true] {
+                app.insert_resource(NearTileReach((!present).then_some(1.0)));
+                until(&mut app, "spring in or out of reach", |app| {
+                    app.world()
+                        .resource::<TileStreamer>()
+                        .loaded
+                        .contains_key(&(0, east))
+                        == present
+                });
+                assert_eq!(extent(&mut app), [97., if present { 102. } else { 100. }]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stream_crossing_a_corner_uses_the_ground_under_each_face() {
+        use ocw_world::water_lines::{WaterLine, WaterLines};
+
+        let mut pkg = bumpy_row(0..2);
+        let height = |x: f32, z: f32| 40. + 0.07 * x + 0.12 * z;
+        for (k, t) in &mut pkg.tiles {
+            t.roads.clear();
+            t.heights = (0..121)
+                .map(|i| height((100 * k.x + 10 * (i % 11)) as f32, (10 * (i / 11)) as f32))
+                .collect();
+        }
+        // The spring is on a third tile. Its first span, owned by
+        // the east tile, reaches onto all four tiles. Before the
+        // fourth arrived the far bank used to sit 147 mm too high.
+        let points =
+            [[98., 101.], [102., 98.], [106., 95.]].map(|[x, z]| [x, height(x, z) - 5., z, 7.]);
+        pkg.look.water_lines = Some(WaterLines::from_lines(
+            &[WaterLine {
+                width_m: 7.,
+                points: points.into(),
+            }],
+            100.,
+        ));
+        let mut app = stream_app(pkg.clone());
+        until(&mut app, "first row of ground", |app| {
+            app.world().resource::<TileStreamer>().loaded.len() == 2
+        });
+        for x in 0..2 {
+            let mut tile = pkg.tiles[&TileKey { x, z: 0 }].clone();
+            tile.key.z = 1;
+            for h in &mut tile.heights {
+                *h += 12.;
+            }
+            pkg.tiles.insert(tile.key, tile);
+            {
+                let mut world = app.world_mut().resource_mut::<PackageWorld>();
+                Arc::make_mut(&mut world.set).update_tiles(0, Arc::new(pkg.clone()));
+            }
+            until(&mut app, "the next corner tile", |app| {
+                app.world().resource::<TileStreamer>().loaded.len() == 3 + x as usize
+            });
+            let wet = drawn_water(&mut app);
+            assert!(wet.iter().any(|p| p[2] > 100.));
+            assert_eq!(wet.iter().any(|p| p[0] > 100. && p[2] > 100.), x == 1);
+            for [x, y, z] in wet {
+                assert!(
+                    (y - height(x, z) - crate::water::RIBBON_LIFT_M).abs() < 0.001,
+                    "{x} {y} {z}"
+                );
+            }
+        }
     }
 
     #[test]
