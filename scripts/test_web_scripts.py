@@ -610,15 +610,6 @@ class WasmSimd(unittest.TestCase):
             self.assertFalse(site.built_with_simd(d))
             Path(d, "sizes.txt").write_text("profile: x\nwasm features: +simd128 (Q10 (a))\n")
             self.assertTrue(site.built_with_simd(d))
-            # And without the tails for Safari it does not go online.
-            self.assertFalse(site.whole_in_safari(d))
-            with self.assertRaises(SystemExit) as e:
-                site.check_modules(d, "make web-preview")
-            self.assertIn("padded for Safari", str(e.exception))
-            with open(Path(d, "sizes.txt"), "a") as f:
-                f.write("small SIMD functions: padded (WebKit bug 316918)\n")
-            self.assertTrue(site.whole_in_safari(d))
-            site.check_modules(d, "make web-preview")
 
 
 class SafariAndSmallSimdFunctions(unittest.TestCase):
@@ -699,17 +690,34 @@ class SafariAndSmallSimdFunctions(unittest.TestCase):
             self.assertIn("1 of 2 functions padded", run().stdout)
             self.assertEqual(run("--check").returncode, 0)
 
+    def test_the_site_refuses_a_module_without_the_tails(self):
+        with tempfile.TemporaryDirectory() as d:
+            w, m = self.module([b"\x20\x00\x10\x02", self.SIMD_ADD])
+            Path(d, "ocw_web_bg.wasm").write_bytes(w.padded(m)[0])
+            # What the build says about itself does not count.
+            Path(d, "sizes.txt").write_text("wasm features: +simd128\nsmall SIMD functions: padded\n")
+            site.check_modules(d, "make web-preview")
+            for bad, why in ((m, "1 of 2 functions"), (b"half a download", "not a WebAssembly module")):
+                Path(d, "ocw_web_webgl2_bg.wasm").write_bytes(bad)
+                with self.assertRaises(SystemExit) as e:
+                    site.check_modules(d, "make web-preview")
+                self.assertIn("not padded for Safari (ocw_web_webgl2_bg.wasm", str(e.exception))
+                self.assertIn(why, str(e.exception))
+
     def test_the_watch_of_the_dressing_room(self):
         t = load("test_workshop_webkit", "test-workshop-webkit.py")
         lit = [30] * 1200 + [70] * 300
         half = [30] * 1000 + [90] * 200 + [25] * 300
         self.assertGreater(t.floor(lit), t.FLOOR)
         self.assertLess(t.floor(half), t.FLOOR)
-        w = t.Watcher(lit)
+        w = t.Watcher(lit, 225)
         # A breath, one odd frame: nothing. The floor gone for good: lost.
-        self.assertFalse(any(w.look(lit[:1440] + [100] * 60) for _ in range(20)))
-        self.assertFalse(w.look(half) or w.look(lit))
-        self.assertEqual([w.look(half) for _ in range(4)], [False, False, False, True])
+        self.assertFalse(any(w.look(lit[:1440] + [100] * 60, 224) for _ in range(20)))
+        self.assertFalse(w.look(half, 225) or w.look(lit, 225))
+        self.assertEqual([w.look(half, 225) for _ in range(4)], [False, False, False, True])
+        # In a desktop window only the mirror's part changes: the draws tell.
+        w = t.Watcher(lit, 225)
+        self.assertEqual([w.look(lit, 121) for _ in range(4)], [False, False, False, True])
 
 
 class MeasureWebStart(unittest.TestCase):
@@ -826,10 +834,11 @@ class PreviewXrSite(unittest.TestCase):
     def build(self, d, names):
         os.makedirs(d)
         for n in names:
-            Path(d, n).write_bytes(os.urandom(3000) if n.endswith(".wasm") else n.encode())
+            # A module of one custom section: 3 kB of noise (0xb9 0x17: its size).
+            Path(d, n).write_bytes(b"\0asm\x01\0\0\0\x00\xb9\x17\x00" + os.urandom(3000)
+                                   if n.endswith(".wasm") else n.encode())
         # Q10 (a): the builds say they use SIMD (build-web.sh's sizes.txt).
-        # and their small SIMD functions are padded for Safari.
-        Path(d, "sizes.txt").write_text("wasm features: +simd128\nsmall SIMD functions: padded\n")
+        Path(d, "sizes.txt").write_text("wasm features: +simd128\n")
         # The preview site needs the voice SDK next to the page (build-web.sh
         # --preview fetches it); a stand-in keeps these XR cases about XR.
         if d.endswith("web"):

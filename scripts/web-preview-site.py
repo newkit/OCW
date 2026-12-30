@@ -232,23 +232,28 @@ def built_with_simd(build):
         return "wasm features: +simd128" in f.read()
 
 
-def whole_in_safari(build):
-    """The small SIMD functions of the build's modules are padded
-    (scripts/build-web.sh says so in sizes.txt): without that Safari draws
-    half the scene after a while (scripts/wasm_simd_calls.py)."""
-    sizes = os.path.join(build, "sizes.txt")
-    if not os.path.isfile(sizes):
-        return False
-    with open(sizes) as f:
-        return "small SIMD functions: padded" in f.read()
+def unsafe_in_safari(build):
+    """What is wrong with the build's modules for Safari, "" when nothing:
+    it draws half the scene after a while when a small SIMD function is left
+    unpadded. Reads the modules themselves (about 10 s each), so one changed
+    after its build is noticed too."""
+    for name in sorted(os.listdir(build)):
+        if not name.endswith("_bg.wasm"):
+            continue
+        r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "scripts", "wasm_simd_calls.py"),
+                            os.path.join(build, name), "--check"], capture_output=True, text=True)
+        if r.returncode:
+            return f"{name}: {(r.stdout + r.stderr).strip().splitlines()[-1]}"
+    return ""
 
 
 def check_modules(build, make):
     """Stops for a build whose modules must not go online."""
     if not built_with_simd(build):
         sys.exit(f"{build}: not built with WebAssembly SIMD (sizes.txt): rebuild with {make}")
-    if not whole_in_safari(build):
-        sys.exit(f"{build}: small SIMD functions not padded for Safari (sizes.txt): rebuild with {make}")
+    wrong = unsafe_in_safari(build)
+    if wrong:
+        sys.exit(f"{build}: not padded for Safari ({wrong}): rebuild with {make}")
 
 
 MODULES = (("ocw_web_bg.wasm", "ocw_web.js"), ("ocw_web_webgl2_bg.wasm", "ocw_web_webgl2.js"))
