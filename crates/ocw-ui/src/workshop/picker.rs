@@ -1490,6 +1490,15 @@ impl Dialog {
             focus,
         }
     }
+
+    /// Whether one of its buttons buys something.
+    pub fn buys(&self) -> bool {
+        self.buttons.iter().any(|b| {
+            b.line
+                .as_deref()
+                .is_some_and(|l| l.starts_with("workshop.buy ") || l.starts_with("bikes.buy "))
+        })
+    }
 }
 
 /// The dialog for `row` on `bike` (or `None`: nothing to do, e.g. the

@@ -650,7 +650,8 @@ pub fn lazy_plants(
             .iter()
             .map(|(_, _, plants, _)| {
                 let plants = plants.clone();
-                AsyncComputeTaskPool::get().spawn(async move { TreeArrays::of(plants.build()) })
+                AsyncComputeTaskPool::get()
+                    .spawn(async move { TreeArrays::for_upload(plants.build()) })
             })
             .collect();
         tasks.into_iter().map(bevy::tasks::block_on).collect()
@@ -689,7 +690,7 @@ fn start_lazy(commands: &mut Commands, e: Entity, lazy: &LazyPlants) {
     let plants = lazy.plants.clone();
     let far = lazy.far;
     let task = AsyncComputeTaskPool::get().spawn(async move {
-        TreeArrays::of(if far {
+        TreeArrays::for_upload(if far {
             plants.build_far()
         } else {
             plants.build()

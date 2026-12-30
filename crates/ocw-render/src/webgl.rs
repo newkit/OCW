@@ -168,23 +168,23 @@ impl Plugin for WebGlPlugin {
         // no roads, terrain or buildings) skips their systems.
         app.init_resource::<ArrayFallback>()
             .init_resource::<OnWebGl>()
+            // Before anything of the first frame asks: the workshop app's
+            // scene opens in it, and its cameras keep the lights, the mirror
+            // and the MSAA they got then.
+            .add_systems(PreUpdate, detect)
             .add_systems(
                 PostUpdate,
                 (
-                    detect,
-                    (
-                        fill_empty_arrays::<RoadMaterial>
-                            .run_if(resource_exists::<Assets<RoadMaterial>>),
-                        fill_empty_arrays::<TerrainMaterial>
-                            .run_if(resource_exists::<Assets<TerrainMaterial>>),
-                        fill_empty_arrays::<BuildingMaterial>
-                            .run_if(resource_exists::<Assets<BuildingMaterial>>),
-                        fill_empty_arrays::<GearMaterial>
-                            .run_if(resource_exists::<Assets<GearMaterial>>),
-                        abrupt_ranges.after(crate::quality::apply_quality),
-                    ),
+                    fill_empty_arrays::<RoadMaterial>
+                        .run_if(resource_exists::<Assets<RoadMaterial>>),
+                    fill_empty_arrays::<TerrainMaterial>
+                        .run_if(resource_exists::<Assets<TerrainMaterial>>),
+                    fill_empty_arrays::<BuildingMaterial>
+                        .run_if(resource_exists::<Assets<BuildingMaterial>>),
+                    fill_empty_arrays::<GearMaterial>
+                        .run_if(resource_exists::<Assets<GearMaterial>>),
+                    abrupt_ranges.after(crate::quality::apply_quality),
                 )
-                    .chain()
                     // This frame's new materials are filled before the
                     // render world extracts them.
                     .after(bevy::asset::AssetEventSystems),
@@ -374,5 +374,28 @@ mod tests {
             .add_plugins(WebGlPlugin);
         app.update();
         assert!(app.world().resource::<ArrayFallback>().0.is_none());
+    }
+
+    /// Regression (a scene open in the very first frame had Bevy's grid of
+    /// light clusters, lights fell out of parts of its picture, and MSAA on
+    /// phones): the first `Update` knows the adapter.
+    #[test]
+    fn the_first_frame_knows_webgl() {
+        #[derive(Resource)]
+        struct Seen(Vec<bool>);
+        let info = wgpu::AdapterInfo::new(wgpu::DeviceType::Other, wgpu::Backend::Gl);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .add_plugins(WebGlPlugin)
+            .insert_resource(RenderAdapterInfo::new(info))
+            .insert_resource(Seen(Vec::new()))
+            .add_systems(Update, |gl: Res<OnWebGl>, mut seen: ResMut<Seen>| {
+                seen.0.push(gl.0);
+            });
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<Seen>().0, [true, true]);
+        assert!(app.world().resource::<ArrayFallback>().0.is_some());
     }
 }
