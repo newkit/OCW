@@ -21,7 +21,7 @@
 # where the picture's own is wrong for it. The picture is multiplied by
 # colour / mean as it is drawn (nothing is converted or packed again), near
 # and far, on every platform. Without it: `mean`. Not for meadow and
-# farmland, whose pictures the season colours first.
+# farmland, whose colours follow the season.
 #
 # Licences checked on 2026-11-13 on each asset's page: ambientCG ("All assets
 # are released under the Creative Commons CC0 license") and Poly Haven
