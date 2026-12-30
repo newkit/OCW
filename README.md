@@ -1283,6 +1283,32 @@ or the server and bot builds, where it needs them). Screenshots, logs and JSON s
 `scripts/test-web.py --help` lists the options (`--query`, `--world`,
 `--gpu`, `--software` for SwiftShader without a GPU, `--no-ui`, `--god`).
 
+**Checking a debug workshop in WebKit.** The `web-release` and
+`web-preview-release` builds already pad small SIMD functions for Safari.
+If a `WEB_PROFILE=dev` workshop loses the rider or fails when you open
+a category on an Apple silicon Mac, try the same change on a copy.
+With a WebGL 2 build in `target/web-workshop/` and `make deps-webkit`
+installed, run this from the project root.
+
+```sh
+(
+  set -eu
+  copy=$(mktemp -d target/workshop-webkit.XXXXXXXX)
+  printf 'Private build in %s\n' "$copy"
+  cp -R target/web-workshop/. "$copy/"
+  wasm="$copy/ocw_workshop_webgl2_bg.wasm"
+  python3 -I scripts/wasm_simd_calls.py "$wasm"
+  python3 -I scripts/wasm_simd_calls.py "$wasm" --check
+  python3 scripts/test-workshop-webkit.py --dir "$copy"
+)
+```
+
+The script refuses debug sections that store code offsets. The original
+build stays intact. The watch checks the dressing room. To compare other
+categories, serve the printed directory with
+`python3 scripts/web-serve.py --dir DIRECTORY` and open
+`/?gpu=webgl2&auth=off` on that local server.
+
 #### The public preview (GitHub Pages)
 
 <https://ocw.newk.it/ride/> is the public browser app (spec 11.6
