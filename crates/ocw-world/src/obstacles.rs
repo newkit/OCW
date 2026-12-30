@@ -42,7 +42,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use crate::bridges::{Bridges, PARAPET_T_M, Railing};
+use crate::bridges::{Bridges, PARAPET_T_M};
 use crate::buildings::Buildings;
 use crate::graph::RoadGraph;
 use crate::package::{Bytes, TileKey, WorldPackage};
@@ -1082,19 +1082,16 @@ impl WorldObstacles {
                 if b.points.len() < 2 {
                     continue;
                 }
-                let inset = match b.railing {
-                    Railing::Parapet => PARAPET_T_M / 2.0,
-                    Railing::Rail => 0.1,
-                };
-                // Along the railings' runs, as drawn (cut back at junctions,
-                // decision 2026-12-20).
-                for side in 0..2 {
-                    for line in b.rail_lines(side, inset) {
-                        n += 1;
-                        let (pts, ys): (Vec<[f32; 2]>, Vec<f32>) =
-                            line.iter().map(|p| ([p[0], p[2]], p[1])).unzip();
-                        self.add_line(&pts, Some(&ys), ObstacleKind::Railing, 3, n);
-                    }
+                // Along the barriers as drawn (cut back at junctions,
+                // decision 2026-12-20; in the free strip beside another way).
+                for barrier in (0..2).flat_map(|side| b.barriers(side)) {
+                    n += 1;
+                    let (pts, ys): (Vec<[f32; 2]>, Vec<f32>) = b
+                        .barrier_line(&barrier)
+                        .iter()
+                        .map(|p| ([p[0], p[2]], p[1]))
+                        .unzip();
+                    self.add_line(&pts, Some(&ys), ObstacleKind::Railing, 3, n);
                 }
             }
         }
@@ -1766,7 +1763,7 @@ mod tests {
 
     #[test]
     fn railings_and_tunnel_walls_come_from_their_sections() {
-        use crate::bridges::{Bridge, BridgeMaterial, BridgeSource, BridgeStructure};
+        use crate::bridges::{Bridge, BridgeMaterial, BridgeSource, BridgeStructure, Railing};
         let mut pkg = empty_package();
         let bridge = Bridge {
             edge: crate::graph::EdgeId(1),
@@ -1782,6 +1779,7 @@ mod tests {
             piers: Vec::new(),
             arches: Vec::new(),
             rails: None,
+            sides: Default::default(),
         };
         pkg.bridges = Some(BTreeMap::from([(TileKey { x: 0, z: 0 }, vec![bridge])]));
         let w = WorldObstacles::from_package(&pkg).unwrap();

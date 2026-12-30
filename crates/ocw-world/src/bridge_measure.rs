@@ -8,10 +8,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::bridges::{
-    Arch, BRIDGE_RAILS_TAG, BRIDGES_TAG, Bridge, BridgeMaterial, BridgeMesh, BridgePiece,
-    BridgeSource, BridgeStructure, Bridges, DECK_TOP_BELOW_M, FOUNDATION_M, PARAPET_T_M, Pier,
-    Railing, TRUSS_INSET_M, apply_bridge_rails, bridge_mesh, deck_bottom, read_bridge_rails,
-    read_bridges, suspension_tower_m, truss_height,
+    Arch, BRIDGE_RAILS_TAG, BRIDGE_SIDES_TAG, BRIDGES_TAG, Barrier, Bridge, BridgeMaterial,
+    BridgeMesh, BridgePiece, BridgeSource, BridgeStructure, Bridges, DECK_TOP_BELOW_M,
+    FOUNDATION_M, Pier, Railing, TRUSS_INSET_M, apply_bridge_rails, apply_bridge_sides,
+    bridge_mesh, deck_bottom, read_bridge_rails, read_bridge_sides, read_bridges,
+    suspension_tower_m, truss_height,
 };
 use crate::graph::EdgeId;
 use crate::grid::files::{SECT_PART, read_tile_head, tile_part};
@@ -191,19 +192,21 @@ pub fn box_triangles(b: &Bridge) -> usize {
     let line = |side: usize, inset: f32| -> usize {
         b.rail_lines(side, inset).iter().map(|l| l.len() - 1).sum()
     };
+    let barriers = |side: usize| -> usize {
+        let of = |r: &Barrier| {
+            let line = b.barrier_line(r).len() - 1;
+            match r.railing {
+                Railing::Parapet => line,
+                Railing::Rail => 2 * line + b.post_places(r.from_m(), r.to_m()).len(),
+            }
+        };
+        b.barriers(side).iter().map(of).sum()
+    };
     let len = b.length_m();
     let mut quads = 4 * (n - 1) + 2;
     let mut boxes = 0;
     for side in 0..2 {
-        boxes += match b.railing {
-            Railing::Parapet => line(side, PARAPET_T_M / 2.0),
-            Railing::Rail => {
-                2 * line(side, 0.1)
-                    + runs(side)
-                        .map(|l| (l / 2.0).ceil().max(1.0) as usize + 1)
-                        .sum::<usize>()
-            }
-        };
+        boxes += barriers(side);
         match b.structure {
             BridgeStructure::Truss => {
                 let h = truss_height(len);
@@ -258,6 +261,7 @@ pub fn tile_file_bridges(bytes: &[u8]) -> Result<Bridges, String> {
     let head = read_tile_head(bytes)?;
     let mut bridges = Bridges::new();
     let mut rails = Vec::new();
+    let mut sides = Vec::new();
     if let Some(sections) = tile_part(bytes, &head, SECT_PART)? {
         let mut r = Bytes::new(sections);
         for _ in 0..r.u32()? {
@@ -268,10 +272,13 @@ pub fn tile_file_bridges(bytes: &[u8]) -> Result<Bridges, String> {
                 bridges = read_bridges(body)?;
             } else if &tag == BRIDGE_RAILS_TAG {
                 rails = read_bridge_rails(body)?;
+            } else if &tag == BRIDGE_SIDES_TAG {
+                sides = read_bridge_sides(body)?;
             }
         }
     }
     apply_bridge_rails(&mut bridges, rails);
+    apply_bridge_sides(&mut bridges, sides);
     Ok(bridges)
 }
 
@@ -365,6 +372,7 @@ pub fn samples() -> Vec<(Shape, Bridge)> {
                         }],
                         arches: Vec::new(),
                         rails: None,
+                        sides: Default::default(),
                     };
                     let len = b.length_m();
                     if structure == BridgeStructure::Arch {
@@ -421,8 +429,8 @@ mod tests {
                     // Half the width over the radius.
                     (true, Shape::Curve | Shape::CurveSlope) => f64::from(half / 40.0) * 1.15,
                     // A corner squeezes the inner edge beside it to almost
-                    // nothing.
-                    (true, Shape::Corner) => 1.0,
+                    // nothing and draws the outer one out as much.
+                    (true, Shape::Corner) => 1.2,
                     _ => SCALE_TOLERANCE,
                 };
                 assert!(

@@ -1461,6 +1461,7 @@ fn deck_over_t(up: f32) -> ocw_world::bridges::Bridge {
         piers: vec![],
         arches: vec![],
         rails: Some([vec![], vec![]]),
+        sides: Default::default(),
     }
 }
 
@@ -1564,6 +1565,7 @@ fn no_deck_and_no_verge_shows_on_a_place_over_a_bridge() {
     // are cut (the builder's cut looked only 0.5 m under their foot).
     let railed = ocw_world::bridges::Bridge {
         rails: None,
+        sides: Default::default(),
         ..deck_over_t(0.6)
     };
     let r = settled_deck(&railed, &surfaces, &own_strips(&railed, &strip_refs)).expect("settled");

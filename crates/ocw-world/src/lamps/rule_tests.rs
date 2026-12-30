@@ -383,6 +383,7 @@ fn a_bridge_has_its_lamps_on_the_parapet() {
         piers: Vec::new(),
         arches: Vec::new(),
         rails: None,
+        sides: Default::default(),
     };
     let mut pkg = world(g.clone());
     pkg.bridges = Some(BTreeMap::from([(KEY, vec![deck])]));

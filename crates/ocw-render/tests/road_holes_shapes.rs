@@ -237,6 +237,7 @@ fn the_start_of_a_bridge_has_no_holes() {
         }],
         arches: vec![],
         rails: None,
+        sides: Default::default(),
     };
     let bridges = [&b];
     let deck = move |p: [f32; 3]| ocw_render::bridges::on_deck(&bridges, p);
