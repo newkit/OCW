@@ -2,7 +2,8 @@
 //! with its rounded corners and junction surfaces (spec 4.3).
 //!
 //! Prints stretches over a grade fraction in either direction. A range
-//! in metres also prints individual samples (one per 25 cm).
+//! in metres also prints individual samples (one per 25 cm). The command
+//! fails if the rider cannot reach a remaining step of the route.
 //!
 //! ```text
 //! cargo run --release -p ocw-world --example ride-grades -- FILE ROUTE [FROM TO] [--over 0.30]
@@ -11,7 +12,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use ocw_world::{RidePath, RoadNetwork, Segment, Track as _, WorldPackage};
+use ocw_world::{RidePath, RoadNetwork, RouteState, Segment, Track as _, WorldPackage};
 
 const USAGE: &str = "usage: ride-grades FILE ROUTE [FROM TO] [--over FRACTION]";
 
@@ -117,7 +118,16 @@ impl Run {
 /// the last edge can continue as far as the next vertex after the finish.
 fn first_lap(path: &RidePath, d: f64) -> Result<bool, String> {
     if d > path.end_m() {
-        return Ok(false);
+        // A step can stop shy of a junction. The path then stays shorter
+        // than the plan even after extend, with a first-lap step pending.
+        return match path.route_state() {
+            Some(RouteState::On { lap: 0, .. } | RouteState::Off { lap: 0, .. }) => Err(format!(
+                "path stopped before the finish at {:.2} m",
+                path.end_m()
+            )),
+            Some(_) => Ok(false),
+            None => Err("missing route".into()),
+        };
     }
     let Some(progress) = path.route_progress(d) else {
         return Err("missing route".into());
@@ -275,6 +285,38 @@ mod tests {
                 d += 0.25;
             }
         }
+    }
+
+    #[test]
+    fn a_partial_path_cannot_finish_the_report() {
+        use ocw_world::{
+            RoutePlan,
+            graph::RoadClass,
+            junction::fixtures::{Road, graph},
+        };
+        let v = [[0., 0.], [50., 0.], [100., 0.]];
+        let lane = |a, b| Road::straight(&v, a, b, RoadClass::Secondary, 4.5, |_| 2.);
+        let net = Arc::new(RoadNetwork::new(graph(&v, vec![lane(0, 1), lane(1, 2)])));
+        let steps = (0..2)
+            .map(|edge| Segment::Edge {
+                edge,
+                from_m: 0.,
+                to_m: 50.,
+            })
+            .collect();
+        let plan = Arc::new(RoutePlan::new(&net, "two legs", steps, false).unwrap());
+        // A path for which extend made no progress would still contain
+        // just the first step, as on Masca – Santiago del Teide.
+        let mut path = RidePath::on_route(net, plan, 0., 0);
+        let past = path.end_m() + 0.25;
+        assert!(
+            first_lap(&path, past)
+                .unwrap_err()
+                .contains("before the finish")
+        );
+        path.extend(past, &mut |j| j.default);
+        assert!(first_lap(&path, past).unwrap());
+        assert!(!first_lap(&path, 100.25).unwrap());
     }
 
     #[test]
