@@ -83,6 +83,8 @@ enum Slot {
     ScaleBar,
     ScaleText,
     Dot(usize),
+    /// The rider's real place: 0 the dot, 1 its circle.
+    Here(usize),
     Name(usize),
     Bars,
     Bar(usize),
@@ -519,6 +521,27 @@ fn spawn_map(s: &mut ChildSpawnerCommands<'_>, map: &Handle<NaviMapMaterial>) {
                 BackgroundColor(Color::NONE),
                 BorderColor::all(Color::WHITE),
                 Slot::Dot(i),
+            ));
+        }
+        for i in [1, 0] {
+            m.spawn((
+                Node {
+                    border: UiRect::all(px(if i == 0 { 5 } else { 2 })),
+                    border_radius: BorderRadius::MAX,
+                    display: Display::None,
+                    ..on_map(DOT_PX, DOT_PX)
+                },
+                BackgroundColor(if i == 0 {
+                    crate::here::HERE_BLUE
+                } else {
+                    crate::here::HERE_CIRCLE
+                }),
+                BorderColor::all(if i == 0 {
+                    Color::WHITE
+                } else {
+                    crate::here::HERE_BLUE
+                }),
+                Slot::Here(i),
             ));
         }
         for i in 0..cv::MAX_NAMES {
@@ -1241,6 +1264,16 @@ fn look_of(slot: Slot, v: &ComputerView, l: &cv::Layout, pictures: &Pictures) ->
                 } else {
                     rgb(Palette::of(m.shade).rider_dot)
                 }),
+                ..Look::on(true)
+            },
+            None => Look::on(false),
+        },
+        Slot::Here(i) => match map.and_then(|m| m.here[i]) {
+            Some([left, top, side]) => Look {
+                left: Some(left),
+                top: Some(top),
+                width: Some(side),
+                height: Some(px(side)),
                 ..Look::on(true)
             },
             None => Look::on(false),

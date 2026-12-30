@@ -561,8 +561,9 @@ impl BlockSource {
     ) -> Result<BlockLines, String> {
         let spec = &ask.key.spec;
         let v = self.version(fetch, spec, params, keep).await?;
-        let zone = pick_zone(&v.index, source_of(spec).and_then(|s| s.zone).as_deref())?;
         let name = ask.key.block.name();
+        // (The earth's address names no zone: the block does.)
+        let zone = zone_of(&v, spec, &name)?;
         let b = zone
             .blocks
             .iter()

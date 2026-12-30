@@ -234,6 +234,7 @@ fn nothing_covers_the_choice_with_everything_on() {
                 left_handed,
                 console: Some(false),
                 devices: true,
+                here: true,
                 ..touch_hud(touch, true)
             };
             app.world_mut().resource_mut::<crate::hud_fit::HudSize>().0 = size;

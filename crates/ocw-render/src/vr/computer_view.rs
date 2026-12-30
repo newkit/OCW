@@ -215,6 +215,9 @@ pub struct MapView {
     pub north_deg: i32,
     /// Other riders (layout px) and whether it is the Echo rider.
     pub dots: Vec<([f32; 2], bool)>,
+    /// The rider's real place (spec 3.2.9): the dot, the circle (left,
+    /// top, side; layout px).
+    pub here: [Option<[f32; 3]>; 2],
     pub names: Vec<NameView>,
     /// The scale bar (layout px) and its length.
     pub scale: (f32, String),
@@ -266,6 +269,11 @@ pub fn map_view(
         })
         .take(MAX_DOTS)
         .collect();
+    let here = view.here.map_or([None, None], |h| {
+        let r = (h.accuracy_m / nview.m_per_px) as f32;
+        crate::here::map_boxes(nview.to_screen(h.at), r, nview.size)
+            .map(|b| b.map(|b| b.map(|v| (v * MAP_K).round())))
+    });
     // The names on the same map in larger points: fewer, readable.
     let k = f64::from(NAME_K / MAP_K);
     let large = NaviView {
@@ -317,6 +325,7 @@ pub fn map_view(
         arrow_deg: (frame.arrow - nview.heading).to_degrees().round() as i32,
         north_deg: north[0].atan2(-north[1]).to_degrees().round() as i32,
         dots,
+        here,
         names,
         scale: ((bar as f32 * MAP_K).round(), label),
     }

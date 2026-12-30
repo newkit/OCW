@@ -101,6 +101,13 @@ fn views_move_points_and_turn_directions_and_yaws() {
     let look2 = crate::photographer::facing(p.yaw) * Vec3::NEG_Z;
     let t = f.turn([f64::from(look.x), f64::from(look.z)]);
     assert!((f64::from(look2.x) - t[0]).abs() < 1e-5 && (f64::from(look2.z) - t[1]).abs() < 1e-5);
+    let mut here = Some(crate::here::HereView {
+        at: [10.0, 20.0],
+        accuracy_m: 7.0,
+    });
+    here.drawn(&f);
+    let here = here.unwrap();
+    assert_eq!((here.at, here.accuracy_m), (f.apply([10.0, 20.0]), 7.0));
     // Nothing moves while the drawn metres are the session's.
     let d = DrawnFrame::default();
     let mut v = vec![crate::PinView {
