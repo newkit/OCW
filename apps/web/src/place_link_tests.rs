@@ -18,7 +18,7 @@ use ocw_worldstore::stream::{MemoryFetch, MemoryStore};
 use crate::plugin::{Session, WebSessionPlugin};
 use crate::world::{NativeGridDriver, WorldStream};
 
-const ROOT: &str = "https://files.invalid/worlds/earth/root.json";
+pub(crate) const ROOT: &str = "https://files.invalid/worlds/earth/root.json";
 /// The name of the route the page took (2026-12-28).
 const ROUTE: &str = "Vaduz - Malbun";
 /// A place 1.4 km along the road, in the block the route starts in.
@@ -26,7 +26,10 @@ const NEAR_X: f64 = 1_500.0;
 
 /// The made-up strip `pkg` with route `route` (none: no route) along its
 /// whole road.
-fn strip(mut pkg: ocw_world::WorldPackage, route: Option<&str>) -> ocw_world::WorldPackage {
+pub(crate) fn strip(
+    mut pkg: ocw_world::WorldPackage,
+    route: Option<&str>,
+) -> ocw_world::WorldPackage {
     let g = pkg.graph.clone().expect("a graph");
     pkg.routes = Vec::new();
     if let Some(name) = route {
@@ -65,7 +68,10 @@ fn site(name: &str, route: bool) -> Vec<(String, Vec<u8>)> {
 }
 
 /// The files site with the earth of `regions`.
-fn site_of(name: &str, regions: &[(&str, ocw_world::WorldPackage)]) -> Vec<(String, Vec<u8>)> {
+pub(crate) fn site_of(
+    name: &str,
+    regions: &[(&str, ocw_world::WorldPackage)],
+) -> Vec<(String, Vec<u8>)> {
     let dir = std::env::temp_dir().join(format!("ocw-place-link-{name}-{}", std::process::id()));
     let now = ocw_server::unix_now_ms() / 1000;
     for (i, (region, pkg)) in regions.iter().enumerate() {
@@ -79,7 +85,7 @@ fn site_of(name: &str, regions: &[(&str, ocw_world::WorldPackage)]) -> Vec<(Stri
 
 /// The page at `query` (without `trust-root`), until it rides; else what it
 /// says.
-fn page(files: &[(String, Vec<u8>)], query: &str) -> Result<App, String> {
+pub(crate) fn page(files: &[(String, Vec<u8>)], query: &str) -> Result<App, String> {
     let key = ocw_world::manifest::Hex(earth::root_key().public().public_key.0);
     let (config, warnings) = crate::parse_query(
         &format!("{query}&bots=0&name=Ada%20Rider&tiles=1&keep=2&trust-root={key}"),

@@ -123,6 +123,9 @@ pub struct ConsoleButton {
     /// never reach the app; one that lands in the slot all the same does
     /// not steer.
     pub devices: bool,
+    /// The page has a *Where I am* button for the slot after it (HTML too:
+    /// the browser gives the location only to a click on the page).
+    pub here: bool,
 }
 
 /// The ride's touch state (shared by both apps).
@@ -230,8 +233,8 @@ fn button_rects(
     let avoid = boxes
         .map(|b| ocw_render::touch_hud::top_boxes(b, ui_off, k))
         .unwrap_or_default();
-    let (console, devices) = (page.available, page.devices);
-    page_row(ui_size / k, k, &avoid, left_handed, console, devices)
+    let (console, devices, here) = (page.available, page.devices, page.here);
+    page_row(ui_size / k, k, &avoid, left_handed, console, devices, here)
         .into_iter()
         .map(|(b, r)| {
             let (min, max) = (r.min * k + ui_off, r.max * k + ui_off);
@@ -623,7 +626,7 @@ pub(crate) fn touch_steer(world: &mut World) {
                 }
             }
             // (Pressed on the page.)
-            CornerButton::Devices => {}
+            CornerButton::Devices | CornerButton::Here => {}
             CornerButton::Hide => {
                 hidden = !hidden;
                 let word = if hidden { "hidden" } else { "shown" };
@@ -838,6 +841,7 @@ pub(crate) fn touch_steer(world: &mut World) {
             c.available.then_some(c.open)
         },
         devices: page_buttons.available && page_buttons.devices,
+        here: page_buttons.available && page_buttons.here,
         button_held: touch.button_fingers.last().map(|(_, b)| *b),
         power: power_band.map(|(a, b)| (share(a), share(b))),
         power_held: power.held.map(edge),

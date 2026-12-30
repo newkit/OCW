@@ -757,6 +757,30 @@ fn spawn_device(
                         Dot(i),
                     ));
                 }
+                // The rider's real place (spec 3.2.9): the circle, the dot.
+                for dot in [false, true] {
+                    m.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            border: UiRect::all(px(if dot { 2.5 } else { 1.0 })),
+                            border_radius: BorderRadius::MAX,
+                            display: Display::None,
+                            ..default()
+                        },
+                        BackgroundColor(if dot {
+                            crate::here::HERE_BLUE
+                        } else {
+                            crate::here::HERE_CIRCLE
+                        }),
+                        BorderColor::all(if dot {
+                            Color::WHITE
+                        } else {
+                            crate::here::HERE_BLUE
+                        }),
+                        ZIndex(MAP_LAYERS.dots),
+                        crate::here::HereMapPart(dot),
+                    ));
+                }
                 // Over the other riders' dots, under the rider's arrow and
                 // the map's marks (`MAP_LAYERS`).
                 for i in 0..LABELS {
@@ -1382,6 +1406,7 @@ fn update_map(
         )>,
         Query<&mut UiTransform, With<Compass>>,
         Query<&mut Node, With<ScaleBar>>,
+        Query<(&crate::here::HereMapPart, &mut Node)>,
     )>,
     mut texts: ParamSet<(
         Query<&mut Text, (With<BannerDistance>, Without<Label>)>,
@@ -1746,6 +1771,25 @@ fn update_map(
                 if bg.0 != c {
                     bg.0 = c;
                 }
+            }
+            None => {
+                if node.display != Display::None {
+                    node.display = Display::None;
+                }
+            }
+        }
+    }
+    // The rider's real place.
+    let here = view.here.map_or([None, None], |h| {
+        let r = (h.accuracy_m / nview.m_per_px) as f32;
+        crate::here::map_boxes(nview.to_screen(h.at), r, nview.size)
+    });
+    for (part, mut node) in &mut parts.p5() {
+        match here[usize::from(!part.0)] {
+            Some([left, top, side]) => {
+                node.display = Display::Flex;
+                (node.left, node.top) = (px(left), px(top));
+                (node.width, node.height) = (px(side), px(side));
             }
             None => {
                 if node.display != Display::None {

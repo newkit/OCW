@@ -29,6 +29,11 @@ pub struct Session(pub WebSession);
 #[derive(Resource)]
 pub struct Place(pub Zone);
 
+/// The rides this page started after its first (*Where I am* starts one
+/// in the page).
+#[derive(Resource, Default)]
+pub struct RideCount(pub u64);
+
 /// Makes the transport to a remote server (`?server=`, B3): the browser's
 /// WebTransport (`crate::browser`), a fake in the tests. Without it a
 /// remote config rides on the local server.
@@ -127,6 +132,9 @@ pub struct WebSessionPlugin {
 
 impl Plugin for WebSessionPlugin {
     fn build(&self, app: &mut App) {
+        app.insert_resource(crate::here::PageRide(self.config.clone()))
+            .init_resource::<RideCount>()
+            .add_plugins(crate::here::WebHerePlugin);
         match &self.config.world {
             // A world package (B2): the session starts when its first
             // tiles are there (`crate::world`).
@@ -137,6 +145,8 @@ impl Plugin for WebSessionPlugin {
                 });
             }
             None => {
+                // (A ride there may come: *Where I am*, spec 3.2.9.)
+                crate::world::add_systems(app);
                 let (zone, _) = ocw_client::sky::place_zone(None, None);
                 let transport = MakeTransport::for_config(app.world(), &self.config);
                 if let Some(r) = &self.config.remote {
