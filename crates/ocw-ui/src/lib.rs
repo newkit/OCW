@@ -64,6 +64,7 @@ pub mod globe_roads;
 pub mod god;
 pub mod gpx_host;
 pub mod gpx_preview;
+pub mod here;
 pub mod history;
 pub mod hr_test;
 // The input → effect table's shared part (spec 11.4.3 T2).

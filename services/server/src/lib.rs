@@ -1220,6 +1220,13 @@ impl GameServer {
         self.session.grow_network(net)
     }
 
+    /// Puts a rider of this device's own server on the road nearest `p`
+    /// (x, z), without a word to anybody (*Where I am*, spec 3.2.9: the
+    /// place is not to be read anywhere). Free rides only.
+    pub fn place_rider(&mut self, rider: RiderId, p: [f64; 2]) -> bool {
+        self.session.teleport_to(rider, p[0], p[1])
+    }
+
     /// The session, changeable: for tests that pin a field of bots.
     #[doc(hidden)]
     pub fn session_mut_for_tests(&mut self) -> &mut Session {

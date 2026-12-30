@@ -95,7 +95,7 @@ PUBLIC_SERVER = {
 }
 
 BUILD_FILES = ("index.html", "ocw_web.js", "ocw_web_bg.wasm", "ocw_web_webgl2.js",
-               "ocw_web_webgl2_bg.wasm", "ocw-voice.js", "ocw-gpu.js", "ocw-log.js", "ocw-xr.js", "ocw-profile.js", "ocw-net-worker.js", "ocw-room-wait.js", "ocw-old-maps.js", "ocw-junction.js", "ocw.svg", "sizes.txt",
+               "ocw_web_webgl2_bg.wasm", "ocw-voice.js", "ocw-gpu.js", "ocw-log.js", "ocw-xr.js", "ocw-profile.js", "ocw-net-worker.js", "ocw-room-wait.js", "ocw-old-maps.js", "ocw-junction.js", "ocw-here.js", "ocw.svg", "sizes.txt",
                # Add to Home Screen (spec 3.2.3): the manifest and its icons.
                "manifest.webmanifest", "ocw-256.png", "ocw-512.png",
                # The headings' open font (spec 3.2.7 *Brand font*; never the brand font).
@@ -237,7 +237,7 @@ MODULES = (("ocw_web_bg.wasm", "ocw_web.js"), ("ocw_web_webgl2_bg.wasm", "ocw_we
 # page files it needs beside them.
 XR_MODULES = (("ocw_web_webxr_bg.wasm", "ocw_web_webxr.js"),)
 XR_FILES = ("index.html", "ocw_web_webxr.js", "ocw_web_webxr_bg.wasm", "ocw-voice.js", "ocw-gpu.js", "ocw-log.js",
-            "ocw-xr.js", "ocw-profile.js", "ocw-net-worker.js", "ocw-room-wait.js", "ocw-old-maps.js", "ocw-junction.js", "ocw.svg", "sizes.txt", "manifest.webmanifest", "ocw-256.png", "ocw-512.png",
+            "ocw-xr.js", "ocw-profile.js", "ocw-net-worker.js", "ocw-room-wait.js", "ocw-old-maps.js", "ocw-junction.js", "ocw-here.js", "ocw.svg", "sizes.txt", "manifest.webmanifest", "ocw-256.png", "ocw-512.png",
             "fonts/Oswald-Bold.ttf")
 
 
@@ -559,6 +559,11 @@ in your browser's <code>localStorage</code> for this site, and never leave your 
 System), so the next visit loads them from there. Clear them with the browser's site data settings.</li>
 <li><b>Bluetooth:</b> trainers and sensors connect only after you choose them in the browser's own chooser;
 their data stays in the page.</li>
+<li><b>Your location</b> is used only after you tap the location button and your browser asked you. It stays on
+your device: it is not sent to a server or to other riders, not written to a log, a link or a file, and forgotten when
+you tap the button again or close the page. The ride starts on the road nearest to it, so what every ride tells is
+told here too: which part of the map is downloaded (squares of 1 to 8 km), and where you ride in the ride's
+recording on your device.</li>
 <li><b>Rides</b> are not uploaded anywhere; screenshots, videos and FIT files are downloads to your computer.</li>
 <li><b>Hosting:</b> the app is served by OCW's own server at <code>ocw.newk.it/ride/</code>, whose access
 log keeps visitors' addresses shortened (the last part of an IPv4 address dropped); its privacy page:
