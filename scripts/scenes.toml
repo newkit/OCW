@@ -3388,7 +3388,7 @@ video = 22
 
 [[scene]]
 name = "workshop-bench-catalogue"
-description = "The bench catalogue (spec §14 Phase 4, 4D, v3.23): at the workbench the road framesets by tier, cheapest first – alloy, carbon, the climbing and the aero frameset, each a new bike with the base parts on a new hook – and the complete builds; the carbon frameset focused with its card (its effect on the profile)"
+description = "New bikes (spec 14 Phase 4, 4T): *My bikes* with *New bike* unfolded – the framesets with their prices, with the basic parts or as a full build"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
 at = ["2=hearts.grant 6000", "2.2=workshop open", "2.8=workshop bench", "5.2=workshop down"]
 shot = 22
@@ -3460,7 +3460,7 @@ shot = 24
 
 [[scene]]
 name = "workshop-bench-video"
-description = "Video (spec §14 Phase 4, 4D, v3.23): the bench – the catalogue's pages (road framesets, complete builds), buying the carbon frameset onto the + hook, swapping the new bike onto the stand, and selling it again at the bench"
+description = "Video (spec 14 Phase 4, 4T): *My bikes* – new bikes with their prices, the carbon frameset bought onto a new hook, the new bike put on the stand, and sold again"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
 at = ["2=hearts.grant 6000", "2.4=workshop open", "3.4=workshop bench", "5=workshop down", "6=workshop down", "7=workshop down", "12=bikes.buy frame.road.upper", "14=workshop room", "17=bikes.select road-2", "20=workshop bench", "23=bikes.sell road-2"]
 warmup = 2

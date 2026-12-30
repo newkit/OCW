@@ -303,8 +303,10 @@ impl Workshop {
     /// on is not.
     fn leave_page(&mut self) {
         self.keep_draft();
+        let waiting = self.waiting;
         let Some(o) = &mut self.page else { return };
-        o.said = o.tried.as_ref().map(|w| {
+        // (With a purchase on its way nobody knows yet: [`news`] says so.)
+        o.said = o.tried.as_ref().filter(|_| !waiting).map(|w| {
             let look = order::look_with(RiderLook::default(), w).is_some();
             let said = if look || matches!(w, What::Paint(_)) {
                 order::NOT_KEPT
@@ -319,6 +321,20 @@ impl Workshop {
         o.ask = None;
         o.keys = false;
         o.behind = false;
+    }
+
+    /// A purchase left in the moment it was sent said *Not bought*: not
+    /// while it is on its way.
+    pub(super) fn follow_payment(&mut self, ctx: &Ctx) {
+        self.waiting = ctx.waiting;
+        if !ctx.waiting {
+            return;
+        }
+        let wrong = |said: &mut String| said.as_str() == order::NOT_BOUGHT;
+        self.caption.take_if(wrong);
+        if let Some(o) = &mut self.page {
+            o.said.take_if(wrong);
+        }
     }
 
     /// The value on its way becomes the rider's.
@@ -541,7 +557,12 @@ impl Workshop {
                     damaged: r.damaged,
                 })
                 .collect(),
-            above: o.said.iter().filter(|_| page.is_none()).cloned().collect(),
+            above: (page.is_none())
+                .then(|| news(ctx, o))
+                .flatten()
+                .into_iter()
+                .collect(),
+            above_plain: ctx.waiting || ctx.offer.is_some(),
             extra: (o.tab == Tab::Clothes)
                 .then(|| bare(Target::OnBike, "On the bike", Look::Plain)),
             back: !self.page_back || self.room || o.row.is_some(),
@@ -602,8 +623,14 @@ impl Workshop {
     ) {
         let group = index(p.row, g.id);
         let on = g.on();
+        // (What is about to be sold is not being tried on.)
+        let sells = o.ask.as_ref().is_some_and(|a| a.sells);
+        let worded = Here {
+            tried: here.tried.filter(|_| !sells),
+            ..*here
+        };
         let card = |(at, c): (usize, &Choice)| {
-            let (word, tone) = order::word(here, c);
+            let (word, tone) = order::word(&worded, c);
             Some(CardView {
                 at,
                 thumb: self.thumb(ctx, here, g.id, &c.what)?,
@@ -1138,6 +1165,9 @@ impl Workshop {
             }
             Target::More => o.more = !o.more,
             Target::Undo => {
+                // (What is given back is not on the stand any longer.)
+                o.tried = None;
+                o.preview = None;
                 self.changed = true;
                 self.later.push(Out::Line("workshop.undo".into()));
             }
@@ -1678,6 +1708,17 @@ fn name_of(here: &Here, c: &Choice) -> String {
         What::GearSetsCrank => "The gear set's crank".into(),
         _ => c.name.clone(),
     }
+}
+
+/// What stands above the list: what becomes of the last purchase, sale or
+/// repair where its page was left before the account had answered, else what
+/// leaving the page did.
+fn news(ctx: &Ctx, o: &Open) -> Option<String> {
+    if ctx.waiting {
+        return Some(order::WAITING.into());
+    }
+    let answer = ctx.offer.map(|(said, _)| said).or(ctx.refused);
+    answer.or(o.said.as_deref()).map(str::to_string)
 }
 
 /// The box under the page.

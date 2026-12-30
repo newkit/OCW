@@ -445,6 +445,15 @@ impl Garage {
             .find(|b| b.parts.values().any(|i| *i == item))
     }
 
+    /// The bought bike `item` is the frame of. That frame is the bike: it is
+    /// sold with it and stays on it, or the bike would hang there for
+    /// nothing. (A starter bike has a frame of its own to go back to.)
+    pub fn bike_of_frame(&self, item: u32) -> Option<&Bike> {
+        self.bikes
+            .iter()
+            .find(|b| !b.starter && b.parts.get(Slot::Frame.id()) == Some(&item))
+    }
+
     /// The item on `bike`'s `slot` (`None`: the base part).
     pub fn equipped(&self, bike: &str, slot: Slot) -> Option<&Item> {
         let id = *self.bike(bike)?.parts.get(slot.id())?;
@@ -1167,6 +1176,17 @@ impl Wallet {
         if u.added.iter().any(|i| g.item(*i).is_some_and(Item::ridden)) {
             return Err("it has been ridden: it can be sold, not undone".into());
         }
+        // (A bought bike whose frame before was sold or is in use since.)
+        let bare = |p: &Place| {
+            let bike = p.bike.as_ref().and_then(|b| g.bike(b));
+            let back = |i: u32| g.item(i).is_some() && g.bike_of(i).is_none();
+            p.slot == Slot::Frame.id()
+                && bike.is_some_and(|b| !b.starter)
+                && !p.before.is_some_and(back)
+        };
+        if u.places.iter().any(bare) {
+            return Err("the frame it replaced is gone: this one stays".into());
+        }
         Ok(())
     }
 
@@ -1236,6 +1256,13 @@ impl Wallet {
         if !fits(part, b) {
             return Err(format!("{} does not fit the {}", part.name, b.name()));
         }
+        if let Some(own) = g.bike_of_frame(item).filter(|b| b.id != bike) {
+            return Err(format!(
+                "the {} is the frame of the {}: it stays on it",
+                part.name,
+                g.label(cat, own)
+            ));
+        }
         let from = g.bike_of(item).map(|b| b.id.clone());
         let mut said = format!("{} on the {}", part.name, b.name());
         if let Some(from) = from.filter(|f| f != bike) {
@@ -1259,6 +1286,9 @@ impl Wallet {
             .ok_or_else(|| format!("{rider} has no garage"))?;
         if slot.is_kit() {
             return Ok(g.kit.remove(slot.id()));
+        }
+        if slot == Slot::Frame && g.bike(bike).is_some_and(|b| !b.starter) {
+            return Err("the frame stays on its bike: sell the bike".into());
         }
         let off = g.bike_mut(bike)?.parts.remove(slot.id());
         // A groupset takes its crankset, cassette and chain along (those
@@ -1288,6 +1318,9 @@ impl Wallet {
             return Err(format!(
                 "item {item} came with a {name}: it is sold with the groupset"
             ));
+        }
+        if g.bike_of_frame(item).is_some() {
+            return Err(format!("item {item} is the frame of a bike: sell the bike"));
         }
         let it = g.items.remove(at);
         // A groupset goes with its crankset, cassette and chain (free
@@ -2862,6 +2895,51 @@ mod tests {
         g.bikes.truncate(1);
         g.bikes[0].starter = false;
         assert!(g.can_sell_bike(&g.bikes[0]).unwrap_err().contains("last"));
+    }
+
+    /// Regression: the frame under a bought bike sold, moved away or taken
+    /// off gave the hearts back and left a bike for nothing. The rules are the
+    /// accounts service's. *Undo* of a second frame does not get round them.
+    #[test]
+    fn a_bought_bike_never_loses_its_frame() {
+        let mut w = wallet();
+        w.grant("Ann", 20_000);
+        let r = w.buy_bike(cat(), "Ann", "frame.road.upper", &[]).unwrap();
+        let had = w.balance("Ann");
+        let frame = |w: &Wallet| {
+            let g = w.get("Ann").unwrap();
+            g.equipped(&r.bike, Slot::Frame).map(|i| i.id)
+        };
+        let first = frame(&w).expect("its frame");
+        assert!(w.sell("Ann", first).unwrap_err().contains("sell the bike"));
+        assert!(w.equip(cat(), "Ann", "road", first).is_err());
+        assert!(w.unequip("Ann", &r.bike, Slot::Frame).is_err());
+        assert_eq!((frame(&w), w.balance("Ann")), (Some(first), had));
+        // A second frame, the first one sold: no way back to none.
+        let (_, undo) = w
+            .buy_with_undo(cat(), "Ann", &r.bike, "frame.road.mid")
+            .unwrap();
+        let undo = undo.unwrap();
+        w.can_undo(&undo).unwrap();
+        w.sell("Ann", first).unwrap();
+        let had = w.balance("Ann");
+        assert!(w.undo(&undo).is_err());
+        assert!(frame(&w).is_some());
+        assert_eq!(w.balance("Ann"), had);
+        // With the first one still there it goes back on.
+        let mut w = wallet();
+        w.grant("Ann", 20_000);
+        let r = w.buy_bike(cat(), "Ann", "frame.road.upper", &[]).unwrap();
+        let (_, undo) = w
+            .buy_with_undo(cat(), "Ann", &r.bike, "frame.road.mid")
+            .unwrap();
+        w.undo(&undo.unwrap()).unwrap();
+        let g = w.get("Ann").unwrap();
+        let on = g.equipped(&r.bike, Slot::Frame).unwrap();
+        assert_eq!(on.part, "frame.road.upper");
+        // A starter bike's own frame is there without paying.
+        let f = w.buy(cat(), "Ann", "road", "frame.road.mid").unwrap();
+        w.sell("Ann", f.item).unwrap();
     }
 
     /// A spare frameset (taken off a bike) hangs on a new hook as a bike.

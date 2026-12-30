@@ -11,6 +11,10 @@ use crate::workshop::{Action, Garage};
 /// later each time; then the app gives up and says [`NO_ANSWER`].
 pub const AGAIN_S: [f64; 2] = [1.0, 4.0];
 
+/// Without an answer for so long (s) a request counts as lost, in the
+/// desktop app and in the browser (whose `fetch()` alone waits for ever).
+pub const ANSWER_S: u32 = 20;
+
 /// What the rider reads then: nobody knows whether it was done.
 pub const NO_ANSWER: &str = "No answer from your account. It may have been done: your garage shows it as soon as the account answers. Pressing again never pays twice.";
 

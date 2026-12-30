@@ -421,7 +421,7 @@ pub struct Args {
     #[arg(long, hide = true)]
     pub start_room: bool,
     /// Ride as this rider profile (the local riders of ocw.toml) for this
-    /// session, instead of the one chosen in the Workshop.
+    /// session, instead of the one chosen under *Rider profiles*.
     #[arg(long, value_name = "NAME")]
     pub rider: Option<String>,
     /// Console commands to run at startup (in addition to autoexec.cfg).

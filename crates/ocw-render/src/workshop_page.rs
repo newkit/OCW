@@ -216,8 +216,10 @@ pub struct PageView {
     /// The tabs' names and the open one.
     pub tabs: (Vec<String>, usize),
     pub list: Vec<ListRowView>,
-    /// Lines over the list (the rider's injury).
+    /// Lines over the list ("Not bought").
     pub above: Vec<String>,
+    /// They are no bad news (bought, or still on the way): not in red.
+    pub above_plain: bool,
     /// The list's button beside "Go Ride!" ("On the bike").
     pub extra: Option<ButtonView>,
     /// Out of the panel, unless the page around the app has the way back.
@@ -1262,7 +1264,7 @@ fn rows(c: &mut ChildSpawnerCommands, u: Px, p: &PageView, height: f32) {
         c.spawn((
             Text::new(line),
             u.font(12.0),
-            TextColor(DAMAGE),
+            TextColor(if p.above_plain { DIM } else { DAMAGE }),
             Node {
                 flex_shrink: 0.0,
                 ..default()

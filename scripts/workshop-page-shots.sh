@@ -106,6 +106,11 @@ for s in wide phone side; do
     "workshop.page my-bikes --choose wheels.road-carbon.mid"
   shot "damaged-$s" $size "${BEA[@]}" -- "$RICH" "workshop.damage front_wheel 40" \
     "workshop.damage cockpit 55" "workshop.damage frame 70" "workshop.page my-bikes"
+  # One broken part says which; a bought bike keeps its frame; a new bike's
+  # numbers (full build).
+  shot "damaged-one-$s" $size "${BEA[@]}" -- "$RICH" "workshop.damage rear_wheel 55" "workshop.page my-bikes"
+  shot "frame-bought-$s" $size "${CARL[@]}" -- "$RICH" "bikes.buy frame.road.upper" "bikes.select road-2 --now" \
+    "workshop.page frame"
   shot "folding-$s" $size "${BEA[@]}" -- "$RICH" "bikes.select folding --now" "workshop.page bike"
   shot "list-damaged-$s" $size "${BEA[@]}" -- "$RICH" "workshop.damage front_wheel 40" \
     "workshop.damage cockpit 55" "workshop.damage rider 45" "workshop.page bike"

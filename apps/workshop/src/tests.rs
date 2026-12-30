@@ -291,6 +291,178 @@ fn signed_in_a_purchase_and_a_kit_change_reach_the_account() {
     assert_eq!(t["wallet"]["balance"], 1000);
 }
 
+/// The open panel as it is drawn.
+fn panel(app: &App) -> ocw_render::workshop_page::PageView {
+    let view = app.world().resource::<ocw_render::workshop::WorkshopView>();
+    view.page.clone().expect("the panel")
+}
+
+/// Presses on the panel, all in one frame.
+fn press_all(app: &mut App, targets: &[ocw_render::workshop_page::Target]) {
+    let events = targets
+        .iter()
+        .map(|t| ocw_render::workshop::WorkshopPointerEvent::Page(*t));
+    app.world_mut()
+        .resource_mut::<ocw_render::workshop::WorkshopPointer>()
+        .0
+        .extend(events);
+    // (The next press is another decision.)
+    frames(app, 30);
+}
+
+/// Signed in at the glasses' page, a pair tried on and *Buy* pressed: the
+/// question is open.
+fn asks_for_glasses(storage: &PageStorage) -> App {
+    use ocw_render::workshop_page::{BlockView, Target, Tone};
+    let mut app = app_on(storage, Open::Mirror);
+    frames(&mut app, 60);
+    sign_in(&mut app, "acc-ada", "Ada Rider");
+    frames(&mut app, 3);
+    resync(&mut app);
+    frames(&mut app, 5);
+    run(&mut app, "workshop.page glasses");
+    frames(&mut app, 60);
+    resync(&mut app);
+    frames(&mut app, 3);
+    let pair = panel(&app).blocks.iter().find_map(|b| match b {
+        BlockView::Pictures { group, cards, .. } => cards
+            .iter()
+            .find(|c| c.tone == Tone::Price)
+            .map(|c| Target::Choice {
+                group: *group,
+                at: c.at,
+            }),
+        _ => None,
+    });
+    press_all(&mut app, &[pair.expect("a pair for hearts")]);
+    press_all(&mut app, &[Target::Buy]);
+    assert!(asks(&app), "{:?}", panel(&app).buy);
+    app
+}
+
+/// Whether a question is open.
+fn asks(app: &App) -> bool {
+    use ocw_render::workshop_page::Target;
+    let b = panel(app).buy;
+    b.is_some_and(|b| b.buttons.iter().any(|b| b.target == Target::Yes))
+}
+
+/// The account's answer to the purchase on its way.
+fn answered(app: &mut App, result: Result<(), &str>) {
+    let ws = app.world().resource::<WebWorkshop>().clone();
+    let result = match result {
+        Ok(()) => Ok(ocw_account_api::workshop::ActionAnswer {
+            message: "Bought the glasses".into(),
+            hearts: 3560,
+            garage: AccountGarage::starter("Ada Rider"),
+            item: None,
+            bike: None,
+            paid: 40,
+            refund: 0,
+            fitted: vec![],
+        }),
+        Err(why) => Err((false, why.to_string())),
+    };
+    ws.lock().acted("acc-ada", result, 6);
+    frames(app, 3);
+}
+
+fn bought(app: &App) -> usize {
+    let ws = app.world().resource::<WebWorkshop>().lock();
+    let buys = |a: &&Action| matches!(a, Action::BuyPart { .. });
+    ws.sent.iter().filter(buys).count()
+}
+
+/// Regression (signed in, pressing on paid twice): while the account has not
+/// answered a purchase, the same buttons again – *Yes*, *Buy* – send no
+/// second one, and no question is left open that the next press after the
+/// answer would pay for.
+#[test]
+fn signed_in_pressing_on_never_pays_twice() {
+    use ocw_render::workshop_page::Target::{Buy, Yes};
+    let mut app = asks_for_glasses(&PageStorage::memory());
+    // *Yes* and at once *Buy* again, before the wait shows.
+    press_all(&mut app, &[Yes, Buy, Yes]);
+    assert_eq!(bought(&app), 1);
+    assert!(
+        !asks(&app),
+        "the question is open while the account answers"
+    );
+    for t in [Buy, Yes, Buy] {
+        press_all(&mut app, &[t]);
+    }
+    assert_eq!(bought(&app), 1, "paid twice before the answer");
+    answered(&mut app, Ok(()));
+    assert!(!asks(&app), "a question from before the answer is open");
+    // Answered: the shop is open again.
+    press_all(&mut app, &[Buy]);
+    assert!(asks(&app), "nothing to buy after the answer");
+}
+
+/// Regression (in the browser's app too): the page left before the account
+/// has answered never says *Not bought*; the list says what it was.
+#[test]
+fn signed_in_a_page_left_early_says_what_the_account_answered() {
+    use ocw_render::workshop_page::Target::{Back, Yes};
+    for refused in [false, true] {
+        let mut app = asks_for_glasses(&PageStorage::memory());
+        press_all(&mut app, &[Yes]);
+        press_all(&mut app, &[Back]);
+        let p = panel(&app);
+        assert_eq!(p.title, None, "the list");
+        assert_eq!(p.above, [ocw_ui::workshop::order::WAITING]);
+        let why = "The workshop is closed.";
+        answered(&mut app, if refused { Err(why) } else { Ok(()) });
+        let above = panel(&app).above;
+        assert_eq!(above.len(), 1, "{above:?}");
+        let want = if refused {
+            format!("Not done: {why}")
+        } else {
+            "Bought the glasses".into()
+        };
+        assert!(above[0].starts_with(&want), "{above:?}");
+        assert_eq!(bought(&app), 1);
+    }
+}
+
+/// Regression: a bike chosen by other means than its picture (the console, or
+/// the account's garage read again) is on the stand – the one the ride takes.
+#[test]
+fn signed_in_the_stand_follows_the_accounts_garage() {
+    let mut app = asks_for_glasses(&PageStorage::memory());
+    let active = |app: &App| {
+        let rider = ocw_ui::profiles::local_rider(app.world());
+        let s = app.world().resource::<WorkshopState>();
+        s.wallet.get(&rider.name).unwrap().active.clone()
+    };
+    let on_stand = |app: &App| {
+        let s = app.world().resource::<WorkshopState>();
+        let w = s.scene.as_ref().expect("the scene");
+        w.bikes[w.stand].clone()
+    };
+    let mut garage = AccountGarage::starter("Ada Rider");
+    garage.active = garage
+        .bikes
+        .iter()
+        .map(|b| b.id.clone())
+        .find(|b| *b != active(&app))
+        .unwrap();
+    let ws = app.world().resource::<WebWorkshop>().clone();
+    ws.lock().synced_ok(
+        AccountWorkshop {
+            account: "acc-ada".into(),
+            hearts: 3600,
+            garage: garage.clone(),
+            ledger: vec![],
+            at: 9,
+        },
+        9,
+    );
+    frames(&mut app, 3);
+    assert_eq!(active(&app), garage.active);
+    assert_eq!(on_stand(&app), garage.active);
+}
+
 /// The menu (Esc, or the scene left): the workshop app's own pages; the
 /// Riders page and its commands work here (the browser app has none) and
 /// choosing a rider applies at once.

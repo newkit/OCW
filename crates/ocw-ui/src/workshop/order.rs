@@ -642,6 +642,8 @@ impl Here<'_> {
             .items
             .iter()
             .filter(|i| i.part == part && !here(i))
+            // (A bought bike's frame stays on it: another one is bought.)
+            .filter(|i| self.garage.bike_of_frame(i.id).is_none())
             .min_by_key(|i| self.elsewhere(i).is_some())
     }
 
@@ -948,7 +950,11 @@ pub fn choices(here: &Here, id: GroupId) -> Vec<Choice> {
             } else {
                 cat.for_slot(s, bike.profile().bike())
             };
+            // (A bought bike has no basic frame to go back to.)
+            let own = |p: &&Part| s != Slot::Frame || bike.starter || !p.is_base();
+            let now = |p: &&Part| here.part_status(p) == Status::OnNow;
             all.into_iter()
+                .filter(|p| own(p) || now(p))
                 .map(part)
                 .filter(|c| s != Slot::Frame || here.swap_frames || c.status == Status::OnNow)
                 .collect()
@@ -1421,7 +1427,9 @@ pub enum Tone {
 }
 
 pub fn word(here: &Here, c: &Choice) -> (String, Tone) {
-    if c.status != Status::OnNow && here.tried == Some(&c.what) {
+    // (What does not fit is not on the stand.)
+    let shown = !matches!(c.what, What::Item(i) if here.fitting(i).is_none());
+    if c.status != Status::OnNow && here.tried == Some(&c.what) && shown {
         return ("trying on".into(), Tone::Trying);
     }
     match &c.status {
@@ -1477,6 +1485,7 @@ fn sold<'a>(here: &Here<'a>, c: &Choice) -> Option<&'a Item> {
             _ => false,
         })
         .filter(|i| i.with.is_none() && i.paid > 0)
+        .filter(|i| here.garage.bike_of_frame(i.id).is_none())
         .min_by_key(|i| match here.garage.bike_of(i.id) {
             None if !here.garage.worn(i.id) => 0,
             Some(b) if b.id != here.bike.id => 2,
@@ -1641,17 +1650,18 @@ pub fn repairs(here: &Here, id: GroupId) -> Vec<(usize, Button)> {
             }
             let sum = all.iter().map(|(p, _)| quote(*p)).sum();
             let whole = button("Repair all", sum, format!("workshop.repair all --bike {b}"));
-            // One by one too, where there is more than one.
+            // One by one too: the last one says which it is.
             let each = ocw_sim::damage::Part::ALL
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| all.len() > 1 && here.bike.condition(**p) < 1.0)
+                .filter(|(_, p)| here.bike.condition(**p) < 1.0)
                 .map(|(at, p)| {
                     let line = format!("workshop.repair {} --bike {b}", p.id());
                     let one = button(&format!("Repair the {}", p.label()), quote(*p), line);
                     (at + 1, one)
                 });
-            std::iter::once((0, whole)).chain(each).collect()
+            let whole = (all.len() > 1).then_some((0, whole));
+            whole.into_iter().chain(each).collect()
         }
         GroupId::Part(s) => picker::damage_parts(s)
             .iter()
@@ -1680,10 +1690,54 @@ pub struct Compare {
     pub speed: bool,
 }
 
+/// A new bike that is tried on, with the parts it comes with.
+fn new_bike(here: &Here) -> Option<(Garage, Bike)> {
+    let (frame, with) = match here.tried? {
+        What::NewBike(id) => {
+            let f = here.cat.get(id)?;
+            let with = here.full_build.then(|| bench::complete_build(here.cat, f));
+            (f, with.unwrap_or_default())
+        }
+        What::SpareFrame(i) => {
+            let f = here.cat.get(&here.garage.item(*i)?.part)?;
+            (f, Vec::new())
+        }
+        _ => return None,
+    };
+    let mut bike = Bike::starter(frame.profile?);
+    let mut garage = here.garage.clone();
+    // (Its gear set's crank, cassette and chain with it.)
+    let set = with.iter().flat_map(|p| &p.includes);
+    let set = set.filter_map(|id| here.cat.get(id));
+    let parts: Vec<&Part> = std::iter::once(frame)
+        .chain(with.iter().copied())
+        .chain(set)
+        .collect();
+    for p in parts {
+        let id = garage.next_item;
+        garage.next_item += 1;
+        garage.items.push(Item {
+            id,
+            part: p.id.clone(),
+            paid: 0,
+            bought: String::new(),
+            ridden_m: 0.0,
+            with: None,
+        });
+        bike.parts.insert(p.slot.id().into(), id);
+    }
+    Some((garage, bike))
+}
+
 /// The bike on the stand in numbers, for *My bikes*: its weight, air drag
-/// and rolling resistance with the parts it has.
+/// and rolling resistance with the parts it has; a new one that is tried on
+/// stands there in place of the rider's.
 pub fn numbers(here: &Here) -> String {
-    let p = picker::build_with(here.cat, here.garage, here.bike, None).params;
+    let p = match new_bike(here) {
+        Some((garage, bike)) => picker::build_with(here.cat, &garage, &bike, None),
+        None => picker::build_with(here.cat, here.garage, here.bike, None),
+    }
+    .params;
     format!(
         "{:.1} kg · CdA {:.3} m² · Crr {:.4}",
         p.bike_mass_kg, p.cda_m2, p.crr

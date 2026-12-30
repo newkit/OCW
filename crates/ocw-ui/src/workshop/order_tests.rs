@@ -260,6 +260,25 @@ fn everything_of_today_is_reachable_exactly_once_on_every_bike() {
                         }
                         What::Part(id) => {
                             let p = cat().get(id).unwrap();
+                            // A bought bike keeps a frame that was bought: no
+                            // basic one, and no choice where its own is the
+                            // only other one.
+                            if p.slot == Slot::Frame && !bike.starter {
+                                let all = choices(&h, GroupId::Part(Slot::Frame));
+                                let own = all.iter().find(|c| c.status == Status::OnNow);
+                                assert!(
+                                    own.is_some_and(|c| !cat()
+                                        .get(match &c.what {
+                                            What::Part(p) => p,
+                                            _ => panic!("{why}"),
+                                        })
+                                        .unwrap()
+                                        .is_base()),
+                                    "{why}"
+                                );
+                                assert!(p.is_base() || all.len() == 1, "{why}");
+                                continue;
+                            }
                             let with_gears = cat().is_included(id)
                                 || (p.is_base() && matches!(p.slot, Slot::Cassette | Slot::Chain));
                             if !with_gears {
@@ -1146,6 +1165,77 @@ fn my_bikes_moves_parts_and_says_what_a_sale_loses() {
     assert!(l[1].starts_with("You get back all you paid, "), "{l:?}");
 }
 
+/// Regression (a free bike): the frame of a bought bike is the bike – not
+/// sold on its own, not taken to another bike, not put back to a basic one.
+/// Another frame can still go on it, and then the first one is spare.
+#[test]
+fn a_bought_bikes_frame_is_not_sold_without_it() {
+    let mut w = new_rider();
+    w.grant(ANN, 20_000);
+    let frame = "frame.road.upper";
+    let bike = w.buy_bike(cat(), ANN, frame, &[]).unwrap().bike;
+    let group = GroupId::Part(Slot::Frame);
+    let g = w.get(ANN).unwrap().clone();
+    let on_it = here(&g, g.bike(&bike).unwrap(), 20_000);
+    let c = find(&on_it, group, frame);
+    assert_eq!(c.status, Status::OnNow);
+    assert_eq!(sell(&on_it, &c), None);
+    let basic = |h: &Here| {
+        let all = choices(h, group);
+        all.iter()
+            .any(|c| matches!(&c.what, What::Part(p) if cat().get(p).unwrap().is_base()))
+    };
+    assert!(!basic(&on_it), "no basic frame to go back to");
+    // Elsewhere the shop has it, at its price.
+    let road = here(&g, g.bike("road").unwrap(), 20_000);
+    assert!(basic(&road));
+    let c = find(&road, group, frame);
+    assert!(matches!(c.status, Status::Price(_)), "{c:?}");
+    assert_eq!(sell(&road, &c), None);
+    // The bike itself is sold.
+    let b = choices(&road, GroupId::Bikes);
+    let b = b.iter().find(|c| c.what == What::Bike(bike.clone()));
+    assert!(sell(&road, b.unwrap()).is_some());
+    // Another frame on it: the first one is on the shelf, and sold there.
+    w.buy(cat(), ANN, &bike, "frame.road.mid").unwrap();
+    let g = w.get(ANN).unwrap();
+    let on_it = here(g, g.bike(&bike).unwrap(), 20_000);
+    assert!(sell(&on_it, &find(&on_it, group, frame)).is_some());
+    assert_eq!(sell(&on_it, &find(&on_it, group, "frame.road.mid")), None);
+}
+
+/// The line of numbers is about the bike on the stand: a new one that is
+/// tried on, basic or as a full build, and the rider's own again after it –
+/// and it is what the bike has once it is bought.
+#[test]
+fn the_numbers_are_those_of_the_bike_on_the_stand() {
+    let mut w = new_rider();
+    w.grant(ANN, 50_000);
+    let frame = "frame.gravel.upper";
+    let what = What::NewBike(frame.into());
+    for full_build in [false, true] {
+        let g = w.get(ANN).unwrap().clone();
+        let own = here(&g, g.bike("road-aero").unwrap(), 50_000);
+        let tried = Here {
+            tried: Some(&what),
+            full_build,
+            ..own
+        };
+        assert_ne!(numbers(&tried), numbers(&own));
+        let f = cat().get(frame).unwrap();
+        let mut with = Vec::new();
+        if full_build {
+            let parts = bench::complete_build(cat(), f);
+            with.extend(parts.iter().map(|p| p.id.clone()));
+        }
+        let mut then = w.clone();
+        let id = then.buy_bike(cat(), ANN, frame, &with).unwrap().bike;
+        let g = then.get(ANN).unwrap();
+        let bought = here(g, g.bike(&id).unwrap(), 0);
+        assert_eq!(numbers(&tried), numbers(&bought), "full {full_build}");
+    }
+}
+
 /// More than one broken part: all at once, or one by one.
 #[test]
 fn my_bikes_repairs_all_or_one() {
@@ -1157,7 +1247,11 @@ fn my_bikes_repairs_all_or_one() {
     {
         let g = w.get(ANN).unwrap();
         let h = here(g, g.bike("road").unwrap(), 1000);
-        assert_eq!(repairs(&h, GroupId::Bikes).len(), 1, "one: only Repair all");
+        // One: it says which, in its own place.
+        let one = repairs(&h, GroupId::Bikes);
+        let label = format!("Repair the {} · ", D::ALL[0].label());
+        assert!(one.len() == 1 && one[0].0 == 1, "{one:?}");
+        assert!(one[0].1.label.starts_with(&label), "{one:?}");
         // From another bike the page says which one is damaged.
         let h = here(g, g.bike("folding").unwrap(), 1000);
         let c = choices(&h, GroupId::Bikes);

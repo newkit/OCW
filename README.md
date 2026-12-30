@@ -3253,7 +3253,7 @@ event status | event cancel | event dismiss
 | Option | Meaning |
 |---|---|
 | `--name NAME` | Display name of your rider for this session (default: the rider profile's name) |
-| `--rider NAME` | Ride as this rider profile for this session (default: the one chosen in the Workshop) |
+| `--rider NAME` | Ride as this rider profile for this session (default: the one chosen under *Settings > Account > Rider profiles*) |
 | `--settings-file PATH` | The local config file (default `ocw.toml` in the config folder, e.g. `~/.config/ocw/ocw.toml`; `secrets.toml` next to it; an old `settings.toml` given here is converted in place, kept as `.bak`) |
 | `--start-choice ask\|local\|server\|public` | Where the app starts (spec 3.2.8): `ask` in the room, `local` in a ride on the built-in route at once, `server` in the room with *Join with a link* open, `public` in the room, joining the public server (spec 11.5). Default: the room, unless an option decides (`--server`, `--join`, `--world`, `--route*`, `--free-ride`, `--workout`, `--vr`, `--portrait`, `--screenshot`, `--capture`, `--cmd`, `--exec`, `--at`, the kiosk's `--no-hearts`) |
 | `--power W` | Initial power of the virtual trainer (default 200) |

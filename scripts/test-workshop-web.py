@@ -481,6 +481,7 @@ def main():
               offers.get("part") not in local, f"{len(local)} bytes")
         console(pg, "workshop.dress character", 3000)
         shot(pg, gpu, "signed-in-mirror", "Signed in: the account's rider at the mirror with the new jersey")
+        left_early(pg, gpu, issuer_url)
         # Two pages of the same origin refresh at once (spec 9.1 *One
         # refresh at a time*): the issuer revokes the whole sign-in when a
         # rotated refresh token comes back, so both must stay signed in.
@@ -511,6 +512,52 @@ def main():
         check(f"{gpu}: signed in, no page errors in the second page", not errors2, errors2[:5])
         check(f"{gpu}: signed in, no page errors", not errors, errors[:5])
         ctx.close()
+
+    def left_early(pg, gpu, issuer_url):
+        """A pair of glasses bought by clicks; the account does it, but its
+        answer never comes, and the page is left meanwhile. The request ends
+        by itself (20 s, `ocw_account_api::once::ANSWER_S`), the same one goes
+        out again, and the list says what was bought – paid once."""
+        def click(name):
+            t = (wait(pg, lambda s: name in (s.get("targets") or {}), 15).get("targets") or {}).get(name)
+            if t:
+                box = pg.locator("canvas").first.bounding_box()
+                pg.mouse.click(box["x"] + t[0] + t[2] / 2, box["y"] + t[1] + t[3] / 2)
+                pg.wait_for_timeout(800)
+            return bool(t)
+        above = lambda s: (s.get("page") or {}).get("above") or []
+        keys, held = [], []
+
+        def on(route):
+            if route.request.method != "POST":
+                return route.continue_()
+            keys.append(route.request.headers.get("idempotency-key"))
+            if len(keys) > 1:
+                return route.continue_()
+            route.fetch()  # (done by the account …)
+            held.append(route)  # (… and never answered)
+
+        path = lambda u: u.startswith(issuer_url) and u.endswith("/workshop/purchase")
+        console(pg, f"workshop.page glasses --choose {GLASSES[0]}", 2500)
+        had = account(issuer_url).get("hearts", 0)
+        pg.route(path, on)
+        start = time.time()
+        pressed = [click("buy"), click("yes"), click("back")]
+        s = wait(pg, lambda s: any("Waiting" in l for l in above(s)), 5)
+        check(f"{gpu}: a page left before the answer says that it waits",
+              all(pressed) and above(s) == ["Waiting for your account …"], f"{pressed} {s.get('page')}")
+        shot(pg, gpu, "left-early", "Signed in: the glasses' page left before the account has answered; the list says that it waits")
+        s = wait(pg, lambda s: any(l.startswith("Bought") for l in above(s)), 45)
+        took = time.time() - start
+        check(f"{gpu}: an answer that never comes is asked for again, then the list says what was bought",
+              any(l.startswith("Bought") for l in above(s)) and 18 < took < 40, f"after {took:.0f} s: {above(s)}")
+        shot(pg, gpu, "left-early-bought", "Signed in: the account has answered, the list says what was bought")
+        now = account(issuer_url)
+        check(f"{gpu}: paid once, by the same request twice",
+              len(keys) == 2 and keys[0] and keys[0] == keys[1] and had - now.get("hearts", 0) == GLASSES[1]
+              and s["wallet"]["balance"] == now.get("hearts"),
+              f"{len(keys)} requests, {had} → {now.get('hearts')}, page {s['wallet']['balance']}")
+        pg.unroute(path)
 
     web_browser = load("web_browser", "web_browser.py")
     exe = web_browser.find()

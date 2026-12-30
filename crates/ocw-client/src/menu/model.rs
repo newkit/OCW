@@ -1451,6 +1451,13 @@ impl Menu {
         self.workshop_app
     }
 
+    /// Whether this app has the page `p`: the workshop app keeps its riders
+    /// in the page's storage, the browser app has none.
+    fn has(&self, p: sub::Page) -> bool {
+        let riders = matches!(p, sub::Page::Riders | sub::Page::Rider(_));
+        p.on(self.platform) || (self.workshop_app && riders)
+    }
+
     /// The items of the current fixed page this platform shows.
     pub fn items(&self) -> Vec<Item> {
         self.page().map_or_else(Vec::new, |p| {
@@ -2340,9 +2347,9 @@ impl Menu {
 
     fn apply_generic(&mut self, action: Action) -> Effect {
         if action == Action::RiderPage {
-            // (The browser's riders have no profiles: the one who rides.)
+            // (The browser app's riders have no profiles: the one who rides.)
             let list = sub::Page::Riders;
-            let page = if list.on(self.platform) {
+            let page = if self.has(list) {
                 list
             } else {
                 sub::Page::OwnRider
@@ -2406,7 +2413,7 @@ impl Menu {
         if let Action::OpenSub(p) = action {
             // Not a page this platform lacks (`menu strava` in the
             // browser).
-            if !p.on(self.platform) {
+            if !self.has(p) {
                 return Effect::None;
             }
             let opened = !self.is_open();
@@ -3395,6 +3402,11 @@ mod tests {
         let mut b = Menu::for_platform(Platform::Browser);
         assert_eq!(b.apply(Action::RiderPage), Effect::Opened);
         assert_eq!(b.page(), Some(Page::Sub(sub::Page::OwnRider)));
+        // The workshop app has them, in the page's storage.
+        let mut w = Menu::for_platform(Platform::Browser);
+        w.set_workshop_app(true);
+        assert_eq!(w.apply(Action::RiderPage), Effect::Opened);
+        assert_eq!(w.page(), Some(Page::Sub(sub::Page::Riders)));
     }
 
     /// An app's question opens the menu at its page (Strava's waiting

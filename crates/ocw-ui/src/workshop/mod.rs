@@ -205,6 +205,13 @@ pub struct WorkshopState {
     /// Those of them that pay or give back hearts: until they are answered
     /// the pages offer no other one, and the same one is never sent twice.
     paying: std::collections::BTreeMap<u64, Action>,
+    /// Those that put a bike on the stand.
+    selecting: std::collections::BTreeSet<u64>,
+    /// The stand may show another bike than the garage's active one
+    /// ([`follow_active`]).
+    stand_wrong: bool,
+    /// The active bike as last seen (its id).
+    active_seen: Option<String>,
     next_action: u64,
     /// The ride's damage for the account, sent when it answers (the
     /// newest replaces an unsent one).
@@ -256,6 +263,9 @@ impl WorkshopState {
             hold_flight: false,
             pending: std::collections::BTreeMap::new(),
             paying: std::collections::BTreeMap::new(),
+            selecting: std::collections::BTreeSet::new(),
+            stand_wrong: false,
+            active_seen: None,
             next_action: 0,
             damage_report: None,
             quiet: std::collections::BTreeSet::new(),
@@ -458,8 +468,21 @@ const ACTIONS: [&str; 25] = [
     "ride",
 ];
 
+/// The open panel says `offer` – the page's box, the list above its rows –;
+/// without a panel the room does (`in_room`), but never the start room's
+/// wall.
+fn tell(world: &mut World, offer: Offer, in_room: bool) {
+    let mut s = world.resource_mut::<WorkshopState>();
+    let Some(w) = &mut s.scene else { return };
+    if w.page.is_some() {
+        s.offer = Some(offer);
+    } else if in_room && !w.view().at_wall() {
+        w.caption = Some(offer.said);
+    }
+}
+
 /// What a change did, in the open page's box ("Sold for …").
-fn say_on_page(world: &mut World, said: &str) {
+fn say_on_page(world: &mut World, said: &str, in_room: bool) {
     let training = world.resource::<WorkshopState>().wallet.training;
     // (Training mode knows no hearts.)
     let said = if training {
@@ -472,26 +495,21 @@ fn say_on_page(world: &mut World, said: &str) {
     let said = c
         .next()
         .map_or(String::new(), |f| f.to_uppercase().chain(c).collect());
-    let mut s = world.resource_mut::<WorkshopState>();
-    if s.scene.as_ref().is_some_and(|w| w.page.is_some()) {
-        s.offer = Some(Offer::said(said));
-    }
+    tell(world, Offer::said(said), in_room);
 }
 
 /// Why a change did not happen, in the open page's box.
-fn refuse_on_page(world: &mut World, why: &str) {
-    let mut s = world.resource_mut::<WorkshopState>();
-    if s.scene.as_ref().is_some_and(|w| w.page.is_some()) {
-        s.offer = Some(Offer {
-            refused: true,
-            // (Without an answer nobody knows.)
-            ..Offer::said(if why == ocw_account_api::once::NO_ANSWER {
-                why.into()
-            } else {
-                format!("Not done: {why}")
-            })
-        });
-    }
+fn refuse_on_page(world: &mut World, why: &str, in_room: bool) {
+    let offer = Offer {
+        refused: true,
+        // (Without an answer nobody knows.)
+        ..Offer::said(if why == ocw_account_api::once::NO_ANSWER {
+            why.into()
+        } else {
+            format!("Not done: {why}")
+        })
+    };
+    tell(world, offer, in_room);
 }
 
 /// The rows by their names on the console ("saddle-pedals", "saddle"); a
@@ -953,7 +971,7 @@ fn register_commands(app: &mut App) {
             let paid = match s.wallet.undo(&undo) {
                 Ok(paid) => paid,
                 Err(e) => {
-                    refuse_on_page(world, &e);
+                    refuse_on_page(world, &e, false);
                     return Err(e);
                 }
             };
@@ -963,7 +981,7 @@ fn register_commands(app: &mut App) {
                 apply_bike(world);
             }
             let said = format!("undone: {} back; balance {now}", hearts(i64::from(paid)));
-            say_on_page(world, &said);
+            say_on_page(world, &said, false);
             Ok(said)
         },
     ))
@@ -1043,7 +1061,7 @@ fn register_commands(app: &mut App) {
                     hearts(w.balance(name))
                 ))
             })?;
-            say_on_page(world, &said);
+            say_on_page(world, &said, false);
             Ok(said)
         },
     ))
@@ -1092,7 +1110,7 @@ fn register_commands(app: &mut App) {
                     hearts(w.balance(name))
                 ))
             })?;
-            say_on_page(world, &said);
+            say_on_page(world, &said, false);
             Ok(said)
         },
     ))
@@ -1298,7 +1316,7 @@ fn register_commands(app: &mut App) {
                 format!(", with the {}", r.fitted.join(", "))
             };
             let said = format!("the {label} hangs on a new hook{fitted}");
-            say_on_page(world, &said);
+            say_on_page(world, &said, false);
             Ok(format!(
                 "bought the {label} ({}) for {}{fitted}; it hangs on a new hook; balance {}",
                 r.bike,
@@ -1338,7 +1356,7 @@ fn register_commands(app: &mut App) {
                 hearts(i64::from(refund)),
                 hearts(balance)
             );
-            say_on_page(world, &said);
+            say_on_page(world, &said, false);
             Ok(format!("{id}: {said}"))
         },
     ))
@@ -1360,7 +1378,7 @@ fn register_commands(app: &mut App) {
             s.wallet.garage(&name, bike);
             let id = s.wallet.hang_frame(cat(), &name, item)?;
             s.save()?;
-            say_on_page(world, "it hangs on a new hook");
+            say_on_page(world, "it hangs on a new hook", false);
             Ok(format!("{id} hangs on a new hook"))
         },
     ));
@@ -1642,7 +1660,10 @@ fn via_account(
         Err(e) => return Some(Err(e)),
     };
     if let Err(e) = ocw_account_api::offline::allowed(&action, view.online) {
-        refuse_on_page(world, &e);
+        refuse_on_page(world, &e, false);
+        if matches!(action, Action::Select { .. }) {
+            world.resource_mut::<WorkshopState>().stand_wrong = true;
+        }
         return Some(Err(e));
     }
     if world
@@ -1655,14 +1676,8 @@ fn via_account(
             "your account has not answered yet: not sent a second time".into(),
         ));
     }
-    let pays = matches!(
-        action,
-        Action::BuyPart { .. }
-            | Action::BuyBike { .. }
-            | Action::Sell { .. }
-            | Action::SellBike { .. }
-            | Action::Repair { .. }
-    );
+    let pays = action.moves_hearts();
+    let selects = matches!(action, Action::Select { .. });
     let id = {
         let mut s = world.resource_mut::<WorkshopState>();
         // (What was said about the change before is over.)
@@ -1672,6 +1687,9 @@ fn via_account(
         s.pending.insert(id, apply);
         if pays {
             s.paying.insert(id, action.clone());
+        }
+        if selects {
+            s.selecting.insert(id);
         }
         if let Some(a) = &mut s.wallet.account {
             a.pending += 1;
@@ -1683,6 +1701,7 @@ fn via_account(
         let mut s = world.resource_mut::<WorkshopState>();
         s.pending.remove(&id);
         s.paying.remove(&id);
+        s.stand_wrong |= s.selecting.remove(&id);
         return Some(Err("sign-in is not set up".into()));
     }
     Some(Ok(format!("{what}: sent to your account …")))
@@ -1742,6 +1761,8 @@ fn follow_account(world: &mut World) {
     let upd = (h.workshop_update)(world, seen);
     let mut said = Vec::new();
     let mut page_said: Option<Result<String, String>> = None;
+    // It is about hearts: said in the room too, without a panel.
+    let mut in_room = false;
     let mut apply = false;
     {
         let mut s = world.resource_mut::<WorkshopState>();
@@ -1799,6 +1820,8 @@ fn follow_account(world: &mut World) {
             }
             s.pending.clear();
             s.paying.clear();
+            s.selecting.clear();
+            s.stand_wrong = true;
             s.offer = None;
             s.quiet.clear();
             s.damage_report = None;
@@ -1813,7 +1836,10 @@ fn follow_account(world: &mut World) {
         }
         for a in upd.answers {
             let after = s.pending.remove(&a.id).unwrap_or(false);
-            s.paying.remove(&a.id);
+            let paid = s.paying.remove(&a.id).is_some();
+            if s.selecting.remove(&a.id) {
+                s.stand_wrong |= a.result.is_err();
+            }
             if s.quiet.remove(&a.id) {
                 match a.result {
                     Ok(ans) => s.wallet.adopt_answer(&name, &ans),
@@ -1835,11 +1861,13 @@ fn follow_account(world: &mut World) {
                     // (A bike put on the stand costs nothing: no word of it.)
                     let free = had == Some(ans.hearts);
                     page_said = Some(Ok(if free { done } else { line.clone() }));
+                    in_room = paid;
                     said.push(line);
                     apply |= after;
                 }
                 Err(e) => {
                     page_said = Some(Err(e.clone()));
+                    in_room = paid;
                     said.push(format!("workshop: {e}"));
                 }
             }
@@ -1858,10 +1886,11 @@ fn follow_account(world: &mut World) {
         }
     }
     match page_said {
-        Some(Ok(l)) => say_on_page(world, &l),
-        Some(Err(e)) => refuse_on_page(world, &e),
+        Some(Ok(l)) => say_on_page(world, &l, in_room),
+        Some(Err(e)) => refuse_on_page(world, &e, in_room),
         None => {}
     }
+    follow_active(&mut world.resource_mut::<WorkshopState>(), &name);
     // The ride's damage for the account, once it answers (one at a time).
     let report = {
         let mut s = world.resource_mut::<WorkshopState>();
@@ -1887,6 +1916,24 @@ fn follow_account(world: &mut World) {
     }
     if apply && world.resource::<WorkshopState>().scene.is_none() {
         apply_bike(world);
+    }
+}
+
+/// The bike on the stand is the garage's active one, the one a ride takes:
+/// also when that changed by other means than the scene's swap, and when the
+/// account did not take the bike put there (refused, no answer) – unless
+/// another one is on its way to it.
+fn follow_active(s: &mut WorkshopState, name: &str) {
+    let Some(g) = s.wallet.get(name) else { return };
+    if s.active_seen.as_ref() != Some(&g.active) {
+        s.active_seen = Some(g.active.clone());
+        s.stand_wrong = true;
+    }
+    if s.stand_wrong && s.selecting.is_empty() {
+        if let Some(w) = &mut s.scene {
+            w.put_active_on_stand(g);
+        }
+        s.stand_wrong = false;
     }
 }
 
@@ -2928,8 +2975,17 @@ fn workshop_input(
     }
     let after = (row(scene), tried(scene));
     // Undo is offered until the page is left; a refusal goes with what it
-    // is about.
-    if after.0 != before.0 || (after.1 != before.1 && offer.as_ref().is_some_and(|o| o.refused)) {
+    // is about; what the list says, with the next press.
+    let pressed = |a: &Act| {
+        !matches!(
+            a,
+            Act::Hover(_) | Act::Orbit(..) | Act::Zoom(_) | Act::Point(_)
+        )
+    };
+    if after.0 != before.0
+        || (after.1 != before.1 && offer.as_ref().is_some_and(|o| o.refused))
+        || (before.0.is_none() && acts.iter().any(pressed))
+    {
         st.offer = None;
     }
     for o in out {

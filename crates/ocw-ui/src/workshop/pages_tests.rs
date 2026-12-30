@@ -323,6 +323,115 @@ fn the_accounts_answer_is_waited_for_and_read() {
     assert!(frames(&world, &w));
 }
 
+/// Regression (the list said *Not bought* about tyres that were paid for): a
+/// page left before the account has answered – also in the very press – says
+/// that the answer is awaited, then what it was; another page left meanwhile
+/// changes nothing about it.
+#[test]
+fn a_page_left_before_the_answer_says_what_came_of_it() {
+    let above = |world: &World, w: &Workshop| view(world, w).above;
+    for refused in [false, true] {
+        for at_once in [false, true] {
+            let (mut world, mut w) = on(RowId::Wheels, None, 5000);
+            world.undo = false;
+            world.step(&mut w, &[Act::Right, Act::Confirm, Act::Action]);
+            if at_once {
+                let out = world.step(&mut w, &[Act::Press(Target::Yes), Act::Back]);
+                assert_eq!(lines(out).len(), 1);
+                world.waiting = true;
+                world.step(&mut w, &[]);
+            } else {
+                assert_eq!(lines(world.step(&mut w, &[Act::Confirm])).len(), 1);
+                world.waiting = true;
+                world.step(&mut w, &[]);
+                world.step(&mut w, &[Act::Back]);
+            }
+            assert_eq!(above(&world, &w), [order::WAITING]);
+            assert!(view(&world, &w).above_plain);
+            // Something else tried on meanwhile, and left.
+            world.step(&mut w, &[Act::OpenRow(RowId::Saddle, None)]);
+            world.step(&mut w, &[Act::Right, Act::Confirm, Act::Back]);
+            assert_eq!(above(&world, &w), [order::WAITING]);
+            world.waiting = false;
+            let said = if refused {
+                let why = "Not done: 300 ♥ more needed";
+                world.refused = Some(why.into());
+                why
+            } else {
+                world.offer = Some(("Bought the tyres".into(), false));
+                "Bought the tyres"
+            };
+            world.step(&mut w, &[]);
+            assert_eq!(above(&world, &w), [said]);
+            assert_eq!(view(&world, &w).above_plain, !refused);
+            // (The app drops it with the next press.)
+            (world.refused, world.offer) = (None, None);
+            world.step(&mut w, &[]);
+            assert!(above(&world, &w).is_empty(), "{:?}", above(&world, &w));
+        }
+    }
+    // Into the room: no *Not bought* there either.
+    let (mut world, mut w) = on(RowId::Wheels, None, 5000);
+    world.undo = false;
+    world.step(&mut w, &[Act::Right, Act::Confirm, Act::Action]);
+    world.step(&mut w, &[Act::Press(Target::Yes), Act::Room]);
+    world.waiting = true;
+    world.step(&mut w, &[]);
+    assert_eq!(w.caption, None);
+}
+
+/// Regression: *Undo* pressed by a finger or the keys, with no pointer that
+/// moves away, left the part that was given back on the stand.
+#[test]
+fn undo_takes_the_part_off_the_stand() {
+    let (mut world, mut w) = on(RowId::Wheels, None, 5000);
+    let look = |world: &World, w: &Workshop| world.with_ctx(w, |w, c| w.stand_look(c));
+    let bare = look(&world, &w);
+    world.step(&mut w, &[Act::Right, Act::Confirm, Act::Action]);
+    assert_ne!(look(&world, &w), bare, "on its way");
+    world.offer = Some(("Bought and fitted".into(), true));
+    world.step(&mut w, &[Act::Press(Target::Undo)]);
+    assert_eq!(look(&world, &w), bare);
+}
+
+/// A picture says *trying on* only for what is on the stand: not for a part
+/// that does not fit the bike, nor for one whose sale is being asked.
+#[test]
+fn trying_on_is_said_only_of_what_is_on_the_stand() {
+    let (mut world, _) = on(RowId::Wheels, None, 5000);
+    let cat = ocw_assets::shipped::catalogue();
+    let part = "wheels.road-carbon.mid";
+    world.wallet.buy(cat, "Ann", "road-aero", part).unwrap();
+    let id = world.wallet.get("Ann").unwrap().items[0].id;
+    let word = |world: &World, w: &Workshop| {
+        let Target::Choice { group, at } = named(world, w, &format!("item:{id}")) else {
+            panic!("a picture")
+        };
+        let v = view(world, w);
+        v.blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockView::Pictures {
+                    group: g, cards, ..
+                } if *g == group => cards.iter().find(|c| c.at == at).map(|c| c.word.clone()),
+                _ => None,
+            })
+            .expect("its picture")
+    };
+    for (bike, tried) in [("road", "trying on"), ("gravel", "other bike")] {
+        world.wallet.select("Ann", bike).unwrap();
+        let mut w = world.open();
+        world.step(&mut w, &[Act::OpenRow(RowId::MyBikes, None)]);
+        let t = named(&world, &w, &format!("item:{id}"));
+        world.step(&mut w, &[Act::Press(t)]);
+        assert_eq!(word(&world, &w), tried, "{bike}");
+        world.step(&mut w, &[Act::Press(Target::Sell)]);
+        assert_eq!(word(&world, &w), "other bike", "{bike}: its sale is asked");
+        world.step(&mut w, &[Act::Press(Target::No)]);
+        assert_eq!(word(&world, &w), tried, "{bike}: kept");
+    }
+}
+
 /// Regression (a purchase was paid twice): pressing on – *Yes*, *Buy* and
 /// *Yes* in one frame, or *Buy* before the wait shows – opens no question that
 /// outlives the wait, so nothing pays again when the account has answered.

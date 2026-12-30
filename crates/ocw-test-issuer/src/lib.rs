@@ -272,6 +272,13 @@ impl TestIssuer {
             .find(|a| a.id == account)
             .map(|a| a.hearts)
     }
+
+    /// The first account has `hearts` (ridden for elsewhere).
+    pub fn set_hearts(&self, hearts: i64) {
+        let mut st = self.shared.lock();
+        let a = st.accounts.first_mut().expect("someone signed in");
+        a.hearts = hearts;
+    }
 }
 
 impl Shared {
@@ -993,6 +1000,9 @@ fn workshop_action(s: &Shared, req: &Request) -> Response {
     }
 }
 
+/// The slot of a bike's frame.
+const FRAME: &str = "frame";
+
 /// What the test issuer takes for each repaired part (hearts).
 pub const REPAIR: u32 = 20;
 
@@ -1020,6 +1030,12 @@ fn apply(a: &mut Account, action: &Action) -> Result<ActionAnswer, (&'static str
             // A free kit item (spec 4C *Free kit items*) is taken for 0.
             if p.hearts == 0 && !(p.free && p.slot.is_kit()) {
                 return Err(("refused", format!("{} is a base part", p.name)));
+            }
+            if p.slot.id() == FRAME {
+                return Err((
+                    "refused",
+                    format!("{} is a frameset: buy it as a new bike", p.name),
+                ));
             }
             let price = i64::from(p.hearts);
             if a.hearts < price {
@@ -1102,9 +1118,7 @@ fn apply(a: &mut Account, action: &Action) -> Result<ActionAnswer, (&'static str
                     ridden_m: 0.0,
                     with: None,
                 });
-                if !std::ptr::eq(p, f) {
-                    bike.parts.insert(p.slot.id().into(), item);
-                }
+                bike.parts.insert(p.slot.id().into(), item);
             }
             g.bikes.push(bike);
             book(a, -price, Reason::Purchase, &f.id);
@@ -1121,6 +1135,13 @@ fn apply(a: &mut Account, action: &Action) -> Result<ActionAnswer, (&'static str
             let Some(i) = g.items.iter().position(|i| i.id == *item) else {
                 return Err(("not_found", "no such item".into()));
             };
+            // (The real service's rules: a frame is its bike.)
+            if (g.bikes.iter()).any(|b| b.parts.get(FRAME) == Some(item)) {
+                return Err((
+                    "refused",
+                    format!("item {item} is the frame of a bike: sell the bike"),
+                ));
+            }
             let it = g.items.remove(i);
             g.kit.retain(|_, v| *v != it.id);
             for b in &mut g.bikes {
@@ -1193,6 +1214,9 @@ fn apply(a: &mut Account, action: &Action) -> Result<ActionAnswer, (&'static str
                 .and_then(|i| cat.get(&i.part))
                 .map(|p| p.slot.id().to_string())
                 .ok_or(("not_found", "no such item".to_owned()))?;
+            if slot == FRAME {
+                return Err(("refused", "a frameset is a bike of its own".into()));
+            }
             for b in &mut g.bikes {
                 b.parts.retain(|_, v| v != item);
             }
@@ -1398,6 +1422,27 @@ mod tests {
             },
         )
         .unwrap_err();
+        assert!(e.1.contains("buy it as a new bike"), "{e:?}");
+        let new = |frame: &str| Action::BuyBike {
+            frame: frame.into(),
+            with: vec![],
+        };
+        let e = apply(a, &new("frame.tt.top")).unwrap_err();
         assert!(e.1.contains("more needed"), "{e:?}");
+        // The frame of a bought bike is the bike, as in the real service.
+        a.hearts = 9000;
+        let bike = apply(a, &new("frame.road.upper")).unwrap().bike.unwrap();
+        let of = a.garage.bikes.iter().find(|b| b.id == bike).unwrap();
+        let item = *of.parts.get(FRAME).expect("its frame");
+        let e = apply(a, &Action::Sell { item }).unwrap_err();
+        assert!(e.1.contains("sell the bike"), "{e:?}");
+        let to = Action::Equip {
+            bike: "road".into(),
+            item,
+        };
+        assert!(apply(a, &to).is_err());
+        let left = a.hearts;
+        apply(a, &Action::SellBike { bike }).unwrap();
+        assert!(a.hearts > left && a.garage.item(item).is_none());
     }
 }

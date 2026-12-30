@@ -111,6 +111,8 @@ pub struct Workshop {
     pub(super) later: Vec<Out>,
     /// What just happened, in the room ("Not bought").
     pub caption: Option<String>,
+    /// The account has not answered the last purchase, sale or repair.
+    pub(super) waiting: bool,
     pub cam: CameraMachine,
     pub orbit: Orbit,
     /// Something changed that leaving applies.
@@ -263,6 +265,7 @@ impl Workshop {
             tab: Tab::Bike,
             later: Vec::new(),
             caption: None,
+            waiting: false,
             cam: CameraMachine::new(View::Overview, at),
             orbit,
             changed: false,
@@ -809,6 +812,7 @@ impl Workshop {
             self.aspect = ctx.size.x / ctx.size.y;
             self.side = ocw_render::workshop_page::side_share(ctx.size);
         }
+        self.follow_payment(ctx);
         // While the account answers no question is open: one that stayed open
         // under the wait would pay a second time with the next *Yes*.
         if ctx.waiting
@@ -900,7 +904,9 @@ impl Workshop {
     }
 
     /// The garage's active bike changed outside the scene (the start room,
-    /// spec 3.2.8): it is on the stand. A running swap ends by itself.
+    /// spec 3.2.8; the account's garage), or the account did not take the one
+    /// put on the stand: the active one is on it, as it is the one ridden. A
+    /// running swap ends by itself.
     pub fn put_active_on_stand(&mut self, g: &Garage) {
         self.sync_bikes(g);
         if self.swap.is_none()

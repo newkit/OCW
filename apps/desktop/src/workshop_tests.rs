@@ -1695,6 +1695,7 @@ fn a_gear_set_is_bought_and_undone() {
     open_page(&mut app, "gears");
     assert_eq!(title(&app).as_deref(), Some("Gears"));
     let (before, had) = (fitted(&app), balance(&app));
+    let drawn = stand_variants(&app);
     let set = cat().get("groupset.road-electronic.top").unwrap();
     run(
         &mut app,
@@ -1718,6 +1719,7 @@ fn a_gear_set_is_bought_and_undone() {
     press(&mut app, Target::Undo);
     frames(&mut app, 3);
     assert_eq!(fitted(&app), before, "all four parts as before");
+    assert_eq!(stand_variants(&app), drawn, "and on the stand");
     assert_eq!(balance(&app), had);
     assert!(garage(&app).items.iter().all(|i| i.part != set.id));
     let left = page(&app).buy.map(|b| b.buttons).unwrap_or_default();
@@ -2583,7 +2585,9 @@ fn with_an_account_every_payment_happens_once() {
     press(&mut app, at);
     until(&mut app, "the garage", |a| idle(a) && balance(a) != had);
     assert_eq!((balance(&app), booked(Reason::Repair)), (had - price, 4));
-    assert_eq!(repairs(&app).len(), 1, "the other wheel is still broken");
+    let left = repairs(&app);
+    assert_eq!(left.len(), 1, "the other wheel is still broken");
+    assert!(left[0].1.starts_with("Repair the "), "{left:?}");
 
     // Refused: said, nothing paid.
     let had = balance(&app);
@@ -2687,6 +2691,235 @@ fn with_an_account_every_payment_happens_once() {
     }
     assert!(dev.workshop_keys().is_empty(), "not sent again");
     assert_eq!(dev.with_garage(|_, l| l.len()), had);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Regression (the list said *Not bought*, the hearts were gone): a page left
+/// before the account has answered says that it waits, then what the account
+/// did – bought or refused –, in the list and in the room, until the next
+/// press.
+#[test]
+fn a_page_left_before_the_accounts_answer_says_what_it_was() {
+    use ocw_test_issuer::Fault;
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("ocw-ws-left-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = signed_in_app(&dev, &dir);
+    run(&mut app, "bikes.select road");
+    until(&mut app, "the road bike", |a| garage(a).active == "road");
+    run(&mut app, "workshop open");
+    let idle = |a: &App| !a.world().resource::<WorkshopState>().waiting();
+    let ask = |app: &mut App, name: &str, slot: Slot| {
+        open_page(app, name);
+        let part = cat()
+            .for_slot(slot, ocw_core::BikeType::Road)
+            .into_iter()
+            .filter(|p| p.hearts > 0)
+            .min_by_key(|p| p.hearts)
+            .unwrap();
+        let (t, ..) = find(app, &short(&part.id));
+        press(app, t);
+        press(app, Target::Buy);
+        frames(app, 25);
+        assert!(the_box(app).name.starts_with("Buy "), "{:?}", the_box(app));
+        i64::from(part.hearts)
+    };
+    // Bought: Back in between.
+    let had = balance(&app);
+    let price = ask(&mut app, "tyres", Slot::Tyres);
+    dev.workshop_faults([Fault::Slow(800)]);
+    press(&mut app, Target::Yes);
+    tap(&mut app, KeyCode::Escape);
+    frames(&mut app, 3);
+    assert_eq!(title(&app), None, "the list");
+    assert_eq!(page(&app).above, [ocw_ui::workshop::order::WAITING]);
+    until(&mut app, "the answer", idle);
+    frames(&mut app, 5);
+    let above = page(&app).above;
+    assert!(
+        above.len() == 1 && above[0].starts_with("Bought the "),
+        "{above:?}"
+    );
+    assert_eq!(balance(&app), had - price);
+    let on = garage(&app).equipped("road", Slot::Tyres).is_some();
+    assert!(on, "and it is on the bike");
+    // The next press takes the line away.
+    tap(&mut app, KeyCode::ArrowDown);
+    frames(&mut app, 3);
+    assert!(page(&app).above.is_empty(), "{:?}", page(&app).above);
+
+    // Refused: said there too, nothing paid.
+    let had = balance(&app);
+    ask(&mut app, "saddle", Slot::Saddle);
+    dev.workshop_faults([Fault::Refused("The workshop is closed.".into())]);
+    point(
+        &mut app,
+        &[
+            WorkshopPointerEvent::Page(Target::Yes),
+            WorkshopPointerEvent::Page(Target::Back),
+        ],
+    );
+    until(&mut app, "the refusal", |a| {
+        page(a)
+            .above
+            .iter()
+            .any(|l| l == "Not done: The workshop is closed.")
+    });
+    assert_eq!((balance(&app), page(&app).above.len()), (had, 1));
+
+    // Into the room: its line says it.
+    let price = ask(&mut app, "saddle", Slot::Saddle);
+    dev.workshop_faults([Fault::Slow(800)]);
+    press(&mut app, Target::Yes);
+    run(&mut app, "workshop room");
+    until(&mut app, "the answer in the room", |a| {
+        idle(a) && view(a).caption.is_some()
+    });
+    let said = view(&app).caption.unwrap();
+    assert!(said.starts_with("Bought the "), "{said}");
+    assert_eq!(balance(&app), had - price);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Regression: a bike put on the stand that the account did not take – no
+/// answer, or refused – stayed there while the ride took the other one, and a
+/// second press did nothing. The stand shows the garage's bike again, and the
+/// second press puts the other one there.
+#[test]
+fn the_stand_has_the_bike_that_is_ridden() {
+    use ocw_test_issuer::Fault;
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("ocw-ws-stand-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = signed_in_app(&dev, &dir);
+    run(&mut app, "bikes.select road");
+    until(&mut app, "the road bike", |a| garage(a).active == "road");
+    run(&mut app, "workshop open");
+    open_page(&mut app, "my-bikes");
+    let stand = |a: &App| {
+        let v = view(a);
+        v.bikes[v.stand].profile
+    };
+    assert_eq!(stand(&app), ProfileId::Road);
+    let word = |app: &mut App, name: &str| find(app, name).1;
+    for faults in [
+        vec![Fault::RequestLost, Fault::RequestLost, Fault::RequestLost],
+        vec![Fault::Refused("The workshop is closed.".into())],
+    ] {
+        dev.workshop_faults(faults);
+        let (t, ..) = find(&mut app, "Road - aero");
+        press(&mut app, t);
+        until(&mut app, "the bike on the stand", |a| {
+            stand(a) == ProfileId::RoadAero
+        });
+        until(&mut app, "no", |a| {
+            page(a).buy.is_some_and(|b| b.refused.is_some())
+        });
+        frames(&mut app, 3);
+        assert_eq!(garage(&app).active, "road");
+        assert_eq!(stand(&app), ProfileId::Road, "the one that is ridden");
+        assert!(word(&mut app, "Road - standard").contains("on now"));
+        assert!(!word(&mut app, "Road - aero").contains("on now"));
+        until(&mut app, "the account again", |a| {
+            let w = &a.world().resource::<WorkshopState>().wallet;
+            w.account.as_ref().is_some_and(|a| a.online)
+        });
+    }
+    // Pressed again: there, and ridden.
+    let (t, ..) = find(&mut app, "Road - aero");
+    press(&mut app, t);
+    until(&mut app, "the other bike", |a| {
+        garage(a).active == "road-aero" && stand(a) == ProfileId::RoadAero
+    });
+    frames(&mut app, 30);
+    // Two in a row, answered late: the last one stays.
+    dev.workshop_faults([Fault::Slow(1500), Fault::Slow(300)]);
+    let (t, ..) = find(&mut app, "Gravel");
+    press(&mut app, t);
+    until(&mut app, "the gravel bike", |a| {
+        stand(a) == ProfileId::Gravel && view(a).swap.is_none()
+    });
+    let (t, ..) = find(&mut app, "Road - standard");
+    press(&mut app, t);
+    until(&mut app, "the road bike", |a| garage(a).active == "road");
+    frames(&mut app, 100);
+    assert_eq!(stand(&app), ProfileId::Road);
+    // By the console: the stand follows.
+    run(&mut app, "bikes.select road-aero");
+    until(&mut app, "the stand", |a| {
+        garage(a).active == "road-aero" && stand(a) == ProfileId::RoadAero
+    });
+    press(&mut app, Target::GoRide);
+    until(&mut app, "the ride", |a| !view(a).open);
+    frames(&mut app, 5);
+    let rides = ocw_ui::profiles::local_rider(app.world()).bike();
+    assert_eq!(rides, ProfileId::RoadAero);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Regression (a bike for nothing): the frame under a bought bike is not sold
+/// on its own – the page offers no *Sell* for it, the console refuses –,
+/// signed out and with an account; the bike is, once, for what it cost.
+#[test]
+fn a_bought_bike_is_sold_whole() {
+    let dev = ocw_test_issuer::TestIssuer::start().unwrap();
+    let dir = std::env::temp_dir().join(format!("ocw-ws-frame-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for account in [false, true] {
+        let mut app = if account {
+            let mut app = signed_in_app(&dev, &dir);
+            dev.set_hearts(9000);
+            app.world()
+                .resource::<crate::account::Account>()
+                .sync_workshop();
+            until(&mut app, "the hearts", |a| balance(a) == 9000);
+            app
+        } else {
+            let mut app = app();
+            run(&mut app, "hearts.grant 9000");
+            app
+        };
+        let idle = |a: &App| {
+            let s = a.world().resource::<WorkshopState>();
+            !s.wallet.account.as_ref().is_some_and(|a| a.pending > 0)
+        };
+        let had = balance(&app);
+        let n = garage(&app).bikes.len();
+        run(&mut app, "bikes.buy frame.road.upper");
+        until(&mut app, "the bike", |a| garage(a).bikes.len() == n + 1);
+        let id = garage(&app).bikes[n].id.clone();
+        run(&mut app, &format!("bikes.select {id}"));
+        until(&mut app, "it on the stand", |a| garage(a).active == id);
+        run(&mut app, "workshop open");
+        open_page(&mut app, "frame");
+        if let Some((t, ..)) = card(&page(&app), &short("frame.road.upper")) {
+            press(&mut app, t);
+            frames(&mut app, 25);
+        }
+        let sells = |a: &App| {
+            let b = page(a).buy;
+            b.is_some_and(|b| b.buttons.iter().any(|b| b.target == Target::Sell))
+        };
+        assert!(!sells(&app), "account {account}: {:?}", page(&app).buy);
+        let paid = balance(&app);
+        let item = *garage(&app).bikes[n].parts.get("frame").expect("its frame");
+        run(&mut app, &format!("workshop.sell {item}"));
+        until(&mut app, "the refusal", idle);
+        assert_eq!((balance(&app), garage(&app).bikes.len()), (paid, n + 1));
+        open_page(&mut app, "my-bikes");
+        let label = garage(&app).label(cat(), garage(&app).bike(&id).unwrap());
+        let (t, ..) = find(&mut app, &label);
+        press(&mut app, t);
+        frames(&mut app, 5);
+        assert!(sells(&app), "account {account}: the bike");
+        press(&mut app, Target::Sell);
+        frames(&mut app, 25);
+        press(&mut app, Target::Yes);
+        until(&mut app, "the sale", |a| {
+            idle(a) && garage(a).bikes.len() == n
+        });
+        assert_eq!(balance(&app), had, "account {account}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
