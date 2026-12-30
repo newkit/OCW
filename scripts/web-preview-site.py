@@ -232,6 +232,30 @@ def built_with_simd(build):
         return "wasm features: +simd128" in f.read()
 
 
+def unsafe_in_safari(build):
+    """What is wrong with the build's modules for Safari, "" when nothing:
+    it draws half the scene after a while when a small SIMD function is left
+    unpadded. Reads the modules themselves (about 10 s each), so one changed
+    after its build is noticed too."""
+    for name in sorted(os.listdir(build)):
+        if not name.endswith("_bg.wasm"):
+            continue
+        r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "scripts", "wasm_simd_calls.py"),
+                            os.path.join(build, name), "--check"], capture_output=True, text=True)
+        if r.returncode:
+            return f"{name}: {(r.stdout + r.stderr).strip().splitlines()[-1]}"
+    return ""
+
+
+def check_modules(build, make):
+    """Stops for a build whose modules must not go online."""
+    if not built_with_simd(build):
+        sys.exit(f"{build}: not built with WebAssembly SIMD (sizes.txt): rebuild with {make}")
+    wrong = unsafe_in_safari(build)
+    if wrong:
+        sys.exit(f"{build}: not padded for Safari ({wrong}): rebuild with {make}")
+
+
 MODULES = (("ocw_web_bg.wasm", "ocw_web.js"), ("ocw_web_webgl2_bg.wasm", "ocw_web_webgl2.js"))
 # The WebXR build's files (14I W1; ocw-web's features webgl2,webxr) and the
 # page files it needs beside them.
@@ -277,8 +301,7 @@ def xr_site(xr_build, found, out, build_id="", info=None, server=None):
         print(f"note: {xr_build}/ocw_web_webxr_bg.wasm missing: no /xr/ (make web-preview-xr)")
         return 0
     # Q10 (a): /xr/ serves a SIMD build too.
-    if not built_with_simd(xr_build):
-        sys.exit(f"{xr_build}: not built with WebAssembly SIMD (sizes.txt): rebuild with make web-preview-xr")
+    check_modules(xr_build, "make web-preview-xr")
     xr = os.path.join(out, "xr")
     os.makedirs(xr, exist_ok=True)
     n = 0
@@ -328,8 +351,7 @@ def workshop_site(build, out, build_id="", info=None):
     if not os.path.isfile(os.path.join(build, "ocw_workshop_bg.wasm")):
         print(f"note: {build}/ocw_workshop_bg.wasm missing: no /workshop/ (make workshop-web-preview)")
         return 0
-    if not built_with_simd(build):
-        sys.exit(f"{build}: not built with WebAssembly SIMD (sizes.txt): rebuild with make workshop-web-preview")
+    check_modules(build, "make workshop-web-preview")
     dst = os.path.join(out, "workshop")
     os.makedirs(dst, exist_ok=True)
     n = 0
@@ -596,8 +618,7 @@ def main():
     for f in ("index.html", "ocw_web_bg.wasm", "ocw_web_webgl2_bg.wasm"):
         if not os.path.isfile(os.path.join(a.build, f)):
             sys.exit(f"{a.build}/{f} missing: build the preview first (make web-preview)")
-    if not built_with_simd(a.build):
-        sys.exit(f"{a.build}: not built with WebAssembly SIMD (sizes.txt): rebuild with make web-preview")
+    check_modules(a.build, "make web-preview")
     shutil.rmtree(a.out, ignore_errors=True)
     os.makedirs(a.out)
     for f in BUILD_FILES:

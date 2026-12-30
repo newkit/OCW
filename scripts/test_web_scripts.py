@@ -612,6 +612,114 @@ class WasmSimd(unittest.TestCase):
             self.assertTrue(site.built_with_simd(d))
 
 
+class SafariAndSmallSimdFunctions(unittest.TestCase):
+    """scripts/wasm_simd_calls.py: the dressing room in Safari lost the
+    rider's limbs and the floor (spec 14 Phase 10, 10G *Safari and small
+    SIMD functions*). The engine itself: scripts/test-workshop-webkit.py."""
+
+    CALL, SIMD_ADD = b"\x10", b"\x20\x00\xfd\x11\xfd\x1b\x00"  # i32x4.splat, extract_lane 0
+
+    def module(self, bodies, table=()):
+        """A module of functions (i32) -> i32 after one imported function,
+        `table` in a table."""
+        w = load("wasm_simd_calls", "wasm_simd_calls.py")
+
+        def section(sid, *items, count=None):
+            b = w.to_leb(len(items) if count is None else count) + b"".join(items)
+            return bytes([sid]) + w.to_leb(len(b)) + b
+        funcs = [b"\x00" + b + b"\x0b" for b in bodies]
+        return w, b"\0asm\x01\0\0\0" + section(1, b"\x60\x01\x7f\x01\x7f") \
+            + section(2, b"\x01m\x01f\x00\x00") + section(3, *[b"\x00"] * len(bodies)) \
+            + section(4, b"\x70\x00\x08") \
+            + (section(9, b"\x00\x41\x00\x0b" + w.to_leb(len(table)) + bytes(table)) if table else b"") \
+            + section(10, *[w.to_leb(len(f)) + f for f in funcs])
+
+    def sizes(self, w, data):
+        for sid, _, i, _ in w.sections(data):
+            if sid == w.CODE:
+                n, i = w.leb(data, i)
+                out = []
+                for _ in range(n):
+                    size, i = w.leb(data, i)
+                    out.append(size)
+                    i += size
+                return out
+        return None
+
+    def test_a_small_simd_function_called_from_one_without_grows_past_the_limit(self):
+        w, m = self.module([
+            b"\x20\x00\x10\x02",             # 1: no SIMD, calls 2
+            self.SIMD_ADD,                    # 2: small SIMD
+            self.SIMD_ADD + b"\x10\x04",      # 3: SIMD, calls 4; nobody calls 3
+            self.SIMD_ADD,                    # 4: small SIMD, only from 3
+            self.SIMD_ADD,                    # 5: small SIMD, in the table
+            b"\x01" * 600 + self.SIMD_ADD,    # 6: too big anyway
+        ], table=(5, 6))
+        before = self.sizes(w, m)
+        new, small, count = w.padded(m)
+        after = self.sizes(w, new)
+        self.assertEqual((small, count), (2, 6))
+        self.assertEqual([k + 1 for k in range(6) if after[k] != before[k]], [2, 5])
+        self.assertTrue(all(after[k] > w.INLINE_MAX for k in (1, 4)))
+        # Nothing left to do, and a second run changes nothing.
+        self.assertEqual(w.padded(new), (new, 0, 6))
+        # The code runs as before: `return` right after what it did.
+        body = b"\x00" + self.SIMD_ADD
+        self.assertIn(body + b"\x0f\x01\x01", new)
+
+    def test_a_byte_that_only_looks_like_simd_is_none(self):
+        # i32.const 125 (0xfd 0x00 as a number), f32.const, br_table.
+        w, m = self.module([b"\x41\xfd\x00", b"\x43\xfd\xfd\xfd\xfd\x1a\x20\x00",
+                            b"\x02\x40\x20\x00\x0e\x01\x00\x00\x0b\x20\x00"], table=(1, 2, 3))
+        self.assertEqual(w.padded(m), (m, 0, 3))
+
+    def test_what_it_cannot_read_stops_the_build(self):
+        w, m = self.module([b"\xfe\x10\x02\x00"])
+        with self.assertRaises(w.Unknown):
+            w.padded(m)
+
+    def test_the_check_and_the_padding_on_a_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d, "m.wasm")
+            _, m = self.module([b"\x20\x00\x10\x02", self.SIMD_ADD])
+            f.write_bytes(m)
+            run = lambda *a: subprocess.run([sys.executable, "-I", str(HERE / "wasm_simd_calls.py"), str(f), *a],
+                                            capture_output=True, text=True)
+            self.assertEqual(run("--check").returncode, 1)
+            self.assertEqual(f.read_bytes(), m)
+            self.assertIn("1 of 2 functions padded", run().stdout)
+            self.assertEqual(run("--check").returncode, 0)
+
+    def test_the_site_refuses_a_module_without_the_tails(self):
+        with tempfile.TemporaryDirectory() as d:
+            w, m = self.module([b"\x20\x00\x10\x02", self.SIMD_ADD])
+            Path(d, "ocw_web_bg.wasm").write_bytes(w.padded(m)[0])
+            # What the build says about itself does not count.
+            Path(d, "sizes.txt").write_text("wasm features: +simd128\nsmall SIMD functions: padded\n")
+            site.check_modules(d, "make web-preview")
+            for bad, why in ((m, "1 of 2 functions"), (b"half a download", "not a WebAssembly module")):
+                Path(d, "ocw_web_webgl2_bg.wasm").write_bytes(bad)
+                with self.assertRaises(SystemExit) as e:
+                    site.check_modules(d, "make web-preview")
+                self.assertIn("not padded for Safari (ocw_web_webgl2_bg.wasm", str(e.exception))
+                self.assertIn(why, str(e.exception))
+
+    def test_the_watch_of_the_dressing_room(self):
+        t = load("test_workshop_webkit", "test-workshop-webkit.py")
+        lit = [30] * 1200 + [70] * 300
+        half = [30] * 1000 + [90] * 200 + [25] * 300
+        self.assertGreater(t.floor(lit), t.FLOOR)
+        self.assertLess(t.floor(half), t.FLOOR)
+        w = t.Watcher(lit, 225)
+        # A breath, one odd frame: nothing. The floor gone for good: lost.
+        self.assertFalse(any(w.look(lit[:1440] + [100] * 60, 224) for _ in range(20)))
+        self.assertFalse(w.look(half, 225) or w.look(lit, 225))
+        self.assertEqual([w.look(half, 225) for _ in range(4)], [False, False, False, True])
+        # In a desktop window only the mirror's part changes: the draws tell.
+        w = t.Watcher(lit, 225)
+        self.assertEqual([w.look(lit, 121) for _ in range(4)], [False, False, False, True])
+
+
 class MeasureWebStart(unittest.TestCase):
     """scripts/measure-web-start.py (spec 14I *The start on a standalone
     headset*): the numbers it reads from the page's log."""
@@ -726,7 +834,9 @@ class PreviewXrSite(unittest.TestCase):
     def build(self, d, names):
         os.makedirs(d)
         for n in names:
-            Path(d, n).write_bytes(os.urandom(3000) if n.endswith(".wasm") else n.encode())
+            # A module of one custom section: 3 kB of noise (0xb9 0x17: its size).
+            Path(d, n).write_bytes(b"\0asm\x01\0\0\0\x00\xb9\x17\x00" + os.urandom(3000)
+                                   if n.endswith(".wasm") else n.encode())
         # Q10 (a): the builds say they use SIMD (build-web.sh's sizes.txt).
         Path(d, "sizes.txt").write_text("wasm features: +simd128\n")
         # The preview site needs the voice SDK next to the page (build-web.sh
