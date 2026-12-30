@@ -503,17 +503,17 @@ fn fragment(
             } else {
                 s = sample_layer(i, pw, pdx.xz, pdy.xz, far);
             }
-            var a = s.albedo.rgb;
+            // Match the colour map (GroundColours::cell). The regional
+            // factors calibrate the original photo. Its blue channel can
+            // be very weak in green grass. Boosting it after the winter
+            // recolouring turns the straw pink.
+            var a = s.albedo.rgb * look.material_tint[i].rgb;
             if world.season[3].x > 0.5 {
                 if i == 0u {
-                    a = season_grass(a, wp.y);
+                    a = alpine_grass(season_grass(a, wp.y), pp);
                 } else if i == 1u {
                     a = season_crop(a, pp, crop_a);
                 }
-            }
-            a = a * look.material_tint[i].rgb;
-            if i == 0u && world.season[3].x > 0.5 {
-                a = alpine_grass(a, pp);
             }
             albedo = albedo + wi * a;
             // The photographed roughness only where it is rougher than the
