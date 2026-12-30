@@ -670,16 +670,21 @@ class Run:
         while True:
             if cond():
                 return None
-            # (Only once this page's app runs: not the page before.)
-            page = self.page_xr()
-            if self.ticking and page.get("state") == "ended" and page.get("failed"):
+            # Wait for the local server's startup log. An earlier JS
+            # read can block on compilation or see the previous page.
+            page = self.page_xr() if self.ticking else {}
+            if page.get("state") == "ended" and page.get("failed"):
+                # The session can end between the two reads. In the
+                # no-frame and broken-framebuffer cases that is the goal.
+                if cond():
+                    return None
                 why = f"the session ended first ({page['failed']})"
                 break
             if time.time() >= end:
                 why = f"not within {timeout} s"
                 break
             self.wait(0.2)
-        x = self.xr()
+        x = self.xr() if self.ticking else {}
         return (f"never {what}: {why}; page state {page.get('state')!r}, prepared_s {page.get('prepared_s')},"
                 f" frames {page.get('frames')}, picture {(page.get('health') or {}).get('picture')!r},"
                 f" app {x.get('state')!r}, warm_ready {x.get('warm_ready')},"

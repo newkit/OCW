@@ -29,10 +29,35 @@ PAGE = HERE.parent / "apps/web/web/ocw-xr.js"
 
 
 class XrStart(unittest.TestCase):
-    def test_enter_only_fails_on_a_page_exception_even_if_the_buttons_are_clear(self):
+    def script(self):
         spec = importlib.util.spec_from_file_location("web_xr", HERE / "test-web-xr.py")
         xr = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(xr)
+        return xr
+
+    def test_the_boot_wait_uses_the_log_until_the_app_can_answer(self):
+        run = self.script().Run(None, mock.Mock(), [], "test")
+        run.page_xr = mock.Mock(side_effect=TimeoutError("Runtime.evaluate"))
+        run.xr = mock.Mock(side_effect=TimeoutError("Runtime.evaluate"))
+        self.assertIn("not within 0 s", run.reach("the app started", lambda: run.ticking, 0))
+        run.wait = lambda seconds: setattr(run, "ticking", True)
+        self.assertIsNone(run.reach("the app started", lambda: run.ticking, 1))
+        run.page_xr.assert_not_called()
+        run.xr.assert_not_called()
+
+    def test_an_expected_end_between_reads_is_seen_but_a_failed_start_still_fails(self):
+        run = self.script().Run(None, mock.Mock(), [], "test")
+        run.ticking = True
+        ended = {"state": "ended", "failed": "no frame"}
+        run.page_xr = mock.Mock(side_effect=[{"state": "running"}, ended, ended])
+        run.xr = lambda: {}
+        self.assertIsNone(run.reach("ended by the page", lambda: run.page_xr()["state"] == "ended", 1))
+        run.page_xr = lambda: ended
+        why = run.reach("a first frame", lambda: run.page_xr()["state"] == "running", 1)
+        self.assertIn("the session ended first (no frame)", why)
+
+    def test_enter_only_fails_on_a_page_exception_even_if_the_buttons_are_clear(self):
+        xr = self.script()
         web, cdp = mock.Mock(), mock.Mock()
         server = web.web_serve.return_value
         server.missing_build.return_value = None
