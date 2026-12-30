@@ -65,6 +65,53 @@ pub struct WaterTile {
     pub replaced: BTreeSet<[u32; 2]>,
 }
 
+/// A stream's bed, banks, stones, colour and current fade over this length
+/// into the plain ribbon it goes on as (m).
+pub const TAPER_M: f32 = 10.0;
+
+/// The current of a last row whose stream goes on as a ribbon for a few
+/// metres only, up to its next bed (m/s; [`WaterTile::run_on`]). Too slow to
+/// be drawn as a current.
+const RUN_ON_FLOW: f32 = 1e-3;
+
+/// Where the detailed streams of a tile end: the points of their last rows,
+/// which carry no current ([`WaterTile::ends`]).
+#[derive(Clone, Debug, Default)]
+pub struct Ends {
+    at: Vec<[f32; 2]>,
+    /// Those where the stream soon has a bed again.
+    run_on: Vec<[f32; 2]>,
+}
+
+fn fade<'a>(at: impl Iterator<Item = &'a [f32; 2]>, x: f32, z: f32) -> f32 {
+    let near = at
+        .map(|p| (p[0] - x).powi(2) + (p[1] - z).powi(2))
+        .fold(f32::INFINITY, f32::min);
+    let t = (near.sqrt() / TAPER_M).min(1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+impl Ends {
+    /// How much of the banks and the current shows at (x, z): 0 at an end,
+    /// 1 from [`TAPER_M`] on. A pond has no ends.
+    pub fn shows(&self, x: f32, z: f32) -> f32 {
+        fade(self.at.iter().chain(&self.run_on), x, z)
+    }
+
+    /// How much of the clear colour shows at (x, z): it fades out only where
+    /// the stream stays plain, not before a short break.
+    pub fn colour(&self, x: f32, z: f32) -> f32 {
+        fade(self.at.iter(), x, z)
+    }
+
+    /// Whether the run that ends at (x, z) goes on in its colour.
+    pub fn runs_on(&self, x: f32, z: f32) -> bool {
+        self.run_on
+            .iter()
+            .any(|p| (p[0] - x).hypot(p[1] - z) < 0.05)
+    }
+}
+
 /// A point on a complete replacement cell, in metres.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Sample {
@@ -74,6 +121,89 @@ pub struct Sample {
 }
 
 impl WaterTile {
+    /// The points of the streams' last rows: every other point of their
+    /// surface has a current, only the row that meets the plain ribbon rests.
+    fn end_points(&self) -> BTreeSet<u32> {
+        self.cells
+            .values()
+            .flat_map(|c| &c.faces)
+            .filter(|f| f.surface == Surface::Stream)
+            .flat_map(|f| f.indices)
+            .filter(|&i| {
+                let [x, z] = self.vertices[i as usize].flow;
+                x.hypot(z) < 2.0 * RUN_ON_FLOW
+            })
+            .collect()
+    }
+
+    /// The ends of the detailed streams.
+    pub fn ends(&self) -> Ends {
+        let mut out = Ends::default();
+        for i in self.end_points() {
+            let v = &self.vertices[i as usize];
+            let to = if v.flow == [0.0; 2] {
+                &mut out.at
+            } else {
+                &mut out.run_on
+            };
+            to.push([v.bed[0], v.bed[2]]);
+        }
+        out
+    }
+
+    /// Marks the row that ends at local (x, z), `half` metres to each side:
+    /// the stream has a bed again after a short break.
+    pub fn run_on(&mut self, x: f32, z: f32, half: f32) {
+        for i in self.end_points() {
+            let v = &mut self.vertices[i as usize];
+            if (v.bed[0] - x).hypot(v.bed[2] - z) <= half + 0.05 {
+                v.flow = [RUN_ON_FLOW, 0.0];
+            }
+        }
+    }
+
+    /// Whether water lies at local (x, z) or within `r` metres of it (the
+    /// foot of a trunk, the rim of a patch on the ground).
+    pub fn wet(&self, samples: u32, x: f32, z: f32, r: f32) -> bool {
+        let at = |x, z| {
+            self.sample(samples as usize, x, z)
+                .is_some_and(|s| s.level.is_some())
+        };
+        at(x, z)
+            || (r > 0.0 && {
+                // Rings half a metre apart: no brook slips in between.
+                let rings = (r / 0.5).ceil();
+                (1..=rings as u32).any(|ring| {
+                    let r = r * ring as f32 / rings;
+                    (0..8).any(|i| {
+                        let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                        at(x + c * r, z + s * r)
+                    })
+                })
+            })
+    }
+
+    /// Whether any water lies in the box from `lo` to `hi` (local x, z), by
+    /// the boxes of its faces.
+    pub fn wet_box(&self, samples: u32, lo: [f32; 2], hi: [f32; 2]) -> bool {
+        let n = samples.saturating_sub(1).max(1);
+        let step = self.size_m / n as f32;
+        let cell = |v: f32| ((v / step).max(0.0) as u32).min(n - 1);
+        (cell(lo[1])..=cell(hi[1])).any(|k| {
+            (cell(lo[0])..=cell(hi[0]))
+                .filter_map(|i| self.cells.get(&(k * n + i)))
+                .flat_map(|c| &c.faces)
+                .filter(|f| f.surface != Surface::Bank)
+                .any(|f| {
+                    let v = f.indices.map(|i| self.vertices[i as usize].bed);
+                    [(0, 0), (2, 1)].iter().all(|&(axis, dim)| {
+                        let v = v.map(|p| p[axis]);
+                        v.iter().any(|&x| x > lo[dim]) && v.iter().any(|&x| x < hi[dim])
+                    })
+                })
+        })
+    }
+
     /// Interpolate exactly the faces used for drawing. Lighting, object
     /// placement and the builder's inspection use the same local bed.
     pub fn sample(&self, n: usize, x: f32, z: f32) -> Option<Sample> {
@@ -428,6 +558,17 @@ pub(crate) fn fixture(size_m: f32, samples: u32) -> Arc<WaterTile> {
 mod tests {
     use super::*;
     const KEY: TileKey = TileKey { x: 5, z: -2 };
+
+    #[test]
+    fn a_wide_patch_finds_a_narrow_brook_between_its_centre_and_its_rim() {
+        // Half a metre of water at the corner of the tile.
+        let tile = fixture(10., 21);
+        assert!(tile.wet(21, 0.2, 0.2, 0.));
+        assert!(!tile.wet(21, 2., 0.25, 0.));
+        assert!(!tile.wet(21, 2., 0.25, 1.));
+        assert!(tile.wet(21, 2., 0.25, 1.8));
+        assert!(tile.wet(21, 2., 0.25, 3.5));
+    }
 
     #[test]
     fn records_are_bounded_versioned_and_cut_on_whole_tiles() {

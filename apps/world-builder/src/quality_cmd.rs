@@ -221,6 +221,19 @@ pub fn plants(pkg: &WorldPackage, r: &mut ocw_worldgen::lint::LintReport) {
             spots.join(", ")
         );
     }
+    for v in rep.in_water {
+        r.found.push(ocw_worldgen::lint::Found {
+            key: "plants.in_water".into(),
+            amount: 1.0,
+            case: ocw_worldgen::lint::Case {
+                value: 1.0,
+                at: [v.plant.foot[0], v.plant.foot[2]],
+                osm: 0,
+                note: format!("{} in detailed water", v.plant.source.label()),
+            },
+            place: ocw_worldgen::lint::Place::Point,
+        });
+    }
     for v in rep.violations {
         r.found.push(ocw_worldgen::lint::Found {
             key: match v.conflict.surface {

@@ -339,7 +339,23 @@ fn ribbon_parts(
         let wide = f64::from(l.width_m) >= 8.0;
         let m = if wide { &mut parts.0 } else { &mut parts.1 };
         let base = m.positions.len() as u32;
-        for row in ocw_world::water_lines::ribbon_rows(&l.points) {
+        let on = detail.filter(|_| !wide).map(|t| {
+            detail::run_on(
+                t,
+                key.origin(f64::from(pkg.tile_size_m)),
+                line as u32,
+                &l.points,
+            )
+        });
+        for (j, row) in ocw_world::water_lines::ribbon_rows(&l.points)
+            .into_iter()
+            .enumerate()
+        {
+            // Between two beds close by the stream keeps their colour.
+            let clear = on
+                .as_ref()
+                .is_some_and(|on| on.get(j).is_some_and(|&v| v) || (j > 0 && on[j - 1]));
+            let kind = if clear { KIND_STREAM } else { KIND_RIVER };
             for (i, [x, level, z]) in row.into_iter().enumerate() {
                 let across = if i == 1 { 1.0 } else { 0.0 };
                 let g = (wide || !levels)
@@ -356,7 +372,7 @@ fn ribbon_parts(
                 m.positions.push([x, y, z]);
                 m.normals.push([0.0, 1.0, 0.0]);
                 m.colors.push([1.0; 4]);
-                m.uvs.push([depth - (1.0 - across) * 0.02, KIND_RIVER]);
+                m.uvs.push([depth - (1.0 - across) * 0.02, kind]);
             }
         }
         for j in 0..n - 1 {
@@ -373,6 +389,11 @@ fn ribbon_parts(
                 f64::from(l.points[j][0] + l.points[j + 1][0]) / 2.0,
                 f64::from(l.points[j][2] + l.points[j + 1][2]) / 2.0,
             ];
+            // The segment over a tile's border is stored in both tiles; drawn
+            // twice, the clear water had a darker piece there.
+            if TileKey::containing(mid, f64::from(pkg.tile_size_m)) != key {
+                continue;
+            }
             if keep.is_some_and(|f| !f(mid)) {
                 continue;
             }
@@ -524,6 +545,34 @@ mod tests {
         let none = |_: [f64; 2]| false;
         let cut = ribbon_arrays(&pkg, TileKey { x: 0, z: 0 }, Some(&none), &ground);
         assert!(cut.indices.is_empty());
+    }
+
+    /// A stream over a tile's border had a darker piece there: its segment
+    /// was drawn by both tiles, one over the other (Liechtenstein,
+    /// 2026-12-30).
+    #[test]
+    fn a_stream_is_drawn_once_over_a_tile_border() {
+        for width in [3.0, 12.0] {
+            for border in [98.0, 101.0, 103.0] {
+                // Points every 5 m, one segment across x = 100.
+                let points = (0..11).map(|i| [border - 25. + i as f32 * 5., 400.5, 50., width]);
+                let pkg = package(vec![WaterLine {
+                    width_m: width,
+                    points: points.collect(),
+                }]);
+                let mut drawn: Vec<i32> = Vec::new();
+                for x in [0, 1] {
+                    let key = TileKey { x, z: 0 };
+                    let m = ribbon_arrays(&pkg, key, None, &|_, _| Some(400.));
+                    drawn.extend(m.indices.chunks(12).map(|q| {
+                        let xs = q.iter().map(|&i| m.positions[i as usize][0]);
+                        xs.fold(f32::INFINITY, f32::min).round() as i32
+                    }));
+                }
+                let all: Vec<i32> = (0..10).map(|i| border as i32 - 25 + i * 5).collect();
+                assert_eq!(drawn, all, "{width} {border}");
+            }
+        }
     }
 
     /// The canal beside the Rhine in Liechtenstein is an area and a line: its

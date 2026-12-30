@@ -73,6 +73,40 @@ pub(crate) fn bank_colours(
     dry
 }
 
+/// The plain spans of a line that keep the detailed stream's clear colour:
+/// the short breaks between two of its beds, also over a tile's border.
+pub(super) fn run_on(
+    patch: &WaterTile,
+    corner: [f64; 2],
+    id: u32,
+    points: &[[f32; 4]],
+) -> Vec<bool> {
+    let mut out = vec![false; points.len().saturating_sub(1)];
+    if !banks_enabled() || out.is_empty() {
+        return out;
+    }
+    let ends = patch.ends();
+    let bed = |j: usize| patch.replaced.contains(&[id, j as u32]);
+    let on = |j: usize| {
+        let p = points[j];
+        ends.runs_on(
+            (f64::from(p[0]) - corner[0]) as f32,
+            (f64::from(p[2]) - corner[1]) as f32,
+        )
+    };
+    let mut j = 0;
+    while j < out.len() {
+        let from = j;
+        while j < out.len() && bed(j) == bed(from) {
+            j += 1;
+        }
+        if !bed(from) && ((from > 0 && on(from)) || (j < out.len() && on(j))) {
+            out[from..j].fill(true);
+        }
+    }
+    out
+}
+
 pub(crate) fn active(
     pkg: &WorldPackage,
     key: TileKey,
@@ -158,7 +192,15 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
     if flow {
         water.uvs_b.resize(water.positions.len(), [0.; 2]);
     }
-    for v in &patch.vertices {
+    // Towards the plain ribbon at a stream's end the damp bank, the water's
+    // clear colour and its current fade out: no edge where the detail stops.
+    let ends = patch.ends();
+    let shows: Vec<f32> = patch
+        .vertices
+        .iter()
+        .map(|v| ends.shows(v.bed[0], v.bed[2]))
+        .collect();
+    for (v, shows) in patch.vertices.iter().zip(&shows) {
         let [x, h, z] = v.bed;
         let far = coarse(terrain, n, x / step, z / step);
         terrain.positions.push([ox + x, h, oz + z]);
@@ -168,7 +210,7 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
         // Original ground has 0 in this slot. The dry corners are
         // negative so the effect ends before the unchanged grid.
         let shore = if banks {
-            1. + v.shore_m.clamp(-step, 2.)
+            (1. + v.shore_m.clamp(-step, 2.)) * shows
         } else {
             0.
         };
@@ -207,15 +249,15 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
                 };
                 // Keep the draped end row exactly like the old ribbon.
                 // Its zero velocity is in the tile even with motion off.
-                let kind = if banks && f.surface == Surface::Stream && v.flow != [0.; 2] {
-                    KIND_STREAM
+                let kind = if banks && f.surface == Surface::Stream {
+                    KIND_RIVER + (KIND_STREAM - KIND_RIVER) * ends.colour(x, z)
                 } else {
                     kind
                 };
                 water.uvs.push([depth, kind]);
                 if flow {
                     water.uvs_b.push(if f.surface == Surface::Stream {
-                        v.flow
+                        v.flow.map(|c| c * shows[j])
                     } else {
                         [0.; 2]
                     });
@@ -235,5 +277,162 @@ pub(crate) fn apply(patch: &WaterTile, n: usize, terrain: &mut MeshArrays, water
             normal.normalize_or(Vec3::Y).to_array()
         };
         terrain.normals.push(normal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ocw_world::water_detail::{Cell, Face, TAPER_M, Vertex};
+
+    /// The end of a detailed stream was a straight cut with a rim of stones
+    /// beside a plain ribbon half as wide in another colour (Malbun,
+    /// 2026-12-29): bank, colour and current fade out towards it.
+    #[test]
+    fn a_stream_with_a_bed_fades_into_the_plain_ribbon_at_its_end() {
+        // One row of 5 m cells, all water, from the plain ribbon at x = 5.
+        const N: usize = 12;
+        let vertex = |x: f32, z: f32| Vertex {
+            bed: [x, 9.6, z],
+            level: 10.0,
+            flow: if x == 5.0 { [0.0; 2] } else { [0.8, 0.0] },
+            station_m: x,
+            shore_m: if x == 5.0 { 0.0 } else { 0.5 },
+        };
+        let mut patch = WaterTile {
+            size_m: 55.0,
+            ..Default::default()
+        };
+        for i in 1..=9u32 {
+            let a = patch.vertices.len() as u32;
+            for (x, z) in [(i, 1), (i + 1, 1), (i, 2), (i + 1, 2)] {
+                patch.vertices.push(vertex(x as f32 * 5.0, z as f32 * 5.0));
+            }
+            patch.cells.insert(
+                (N as u32 - 1) + i,
+                Cell {
+                    replace_area: false,
+                    faces: [[a, a + 2, a + 1], [a + 1, a + 2, a + 3]]
+                        .map(|indices| Face {
+                            indices,
+                            surface: Surface::Stream,
+                        })
+                        .to_vec(),
+                },
+            );
+        }
+        patch.replaced.insert([0, 0]);
+        patch.check(N as u32).unwrap();
+        let mut terrain = MeshArrays::default();
+        for k in 0..N {
+            for i in 0..N {
+                terrain
+                    .positions
+                    .push([i as f32 * 5.0, 10.0, k as f32 * 5.0]);
+                terrain.normals.push([0.0, 1.0, 0.0]);
+                terrain.uvs_b.push([0.0; 2]);
+            }
+        }
+        for k in 0..N as u32 - 1 {
+            for i in 0..N as u32 - 1 {
+                let a = k * N as u32 + i;
+                let b = a + N as u32;
+                terrain.indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+            }
+        }
+        let mut water = MeshArrays::default();
+        apply(&patch, N, &mut terrain, &mut water);
+        let mut rows: Vec<_> = (water.positions.iter())
+            .zip(&water.uvs)
+            .zip(&water.uvs_b)
+            .map(|((p, uv), flow)| (p[0], uv[1], flow[0]))
+            .collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // It begins as the plain ribbon is drawn, and grows to the whole.
+        assert_eq!((rows[0].1, rows[0].2), (KIND_RIVER, 0.0));
+        for w in rows.windows(2) {
+            assert!(w[1].1 >= w[0].1 && w[1].2 >= w[0].2, "{w:?}");
+        }
+        for r in rows.iter().filter(|r| r.0 >= 5.0 + TAPER_M) {
+            assert_eq!(r.2, 0.8);
+            assert_eq!(
+                r.1,
+                if banks_enabled() {
+                    KIND_STREAM
+                } else {
+                    KIND_RIVER
+                }
+            );
+        }
+        // No damp bank on the ground at the end, the whole one inside.
+        let bank = |x: f32| {
+            (terrain.positions.iter().zip(&terrain.uvs_b).skip(N * N))
+                .filter(|(p, _)| p[0] == x)
+                .map(|(_, uv)| uv[1])
+                .fold(0.0, f32::max)
+        };
+        assert_eq!(bank(5.0), 0.0);
+        if banks_enabled() {
+            assert!(bank(10.0) > 0.3 && bank(10.0) < 1.2, "{}", bank(10.0));
+            assert_eq!(bank(25.0), 1.5);
+        }
+    }
+
+    /// Between two beds close by the plain ribbon keeps the stream's clear
+    /// colour (Ruggell, 2026-12-30); a run that stops for good fades out.
+    #[test]
+    fn a_short_break_keeps_the_streams_colour() {
+        if !banks_enabled() {
+            return;
+        }
+        // Spans of 5 m along z = 10: beds on 1 - 2 and 5 - 6, plain between
+        // them and beyond.
+        let points: Vec<_> = (0..10).map(|i| [i as f32 * 5., 3., 10., 2.]).collect();
+        let mut patch = WaterTile {
+            size_m: 50.,
+            replaced: [1, 2, 5, 6].map(|j| [0, j]).into(),
+            ..Default::default()
+        };
+        let mut faces = Vec::new();
+        for (from, to) in [(5., 15.), (25., 35.)] {
+            for x in [from, 0.5 * (from + to), to] {
+                let end = x == from || x == to;
+                let i = patch.vertices.len() as u32;
+                for z in [9., 10., 11.] {
+                    patch.vertices.push(Vertex {
+                        bed: [x, 2.7, z],
+                        level: 3.,
+                        flow: if end { [0.; 2] } else { [0.5, 0.] },
+                        station_m: x,
+                        shore_m: 0.,
+                    });
+                }
+                faces.push(Face {
+                    indices: [i, i + 1, i + 2],
+                    surface: Surface::Stream,
+                });
+            }
+        }
+        patch.cells.insert(
+            0,
+            Cell {
+                replace_area: false,
+                faces,
+            },
+        );
+        assert_eq!(run_on(&patch, [0.; 2], 0, &points), [false; 9]);
+        patch.run_on(15., 10., 1.);
+        patch.run_on(25., 10., 1.);
+        let on = run_on(&patch, [0.; 2], 0, &points);
+        assert_eq!(
+            on,
+            [3, 4].iter().fold(vec![false; 9], |mut v, &j| {
+                v[j] = true;
+                v
+            })
+        );
+        let ends = patch.ends();
+        assert_eq!((ends.shows(15., 10.), ends.colour(15., 10.)), (0., 1.));
+        assert_eq!(ends.colour(5., 10.), 0.);
     }
 }
