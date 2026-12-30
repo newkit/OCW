@@ -35,6 +35,7 @@ struct Count {
 }
 
 type Run = [f32; 2];
+type Point = [f32; 3];
 
 fn runs(b: &Bridge, side: usize) -> Vec<Run> {
     let all = b.barriers(side).into_iter();
@@ -59,7 +60,7 @@ type Side = (usize, usize);
 /// where.
 fn doubles(pkg: &WorldPackage) -> HashMap<Side, (f32, [f32; 3])> {
     const STEP: f32 = 0.25;
-    let mut at: HashMap<(i32, i32), Vec<([f32; 3], usize)>> = HashMap::new();
+    let mut at: HashMap<(i32, i32), Vec<(Point, usize)>> = HashMap::new();
     let mut all = Vec::new();
     let cell = |p: [f32; 3]| (p[0].floor() as i32, p[2].floor() as i32);
     for (i, b) in bridges(pkg).enumerate() {
