@@ -1015,7 +1015,7 @@ fn draw_page(
             .with_children(|c| {
                 let Some(title) = &p.title else {
                     tabs(c, u, p, 44.0);
-                    scrolling(c, u, at, |c| rows(c, u, p, 52.0));
+                    scrolling(c, u, at, |c| rows(c, u, p, [52.0; 2]));
                     feet(c, u, p);
                     return;
                 };
@@ -1093,7 +1093,8 @@ fn draw_page(
                     h.spawn((Text::new(&p.hearts), u.font(HEARTS_FONT), TextColor(HEARTS)));
                 });
                 tabs(c, u, p, 36.0);
-                rows(c, u, p, 64.0);
+                // (Lower under a long line, the buttons stay where they are.)
+                rows(c, u, p, [48.0, 64.0]);
                 c.spawn(Node {
                     flex_grow: 1.0,
                     ..default()
@@ -1258,8 +1259,10 @@ fn tabs(c: &mut ChildSpawnerCommands, u: Px, p: &PageView, height: f32) {
     });
 }
 
-/// The tab's rows, under what stands above them.
-fn rows(c: &mut ChildSpawnerCommands, u: Px, p: &PageView, height: f32) {
+/// The tab's rows, under what stands above them; `heights`: how low a row
+/// may get, and what it has with room for it.
+fn rows(c: &mut ChildSpawnerCommands, u: Px, p: &PageView, heights: [f32; 2]) {
+    let [least, height] = heights;
     for line in &p.above {
         c.spawn((
             Text::new(line),
@@ -1275,7 +1278,8 @@ fn rows(c: &mut ChildSpawnerCommands, u: Px, p: &PageView, height: f32) {
         let mut e = c.spawn((
             Node {
                 height: u.v(height),
-                flex_shrink: 0.0,
+                min_height: u.v(least),
+                flex_shrink: if least < height { 1.0 } else { 0.0 },
                 align_items: AlignItems::Center,
                 column_gap: u.v(8.0),
                 padding: UiRect::horizontal(u.v(9.0)),
@@ -2206,6 +2210,46 @@ mod tests {
                         "{size}: {a:?} {ra:?} on {b:?} {rb:?}"
                     );
                 }
+            }
+        }
+    }
+
+    /// Regression: "No answer from your account …" over the list pushed
+    /// *Go Ride!* out of the panel.
+    #[test]
+    fn a_long_line_over_the_list_leaves_the_buttons_in_the_panel() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            let foot = |target, label: &str| ButtonView {
+                target,
+                label: label.into(),
+                look: Look::Gold,
+            };
+            let mut p = PageView {
+                list: (0..7).map(|i| row(&format!("Row {i}"))).collect(),
+                title: None,
+                blocks: vec![],
+                buy: None,
+                go_ride: true,
+                extra: Some(foot(Target::OnBike, "On the bike")),
+                ..long_page()
+            };
+            show(&mut app, &p);
+            let ride = at(&mut app, Target::GoRide);
+            let first = at(&mut app, Target::Row(0));
+            p.above = vec![
+                "No answer from your account. It may have been done: your garage shows it \
+                 as soon as the account answers. Pressing again never pays twice."
+                    .into(),
+            ];
+            show(&mut app, &p);
+            assert_eq!(at(&mut app, Target::GoRide), ride, "{size}");
+            let row = at(&mut app, Target::Row(0));
+            assert!(row.min.y > first.min.y + 20.0, "{size}: under the line");
+            if !on_phone(size) {
+                let last = at(&mut app, Target::Row(6));
+                assert!(last.max.y < ride.min.y, "{size}: {last:?} {ride:?}");
+                assert!(last.height() >= 40.0, "{size}: {last:?}");
             }
         }
     }
