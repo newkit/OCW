@@ -21,7 +21,6 @@
 //! `ocw_ui::menu`, the same for both apps.
 
 pub mod calendar;
-pub mod character;
 pub mod controls;
 pub mod devices;
 pub mod files;
@@ -164,6 +163,11 @@ pub fn hint(page: Page, list_pages: usize, depth: usize) -> String {
             );
         }
         _ => {}
+    }
+    // (Over the workshop the page is narrow and has no tabs beside it: one
+    // short line. Enter only rolls the dice for a name, as the page says.)
+    if page == Page::Sub(pages::Page::OwnRider) {
+        return format!("↑↓ move   ←→ change   Esc/B {back}");
     }
     format!(
         "Up/Down move   {}Enter/A select   Esc/B {}",

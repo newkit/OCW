@@ -36,6 +36,7 @@ pub mod computer;
 pub mod convert;
 pub mod coverage;
 pub mod cow;
+mod cut;
 pub mod diff;
 pub mod export;
 pub mod faces;

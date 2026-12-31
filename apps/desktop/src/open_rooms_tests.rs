@@ -18,7 +18,7 @@ use ocw_ui::menu::MenuState;
 use ocw_ui::menu_walk::{Driver, Via};
 use ocw_ui::rooms::{RoomsSource, TextInbox};
 use ocw_ui::workshop::WorkshopState;
-use ocw_ui::workshop::camera::View;
+use ocw_ui::workshop::camera::{Shot, View};
 
 use crate::room_list_tests::{frames, page, riding, to_the_list, until, view};
 use crate::room_tests::{no_ride, run};
@@ -379,7 +379,7 @@ fn the_server_is_asked_in_time_and_never_in_a_ride() {
         .queue(Action::Hide(Page::Room));
     app.world_mut().resource_mut::<MenuState>().menu.hide();
     frames(&mut app, 5);
-    assert_eq!(camera(&app), Some(View::Overview));
+    assert_eq!(camera(&app), Some(View::List(Shot::Bike)));
     let before = server.asked();
     wait(&mut app, 200.0);
     assert_eq!(server.asked(), before);

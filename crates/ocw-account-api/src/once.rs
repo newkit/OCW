@@ -16,7 +16,7 @@ pub const AGAIN_S: [f64; 2] = [1.0, 4.0];
 pub const ANSWER_S: u32 = 20;
 
 /// What the rider reads then: nobody knows whether it was done.
-pub const NO_ANSWER: &str = "No answer from your account. Check your garage when you reconnect. Retrying here in the same session uses the original request.";
+pub const NO_ANSWER: &str = "No answer from your account. Retry in this session.";
 
 /// A request on its way.
 #[derive(Debug, Clone, PartialEq)]

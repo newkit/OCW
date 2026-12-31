@@ -490,7 +490,7 @@ mod app_tests {
     use ocw_render::RideView;
     use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
     use ocw_ui::workshop::WorkshopState;
-    use ocw_ui::workshop::camera::View;
+    use ocw_ui::workshop::camera::{Shot, View};
 
     use super::*;
     use crate::account::{AccountStart, WebAccount};
@@ -849,8 +849,8 @@ mod app_tests {
             .as_ref()
             .map(|s| s.view());
         assert!(
-            matches!(view, Some(View::Mirror | View::Dress { .. })),
-            "the changing corner: {view:?}"
+            matches!(view, Some(View::List(Shot::Body) | View::Page(Shot::Body))),
+            "the clothes: {view:?}"
         );
         assert!(!app.world().resource::<WorkshopState>().ride_window);
         // A jersey colour changed, then Back at once: saving first.

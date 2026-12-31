@@ -10,7 +10,7 @@
 
 use bevy::prelude::*;
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use ocw_client::riders::{Rider, RiderEdit};
+use ocw_client::riders::{Rider, RiderEdit, Riders};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, Permission};
 
 use crate::profiles::RiderProfiles;
@@ -50,6 +50,81 @@ impl NextStart for RiderProfiles {
 fn applies_now(world: &World) -> bool {
     (world.contains_resource::<RidersApplyNow>() || crate::room::in_room(world))
         && !crate::profiles::account_rider(world)
+}
+
+/// The rider of the workshop's *Name, height, weight* (spec 14 Phase 4, 4T):
+/// who rides now, as their profile has them (in a ride a new weight waits
+/// for the next one).
+pub(crate) fn own_rider(world: &World) -> Rider {
+    let riding = crate::profiles::local_rider(world);
+    if crate::profiles::account_rider(world) {
+        return riding;
+    }
+    world
+        .get_resource::<RiderProfiles>()
+        .and_then(|p| Some(p.riders.riders[p.riders.find(&riding.name)?].clone()))
+        .unwrap_or(riding)
+}
+
+/// What that page says beside its rows.
+pub(crate) fn own_note(world: &World) -> Option<String> {
+    if let Err(why) = crate::workshop::locked(world) {
+        return Some(why);
+    }
+    if crate::client(world).is_some() {
+        return Some("A new name and weight count from the next ride.".into());
+    }
+    None
+}
+
+/// `riders.own`: changes who rides now – the account's rider (it goes up to
+/// the account), their profile, or, for the default rider, a new profile
+/// that takes their garage and look along.
+fn edit_own(world: &mut World, edit: RiderEdit) -> Result<String, String> {
+    crate::workshop::locked(world)?;
+    if edit.name.is_some() {
+        let in_event = crate::client(world).is_some_and(|c| c.in_running_event());
+        ocw_core::name::rename_allowed(false, in_event)?;
+    }
+    let account = crate::profiles::account_rider(world);
+    let now = applies_now(world) || account;
+    let mut p = world.resource_mut::<RiderProfiles>();
+    let from = p.riding.name.clone();
+    let r = if account {
+        let mut own = Riders {
+            active: None,
+            riders: vec![p.riding.clone()],
+        };
+        own.edit(&from, edit)?
+    } else {
+        let mut riders = p.riders.clone();
+        let mut name = from.clone();
+        if riders.find(&name).is_none() {
+            let mut r = p.riding.clone();
+            if ocw_core::name::check(&r.name).is_err() {
+                r.name = riders.new_name();
+            }
+            name.clone_from(&r.name);
+            riders.add(r)?;
+            riders.select(&name)?;
+        }
+        let r = riders.edit(&name, edit)?;
+        p.riders = riders;
+        if p.path.is_some() {
+            p.save()?;
+        }
+        r
+    };
+    if now {
+        p.riding = r.clone();
+    } else {
+        // (Name and height are looks; the physics keep the weight the ride
+        // began with.)
+        p.riding.name.clone_from(&r.name);
+        p.riding.height_cm = r.height_cm;
+    }
+    crate::workshop::rename_garage(world, &from, &r.name)?;
+    Ok(format!("{}: {}", r.name, r.summary()))
 }
 
 fn rider_args(c: Command) -> Command {
@@ -140,6 +215,51 @@ fn bike_edit(m: &ArgMatches, mut edit: RiderEdit) -> RiderEdit {
     edit.helmet = m.get_one::<ocw_core::Rgb>("helmet_color").copied();
     edit.pattern = m.get_one::<ocw_core::KitPattern>("kit").copied();
     edit
+}
+
+/// Registers `riders.own` (every app with the workshop has it, the browser
+/// app without rider profiles too).
+pub(crate) fn register_own(app: &mut App) {
+    app.console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("riders.own")
+            .about(
+                "Change the rider who rides now: name, height, weight (the workshop's Rider tab)",
+            )
+            .arg(
+                Arg::new("rename")
+                    .long("rename")
+                    .value_name("NEW")
+                    .help("New name"),
+            )
+            .arg(
+                Arg::new("height")
+                    .long("height")
+                    .value_name("CM")
+                    .value_parser(value_parser!(f64))
+                    .help("Body height in cm"),
+            )
+            .arg(
+                Arg::new("weight")
+                    .long("weight")
+                    .value_name("KG")
+                    .value_parser(value_parser!(f64))
+                    .help("Body weight in kg (30 to 200)"),
+            ),
+        |world, m| {
+            let edit = RiderEdit {
+                name: m.get_one::<String>("rename").cloned(),
+                weight_kg: m.get_one::<f64>("weight").copied(),
+                height_cm: m.get_one::<f64>("height").map(|h| Some(*h)),
+                ..RiderEdit::default()
+            };
+            if edit == RiderEdit::default() {
+                let r = own_rider(world);
+                return Ok(format!("{}: {}", r.name, r.summary()));
+            }
+            edit_own(world, edit)
+        },
+    ));
 }
 
 fn register_commands(app: &mut App) {
@@ -268,15 +388,23 @@ fn register_commands(app: &mut App) {
                 || edit.helmet.is_some()
                 || edit.pattern.is_some();
             let now = applies_now(world);
+            let account = crate::profiles::account_rider(world);
             let mut p = world.resource_mut::<RiderProfiles>();
             let rides = p.riding.name.eq_ignore_ascii_case(&name);
             let r = p.riders.edit(&name, edit)?;
             p.save()?;
+            let from = p.riding.name.clone();
             if now && rides {
                 p.riding = r.clone();
+            } else if rides && !account {
+                // (Their garage goes with them, below.)
+                p.riding.name.clone_from(&r.name);
             } else if now {
                 p.ride_a_profile();
             }
+            let from = if rides { from } else { name.clone() };
+            crate::workshop::rename_garage(world, &from, &r.name)?;
+            let p = world.resource::<RiderProfiles>();
             let bike = if bike_changed {
                 format!("; {}", r.bike_summary())
             } else {

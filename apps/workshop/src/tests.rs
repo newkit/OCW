@@ -60,7 +60,9 @@ fn run(app: &mut App, line: &str) -> String {
     let before = app.world().resource::<ConsoleState>().log().len();
     app.world_mut().resource_mut::<ConsoleState>().queue(line);
     frames(app, 3);
-    app.world().resource::<ConsoleState>().log()[before..].join("\n")
+    // (A long log is trimmed at its start.)
+    let log = app.world().resource::<ConsoleState>().log();
+    log[before.min(log.len())..].join("\n")
 }
 
 fn state_of(app: &App) -> serde_json::Value {
@@ -107,7 +109,8 @@ fn the_app_starts_into_the_workshop_and_the_dressing_room() {
     frames(&mut app, 10);
     let s = state_of(&app);
     assert_eq!(s["open"], true, "{s}");
-    assert_eq!(s["view"], "Overview", "{s}");
+    assert_eq!(s["view"], "List(Bike)", "{s}");
+    assert_eq!(s["page"]["tab"], "Bike", "{s}");
     assert!(s["signed_in"].is_null());
     assert_eq!(s["wallet"]["account"], false);
     assert_eq!(s["wallet"]["balance"], 1000, "{s}");
@@ -121,11 +124,11 @@ fn the_app_starts_into_the_workshop_and_the_dressing_room() {
     let mut app = app_on(&storage, Open::Mirror);
     frames(&mut app, 60);
     let s = state_of(&app);
-    let view = s["view"].as_str().unwrap_or_default().to_owned();
-    assert!(
-        view.starts_with("Mirror") || view.starts_with("Dress"),
-        "the dressing room: {s}"
+    assert_eq!(
+        s["view"], "List(Body)",
+        "the rider in the dressing room: {s}"
     );
+    assert_eq!(s["page"]["tab"], "Clothes", "{s}");
     // The same rider as before (kept in the page's storage).
     assert_eq!(s["rider"]["name"], name.as_str());
 }
@@ -250,6 +253,8 @@ fn signed_in_a_purchase_and_a_kit_change_reach_the_account() {
         "{out}: {sent:?}"
     );
     // The jersey: the account's rider goes up after its delay.
+    // (Natively nobody answers: the purchase is still on its way, and the
+    // rider goes up beside it.)
     resync(&mut app);
     run(&mut app, "kit.design --jersey #2E7D32");
     let mut put = None;
@@ -286,147 +291,166 @@ fn signed_in_a_purchase_and_a_kit_change_reach_the_account() {
     assert_eq!(t["wallet"]["balance"], 1000);
 }
 
-/// A key pressed and let go, as the window sends it.
-fn tap(app: &mut App, key: KeyCode) {
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .press(key);
-    app.update();
-    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-    keys.clear();
-    keys.release(key);
-    app.update();
-    app.world_mut()
-        .resource_mut::<ButtonInput<KeyCode>>()
-        .clear();
-    app.update();
+/// The open panel as it is drawn.
+fn panel(app: &App) -> ocw_render::workshop_page::PageView {
+    let view = app.world().resource::<ocw_render::workshop::WorkshopView>();
+    view.page.clone().expect("the panel")
 }
 
-/// Regression (signed in, pressing on paid twice): while the account has not
-/// answered a purchase, the same keys again – the tile, *Buy* – send no second
-/// one, and no question is left open that the next press after the answer
-/// would pay for.
-#[test]
-fn signed_in_pressing_on_never_pays_twice() {
-    use ocw_render::workshop::{
-        PickerView, WorkshopPointer, WorkshopPointerEvent as E, WorkshopView,
-    };
-    let storage = PageStorage::memory();
-    let mut app = app_on(&storage, Open::Mirror);
+/// Presses on the panel, all in one frame.
+fn press_all(app: &mut App, targets: &[ocw_render::workshop_page::Target]) {
+    let events = targets
+        .iter()
+        .map(|t| ocw_render::workshop::WorkshopPointerEvent::Page(*t));
+    app.world_mut()
+        .resource_mut::<ocw_render::workshop::WorkshopPointer>()
+        .0
+        .extend(events);
+    // (The next press is another decision.)
+    frames(app, 30);
+}
+
+/// Signed in at the glasses' page, a pair tried on and *Buy* pressed: the
+/// question is open.
+fn asks_for_glasses(storage: &PageStorage) -> App {
+    use ocw_render::workshop_page::{BlockView, Target, Tone};
+    let mut app = app_on(storage, Open::Mirror);
     frames(&mut app, 60);
     sign_in(&mut app, "acc-ada", "Ada Rider");
     frames(&mut app, 3);
     resync(&mut app);
     frames(&mut app, 5);
-    let ws = app.world().resource::<WebWorkshop>().clone();
-    run(&mut app, "workshop.dress face glasses");
+    run(&mut app, "workshop.page glasses");
     frames(&mut app, 60);
     resync(&mut app);
     frames(&mut app, 3);
-    let picker = |app: &App| -> PickerView {
-        let view = app.world().resource::<WorkshopView>();
-        view.picker.clone().expect("the glasses' tiles")
-    };
-    let buys = |app: &App| {
-        picker(app)
-            .dialog
-            .is_some_and(|d| d.title.starts_with("Buy "))
-    };
-    let bought = || {
-        let sent = ws.lock().sent.clone();
-        sent.iter()
-            .filter(|a| matches!(a, Action::BuyPart { .. }))
-            .count()
-    };
-    // The first tile that costs something, with the arrows.
-    let ask = |app: &mut App| {
-        for _ in 0..picker(app).rows.len() {
-            tap(app, KeyCode::Enter);
-            if buys(app) {
-                return true;
-            }
-            tap(app, KeyCode::ArrowRight);
-        }
-        false
-    };
-    assert!(ask(&mut app), "no tile to buy");
-    // *Buy* and at once the tile again, before the wait shows.
-    let tile = picker(&app).focus;
-    app.world_mut()
-        .resource_mut::<WorkshopPointer>()
-        .0
-        .extend([E::Button(0), E::RowClick(tile)]);
-    frames(&mut app, 3);
-    assert_eq!(bought(), 1);
-    assert!(
-        !buys(&app),
-        "the question is open while the account answers"
-    );
-    // Pressing on: the tile and *Buy*, with the mouse and the keys.
-    for e in [E::RowClick(tile), E::Button(0), E::RowClick(tile)] {
-        app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
-        frames(&mut app, 3);
-    }
-    tap(&mut app, KeyCode::Enter);
-    assert_eq!(bought(), 1, "paid twice before the answer");
-    // The account answers: bought, once.
-    let answer = ocw_account_api::workshop::ActionAnswer {
-        message: "Bought the glasses".into(),
-        hearts: 3560,
-        garage: AccountGarage::starter("Ada Rider"),
-        item: None,
-        bike: None,
-        paid: 40,
-        refund: 0,
-        fitted: vec![],
-    };
-    let key = ws.lock().keys.last().unwrap().clone();
-    ws.lock().acted("acc-ada", &key, Ok(answer), 6);
-    frames(&mut app, 3);
-    assert!(!buys(&app), "a question from before the answer is open");
-    // Answered: the shop is open again.
-    assert!(ask(&mut app), "nothing to buy after the answer");
+    let pair = panel(&app).blocks.iter().find_map(|b| match b {
+        BlockView::Pictures { group, cards, .. } => cards
+            .iter()
+            .find(|c| c.tone == Tone::Price)
+            .map(|c| Target::Choice {
+                group: *group,
+                at: c.at,
+            }),
+        _ => None,
+    });
+    press_all(&mut app, &[pair.expect("a pair for hearts")]);
+    press_all(&mut app, &[Target::Buy]);
+    assert!(asks(&app), "{:?}", panel(&app).buy);
+    app
 }
 
-/// Clicks through the wheels' tiles to the first button starting with
-/// `button` (to buy: the entry-level wheels') and presses it; `false`:
-/// there is none.
-fn press(app: &mut App, button: &str) -> bool {
-    use ocw_render::workshop::{WorkshopPointer, WorkshopPointerEvent, WorkshopView};
-    let picker = |app: &App| app.world().resource::<WorkshopView>().picker.clone();
-    if picker(app).is_none() {
-        tap(app, KeyCode::Enter);
-        frames(app, 45);
-    }
-    let click = |app: &mut App, e| {
-        app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
-        frames(app, 3);
+/// Whether a question is open.
+fn asks(app: &App) -> bool {
+    use ocw_render::workshop_page::Target;
+    let b = panel(app).buy;
+    b.is_some_and(|b| b.buttons.iter().any(|b| b.target == Target::Yes))
+}
+
+/// The account's answer to the purchase on its way.
+fn answered(app: &mut App, result: Result<(), &str>) {
+    let ws = app.world().resource::<WebWorkshop>().clone();
+    let result = match result {
+        Ok(()) => Ok(ocw_account_api::workshop::ActionAnswer {
+            message: "Bought the glasses".into(),
+            hearts: 3560,
+            garage: AccountGarage::starter("Ada Rider"),
+            item: None,
+            bike: None,
+            paid: 40,
+            refund: 0,
+            fitted: vec![],
+        }),
+        Err(why) => Err((false, why.to_string())),
     };
-    let p = picker(app).expect("the wheels' tiles");
-    if p.dialog.is_some() {
-        tap(app, KeyCode::Escape);
+    let key = ws.lock().keys.last().unwrap().clone();
+    ws.lock().acted("acc-ada", &key, result, 6);
+    frames(app, 3);
+}
+
+fn bought(app: &App) -> usize {
+    let ws = app.world().resource::<WebWorkshop>().lock();
+    let buys = |a: &&Action| matches!(a, Action::BuyPart { .. });
+    ws.sent.iter().filter(buys).count()
+}
+
+/// Regression (signed in, pressing on paid twice): while the account has not
+/// answered a purchase, the same buttons again – *Yes*, *Buy* – send no
+/// second one, and no question is left open that the next press after the
+/// answer would pay for.
+#[test]
+fn signed_in_pressing_on_never_pays_twice() {
+    use ocw_render::workshop_page::Target::{Buy, Yes};
+    let mut app = asks_for_glasses(&PageStorage::memory());
+    // *Yes* and at once *Buy* again, before the wait shows.
+    press_all(&mut app, &[Yes, Buy, Yes]);
+    assert_eq!(bought(&app), 1);
+    assert!(
+        !asks(&app),
+        "the question is open while the account answers"
+    );
+    for t in [Buy, Yes, Buy] {
+        press_all(&mut app, &[t]);
     }
-    let cat = ocw_assets::shipped::catalogue();
-    let entry = &cat.get("wheels.road-alloy.entry").unwrap().name;
-    for row in 0..p.rows.len() {
-        click(app, WorkshopPointerEvent::RowClick(row));
-        let Some(d) = picker(app).and_then(|p| p.dialog) else {
-            continue;
-        };
-        if let Some(i) = d.buttons.iter().position(|b| b.starts_with(button))
-            && (button != "Buy" || d.title.contains(entry.as_str()))
-        {
-            click(app, WorkshopPointerEvent::Button(i));
-            return true;
+    assert_eq!(bought(&app), 1, "paid twice before the answer");
+    answered(&mut app, Ok(()));
+    assert!(!asks(&app), "a question from before the answer is open");
+    // Answered: the shop is open again.
+    press_all(&mut app, &[Buy]);
+    assert!(asks(&app), "nothing to buy after the answer");
+}
+
+/// Choose another pair of wheels, sell the spare pair or repair the one
+/// damaged wheel using the same buttons as the rider.
+fn press(app: &mut App, button: &str) -> bool {
+    use ocw_render::workshop_page::{BlockView, Target};
+    // Keep selecting the same part even when the previous attempt left
+    // it marked as tried on instead of showing the price.
+    let catalogue = ocw_assets::shipped::catalogue();
+    let buy = catalogue.get("wheels.road-alloy.mid").unwrap().short_name();
+    let spare = catalogue
+        .get("wheels.road-alloy.entry")
+        .unwrap()
+        .short_name();
+    let target = panel(app).blocks.into_iter().find_map(|block| match block {
+        BlockView::Buttons(buttons) if button == "Repair" => buttons
+            .into_iter()
+            .find(|b| matches!(b.target, Target::Repair { .. }))
+            .map(|b| b.target),
+        BlockView::Pictures { group, cards, .. } => cards
+            .into_iter()
+            .find(|c| match button {
+                "Buy" => c.name == buy,
+                "Sell" => c.name == spare,
+                _ => false,
+            })
+            .map(|c| Target::Choice { group, at: c.at }),
+        _ => None,
+    });
+    let Some(target) = target else {
+        return false;
+    };
+    press_all(app, &[target]);
+    if button != "Repair" {
+        press_all(
+            app,
+            &[if button == "Buy" {
+                Target::Buy
+            } else {
+                Target::Sell
+            }],
+        );
+        if !asks(app) {
+            return false;
         }
-        tap(app, KeyCode::Escape);
+        press_all(app, &[Target::Yes]);
     }
-    false
+    true
 }
 
 /// Signed in at the road bike's wheels: an entry-level pair on the wall
 /// besides the bike's own, the front wheel damaged. The account's state.
-fn at_the_wheels() -> (App, WebWorkshop, AccountWorkshop) {
+fn at_the_wheels(button: &str) -> (App, WebWorkshop, AccountWorkshop) {
     let mut app = app_on(&PageStorage::memory(), Open::Workshop);
     frames(&mut app, 60);
     sign_in(&mut app, "acc-ada", "Ada Rider");
@@ -455,23 +479,19 @@ fn at_the_wheels() -> (App, WebWorkshop, AccountWorkshop) {
         ledger: vec![],
         at: 5,
     };
+    let page = if button == "Buy" {
+        "wheels"
+    } else {
+        "my-bikes"
+    };
+    // As on the glasses page, let the initial sign-in finish before
+    // opening the part page. Opening the garage refreshes it once more.
+    ws.lock().synced_ok(state.clone(), 5);
+    frames(&mut app, 5);
+    run(&mut app, &format!("workshop.page {page}"));
+    frames(&mut app, 60);
     ws.lock().synced_ok(state.clone(), 5);
     frames(&mut app, 3);
-    run(&mut app, "workshop station 3");
-    frames(&mut app, 60);
-    let slots = ocw_assets::bikes::HOTSPOT_SLOTS;
-    let wheels = slots.iter().position(|s| *s == "wheels").unwrap();
-    let hotspot = |app: &App| {
-        let s = app.world().resource::<WorkshopState>();
-        s.scene.as_ref().expect("open").hotspot
-    };
-    for _ in slots {
-        if hotspot(&app) == wheels {
-            break;
-        }
-        tap(&mut app, KeyCode::KeyE);
-    }
-    assert_eq!(hotspot(&app), wheels);
     (app, ws, state)
 }
 
@@ -482,8 +502,15 @@ fn at_the_wheels() -> (App, WebWorkshop, AccountWorkshop) {
 #[test]
 fn signed_in_a_lost_answer_never_pays_twice() {
     for button in ["Buy", "Sell", "Repair"] {
-        let (mut app, ws, before) = at_the_wheels();
-        assert!(press(&mut app, button), "nothing to press: {button}");
+        let (mut app, ws, before) = at_the_wheels(button);
+        let press_button = |app: &mut App| {
+            assert!(
+                press(app, button),
+                "nothing to press: {button} on {}",
+                state_of(app)["page"]
+            );
+        };
+        press_button(&mut app);
         for _ in 0..600 {
             app.update();
             if !ws.lock().acting {
@@ -501,7 +528,7 @@ fn signed_in_a_lost_answer_never_pays_twice() {
         assert_eq!(ws.lock().keys.len(), 3, "{button}: sent while offline");
         ws.lock().synced_ok(before.clone(), 7);
         frames(&mut app, 3);
-        assert!(press(&mut app, button));
+        press_button(&mut app);
         let (keys, sent) = {
             let i = ws.lock();
             (i.keys.clone(), i.sent.clone())
@@ -515,7 +542,7 @@ fn signed_in_a_lost_answer_never_pays_twice() {
         ws.lock()
             .acted("acc-ada", &key, Err((false, "closed".into())), 8);
         frames(&mut app, 3);
-        assert!(press(&mut app, button));
+        press_button(&mut app);
         let answer = ocw_account_api::workshop::ActionAnswer {
             message: "Done".into(),
             hearts: 3500,
@@ -530,7 +557,7 @@ fn signed_in_a_lost_answer_never_pays_twice() {
         ws.lock().acted("acc-ada", &key, Ok(answer), 9);
         frames(&mut app, 3);
         assert_eq!(state_of(&app)["wallet"]["balance"], 3500, "{button}");
-        assert!(press(&mut app, button));
+        press_button(&mut app);
         let keys = ws.lock().keys.clone();
         assert_eq!(keys.len(), 6, "{button}");
         assert!(
@@ -538,6 +565,70 @@ fn signed_in_a_lost_answer_never_pays_twice() {
             "{button}: {keys:?}"
         );
     }
+}
+
+/// Regression (in the browser's app too): the page left before the account
+/// has answered never says *Not bought*; the list says what it was.
+#[test]
+fn signed_in_a_page_left_early_says_what_the_account_answered() {
+    use ocw_render::workshop_page::Target::{Back, Yes};
+    for refused in [false, true] {
+        let mut app = asks_for_glasses(&PageStorage::memory());
+        press_all(&mut app, &[Yes]);
+        press_all(&mut app, &[Back]);
+        let p = panel(&app);
+        assert_eq!(p.title, None, "the list");
+        assert_eq!(p.above, [ocw_ui::workshop::order::WAITING]);
+        let why = "The workshop is closed.";
+        answered(&mut app, if refused { Err(why) } else { Ok(()) });
+        let above = panel(&app).above;
+        assert_eq!(above.len(), 1, "{above:?}");
+        let want = if refused {
+            format!("Not done: {why}")
+        } else {
+            "Bought the glasses".into()
+        };
+        assert!(above[0].starts_with(&want), "{above:?}");
+        assert_eq!(bought(&app), 1);
+    }
+}
+
+/// Regression: a bike chosen by other means than its picture (the console, or
+/// the account's garage read again) is on the stand – the one the ride takes.
+#[test]
+fn signed_in_the_stand_follows_the_accounts_garage() {
+    let mut app = asks_for_glasses(&PageStorage::memory());
+    let active = |app: &App| {
+        let rider = ocw_ui::profiles::local_rider(app.world());
+        let s = app.world().resource::<WorkshopState>();
+        s.wallet.get(&rider.name).unwrap().active.clone()
+    };
+    let on_stand = |app: &App| {
+        let s = app.world().resource::<WorkshopState>();
+        let w = s.scene.as_ref().expect("the scene");
+        w.bikes[w.stand].clone()
+    };
+    let mut garage = AccountGarage::starter("Ada Rider");
+    garage.active = garage
+        .bikes
+        .iter()
+        .map(|b| b.id.clone())
+        .find(|b| *b != active(&app))
+        .unwrap();
+    let ws = app.world().resource::<WebWorkshop>().clone();
+    ws.lock().synced_ok(
+        AccountWorkshop {
+            account: "acc-ada".into(),
+            hearts: 3600,
+            garage: garage.clone(),
+            ledger: vec![],
+            at: 9,
+        },
+        9,
+    );
+    frames(&mut app, 3);
+    assert_eq!(active(&app), garage.active);
+    assert_eq!(on_stand(&app), garage.active);
 }
 
 /// The menu (Esc, or the scene left): the workshop app's own pages; the
@@ -576,12 +667,13 @@ fn the_menu_has_the_workshop_apps_pages_and_the_riders() {
     assert_eq!(state_of(&again)["rider"]["name"], "Bea Climber");
 }
 
-/// Go Ride! hangs on the workshop room's exit door in the 3D scene (where
-/// the door is in the picture, else at the left edge; never in the top left corner, where the account page's back button is), and a
-/// tap on it asks the page to open the ride app in this tab – the app has
-/// no ride of its own (4Q; the user, 2026-12-07).
+/// Go Ride! at the list's bottom, and in the room on its exit door (where
+/// the door is in the picture, else at the left edge; never in the top left
+/// corner, where the account page's back button is), asks the page to open
+/// the ride app in this tab – the app has no ride of its own (4Q; the user,
+/// 2026-12-07).
 #[test]
-fn go_ride_is_on_the_door_and_opens_the_ride_app() {
+fn go_ride_opens_the_ride_app_from_the_list_and_the_door() {
     use ocw_ui::workshop::PageNavigation;
     use ocw_ui::workshop::input::Act;
     use ocw_ui::workshop::model::go_ride_point;
@@ -589,6 +681,17 @@ fn go_ride_is_on_the_door_and_opens_the_ride_app() {
     let storage = PageStorage::memory();
     let mut app = app_on(&storage, Open::Workshop);
     frames(&mut app, 200);
+    app.world_mut()
+        .resource_mut::<ocw_render::workshop::WorkshopPointer>()
+        .0
+        .push(ocw_render::workshop::WorkshopPointerEvent::Page(
+            ocw_render::workshop_page::Target::GoRide,
+        ));
+    frames(&mut app, 3);
+    let mut page = app.world_mut().resource_mut::<PageNavigation>();
+    assert_eq!(page.0.take().as_deref(), Some("../"), "the list's button");
+    run(&mut app, "workshop room");
+    frames(&mut app, 100);
     let size = bevy::math::Vec2::new(1280.0, 720.0);
     let at = {
         let ws = app.world().resource::<WorkshopState>();
@@ -651,36 +754,44 @@ fn the_colour_row_shows_a_custom_jersey_colour() {
     run(&mut app, "kit.design --jersey #1565C0 --pattern stripes");
     run(&mut app, "workshop.dress torso jersey-designs");
     frames(&mut app, 10);
+    let own = ocw_core::Rgb(0x1565C0);
     let view = app.world().resource::<ocw_render::workshop::WorkshopView>();
-    let s = view
-        .picker
-        .as_ref()
-        .and_then(|p| p.swatches.as_ref())
-        .expect("a swatch row");
-    assert!(s.label.contains("#1565C0"), "{}", s.label);
-    assert_eq!(s.colours[s.selected], ocw_core::Rgb(0x1565C0));
+    // It has a square of its own beside the standard ones, and is on.
+    use ocw_render::workshop_page::BlockView;
+    let page = view.page.as_ref().expect("the jersey's page");
+    let on = page.blocks.iter().find_map(|b| match b {
+        BlockView::Colours {
+            squares, fields, ..
+        } => Some((
+            squares.iter().find(|q| q.on)?.colour,
+            fields.iter().find(|f| f.on)?.clone(),
+        )),
+        _ => None,
+    });
+    let (square, field) = on.expect("the jersey's colours");
+    assert_eq!((square, field.colour), (own, own));
+    assert!(!ocw_core::bike::PALETTE.contains(&own));
 }
 
 /// Types race number `n` on the designer's on-screen keys and chooses it.
 fn press_number(app: &mut App, n: &str) {
     use ocw_render::workshop::{NumberKey, WorkshopPointer, WorkshopPointerEvent as E};
+    use ocw_render::workshop_page::{BlockView, Target};
     run(app, "workshop.dress torso jersey-designer");
     frames(app, 60);
-    let rows = app
-        .world()
-        .resource::<ocw_render::workshop::WorkshopView>()
-        .picker
-        .as_ref()
-        .expect("the designer")
-        .rows
-        .clone();
-    let row = rows.iter().position(|r| r.left == "Race number").unwrap();
-    let mut events = vec![E::RowClick(row)];
+    let view = app.world().resource::<ocw_render::workshop::WorkshopView>();
+    let page = view.page.as_ref().expect("the jersey's page");
+    let group = page.blocks.iter().find_map(|b| match b {
+        BlockView::Value { group, title, .. } if title == "Race number" => Some(*group),
+        _ => None,
+    });
+    let mut events = vec![E::Page(Target::Value(group.expect("the race number")))];
+    let key = |k| E::Page(Target::Key(k));
     events.extend(
         n.bytes()
-            .map(|b| E::Key(NumberKey::Digit(b.wrapping_sub(b'0')))),
+            .map(|b| key(NumberKey::Digit(b.wrapping_sub(b'0')))),
     );
-    events.push(E::Key(NumberKey::Ok));
+    events.push(key(NumberKey::Ok));
     for e in events {
         app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
         frames(app, 3);
@@ -863,7 +974,7 @@ fn back_goes_to_the_return_address_or_the_menu() {
         assert_eq!(state_of(&app)["open"], true);
         assert_eq!(app.world().resource::<PageNavigation>().0, None);
         // Back until the scene closes.
-        for _ in 0..4 {
+        for _ in 0..6 {
             if state_of(&app)["open"] == false {
                 break;
             }
@@ -889,6 +1000,41 @@ fn back_goes_to_the_return_address_or_the_menu() {
     }
 }
 
+/// The workshop asked for just when the menu is about to come: the scene
+/// opens and no menu lies over it, whichever frame it is (2026-12-29).
+#[test]
+fn the_menu_never_comes_over_the_workshop_just_opened() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Workshop);
+    frames(&mut app, 10);
+    let mut waited = 0;
+    for wait in EMPTY_FRAMES - 8..EMPTY_FRAMES + 2 {
+        run(&mut app, "workshop close");
+        run(&mut app, "menu close");
+        frames(&mut app, wait as usize);
+        // (The menu was opened already, before the workshop was asked for.)
+        let log = app.world().resource::<ConsoleState>().log();
+        if log.last().is_some_and(|l| l.contains("menu open")) {
+            break;
+        }
+        waited = wait;
+        app.world_mut()
+            .resource_mut::<ocw_render::console::ConsoleState>()
+            .queue("workshop open");
+        frames(&mut app, 5);
+        let s = state_of(&app);
+        assert_eq!(s["open"], true, "{wait}: {s}");
+        assert_eq!(s["menu"]["open"], false, "{wait}: {s}");
+        frames(&mut app, EMPTY_FRAMES as usize + 5);
+        assert_eq!(state_of(&app)["menu"]["open"], false, "{wait}");
+    }
+    // The menu did come at the end, so its very frame was among them.
+    assert!(
+        (EMPTY_FRAMES - 8..EMPTY_FRAMES).contains(&waited),
+        "{waited}"
+    );
+}
+
 /// "Go Ride!" stays the ride app even with `return=`.
 #[test]
 fn go_ride_stays_the_ride_app_with_a_return_address() {
@@ -898,6 +1044,8 @@ fn go_ride_stays_the_ride_app_with_a_return_address() {
     let storage = PageStorage::memory();
     let mut app = app_back(&storage, Open::Workshop, accepted(ACCOUNT_PAGE));
     frames(&mut app, 200);
+    run(&mut app, "workshop room");
+    frames(&mut app, 100);
     let size = bevy::math::Vec2::new(1280.0, 720.0);
     let at = {
         let ws = app.world().resource::<WorkshopState>();
@@ -954,6 +1102,29 @@ fn app_with(storage: &PageStorage, open: Open, api: GpuApi, device: DeviceInfo) 
         xr_offered: None,
     });
     app
+}
+
+#[test]
+fn webgpu_uses_the_same_phone_picture_limit_in_the_shared_workshop() {
+    use ocw_render::thumbs::Thumbnails;
+
+    // Install the shared workshop through its plugins without the standalone
+    // page's renderer setup. The ride can open the same pages directly.
+    for (device, limit) in [
+        (iphone(), 48),
+        (DeviceInfo::from_json(r#"{"mobile":true}"#), 48),
+        (DeviceInfo::default(), 160),
+    ] {
+        let mut app = app_with(
+            &PageStorage::memory(),
+            Open::Workshop,
+            GpuApi::WebGpu,
+            device,
+        );
+        app.init_resource::<Thumbnails>();
+        frames(&mut app, 2);
+        assert_eq!(state_of(&app)["pictures"]["limit"], limit);
+    }
 }
 
 #[test]
@@ -1159,4 +1330,180 @@ fn the_version_line_is_the_ride_apps_text() {
         .map(|t| t.0.clone())
         .collect();
     assert_eq!(shown, vec![id]);
+}
+
+/// The simple workshop's order (4T stage 1): every look its pages offer –
+/// colours, designs, numbers, shine, cut, hair, face, glasses, lens – is on
+/// after the console line its press runs, also over a bought pair of
+/// glasses and the self-tinting lens.
+#[test]
+fn every_look_of_the_simple_workshop_is_put_on_by_its_line() {
+    use ocw_ui::workshop::order::{self, GroupId, Here, Press, Status, Tab, What};
+    use ocw_ui::workshop::picker::CharSlot;
+
+    fn with<T>(app: &App, f: impl FnOnce(&Here) -> T) -> T {
+        let rider = ocw_ui::profiles::local_rider(app.world());
+        let g = app.world().resource::<WorkshopState>();
+        let garage = g.wallet.get(&rider.name).expect("a garage");
+        let mut look = rider.look();
+        look.character = rider.character();
+        f(&Here {
+            cat: ocw_assets::shipped::catalogue(),
+            garage,
+            bike: garage.active_bike(),
+            look,
+            weight_kg: rider.weight_kg,
+            balance: 0,
+            access: order::Access::Open,
+            undo: false,
+            hang_frames: true,
+            swap_frames: true,
+            waiting: false,
+            tried: None,
+            full_build: false,
+            answers: order::Answers::default(),
+        })
+    }
+
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Mirror);
+    frames(&mut app, 60);
+    run(&mut app, "hearts.grant 5000");
+    let wear = |app: &mut App, id: &str| {
+        run(app, &format!("workshop.buy {id}"));
+        let worn = with(app, |h| h.garage.items.iter().any(|i| i.part == id));
+        assert!(worn, "{id} was not bought");
+    };
+    wear(&mut app, "glasses.retro.mid");
+    let groups: Vec<GroupId> = with(&app, |h| {
+        Tab::ALL
+            .into_iter()
+            .flat_map(|t| t.rows(h.answers))
+            .flat_map(|r| order::page(h, *r).groups)
+            .map(|g| g.id)
+            .collect()
+    });
+    let mut tried = 0;
+    for id in groups {
+        let all = with(&app, |h| order::choices(h, id));
+        // The one that is on goes last: then it is not on any more.
+        let (on, off): (Vec<_>, Vec<_>) = all.into_iter().partition(|c| c.status == Status::OnNow);
+        for c in off.into_iter().chain(on) {
+            let look = with(&app, |h| order::look_with(h.look, &c.what).is_some());
+            if !look || matches!(c.what, What::Number(n) if n % 111 > 1) {
+                continue;
+            }
+            // Bought things that a free choice takes the place of.
+            if matches!(id, GroupId::Colour(ocw_ui::workshop::designer::Field::Lens)) {
+                run(&mut app, "workshop.buy lens.self-tinting.mid");
+            }
+            // (The free glasses took the pair off; only a pair has a frame.)
+            if matches!(id, GroupId::Char(CharSlot::GlassesFrame)) {
+                run(&mut app, "workshop.buy glasses.retro.mid");
+            }
+            let line = with(&app, |h| {
+                let now = order::choices(h, id);
+                let Some(c) = now.iter().find(|x| x.what == c.what) else {
+                    // A colour outside the palette is there while it is on.
+                    assert_eq!(c.status, Status::OnNow, "{c:?} is gone");
+                    return None;
+                };
+                match order::press(h, c) {
+                    Press::PutOn(l) => Some(l),
+                    Press::Nothing => None,
+                    p => panic!("{c:?}: {p:?}"),
+                }
+            });
+            let Some(line) = line else { continue };
+            let said = run(&mut app, &line);
+            let status = with(&app, |h| {
+                let now = order::choices(h, id);
+                now.into_iter().find(|x| x.what == c.what).map(|x| x.status)
+            });
+            assert_eq!(status, Some(Status::OnNow), "{id:?}: {line}: {said}");
+            tried += 1;
+        }
+    }
+    assert!(tried > 200, "{tried}");
+}
+
+/// *Rider* → *Name, height, weight* on the page: the rider's own page and
+/// back to the tab; the new name and its garage are in the storage. Signed
+/// in, the change goes to the account.
+#[test]
+fn the_riders_own_page_changes_the_page_s_or_the_accounts_rider() {
+    let storage = PageStorage::memory();
+    let mut app = app_on(&storage, Open::Workshop);
+    frames(&mut app, 60);
+    let press = |app: &mut App, t| {
+        app.world_mut()
+            .resource_mut::<ocw_render::workshop::WorkshopPointer>()
+            .0
+            .push(ocw_render::workshop::WorkshopPointerEvent::Page(t));
+        frames(app, 30);
+    };
+    use ocw_render::workshop_page::Target;
+    press(&mut app, Target::Tab(2));
+    let own = app
+        .world()
+        .resource::<ocw_render::workshop::WorkshopView>()
+        .page
+        .as_ref()
+        .unwrap()
+        .list
+        .iter()
+        .position(|r| r.name == "Name, height, weight")
+        .expect("the row");
+    press(&mut app, Target::Row(own));
+    let s = state_of(&app);
+    let first = s["menu"]["items"][0].as_str().unwrap_or_default();
+    assert!(first.starts_with("Name:"), "the rider's own page: {s}");
+    let out = run(&mut app, "riders.own --rename \"Bea Climber\" --height 168");
+    assert!(out.contains("Bea Climber"), "{out}");
+    run(&mut app, "menu back");
+    frames(&mut app, 30);
+    let s = state_of(&app);
+    assert_eq!(s["menu"]["open"], false, "{s}");
+    assert_eq!(s["page"]["tab"], "Rider", "{s}");
+    assert_eq!(s["wallet"]["balance"], 1000, "{s}");
+    let mut again = app_on(&storage, Open::Workshop);
+    frames(&mut again, 10);
+    let t = state_of(&again);
+    assert_eq!(t["rider"]["name"], "Bea Climber");
+    assert_eq!(t["riders"], serde_json::json!(["Bea Climber"]));
+
+    // The account's rider: up to the account, the page's stays as it was.
+    let ada = ocw_client::riders::Rider {
+        name: "Ada Rider".into(),
+        ..Default::default()
+    };
+    sign_in(&mut app, "acc-ada", "Ada Rider");
+    frames(&mut app, 3);
+    resync(&mut app);
+    app.world()
+        .resource::<WebWorkshop>()
+        .lock()
+        .rider_arrived(Some(ocw_account_api::rider::RiderDoc {
+            name: ada.name.clone(),
+            rider: serde_json::to_value(&ada).unwrap(),
+            revision: 1,
+            updated_at: 5,
+        }));
+    frames(&mut app, 10);
+    assert_eq!(state_of(&app)["rider"]["name"], "Ada Rider");
+    run(&mut app, "riders.own --weight 61");
+    let mut put = None;
+    for _ in 0..300 {
+        app.update();
+        put = (app.world().resource::<WebWorkshop>().lock().rider_put).take();
+        if put.is_some() {
+            break;
+        }
+    }
+    let put = put.expect("the change goes to the account");
+    let rider: ocw_client::riders::Rider = serde_json::from_value(put.rider).unwrap();
+    assert_eq!((rider.name.as_str(), rider.weight_kg), ("Ada Rider", 61.0));
+    let p = app.world().resource::<ocw_ui::profiles::RiderProfiles>();
+    assert_eq!(p.riders.riders.len(), 1);
+    assert_eq!(p.riders.riders[0].name, "Bea Climber");
 }

@@ -72,7 +72,7 @@ cp "$out/start-$ws.log" "$out/migration-$ws.log" 2>/dev/null || true
 .claude/skills/run-ocw/drive.sh "$mode" "$out/server-$ws.jpg" 6 -- "${common[@]}" --start-choice server
 # 3. Settings -> Riders: the local riders of ocw.toml.
 .claude/skills/run-ocw/drive.sh "$mode" "$out/riders-$ws.jpg" 6 -- "${common[@]}" \
-  --cmd "menu workshop-page" --cmd "menu tab-next"
+  --cmd "menu workshop-page"
 {
   echo "# The test config folder after the first start ($ws; made-up data)"
   echo "## files (mode, name)"

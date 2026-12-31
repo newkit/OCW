@@ -23,7 +23,7 @@ use ocw_ui::menu_walk::{Driver, Via};
 use ocw_ui::room::RoomPages;
 use ocw_ui::start_cover::StartCover;
 use ocw_ui::workshop::WorkshopState;
-use ocw_ui::workshop::camera::{START_FLIGHT_S, View};
+use ocw_ui::workshop::camera::{START_FLIGHT_S, Shot, View};
 
 use crate::connection::ClientState;
 use crate::devices::DeviceIo;
@@ -324,20 +324,20 @@ fn the_flight_waits_for_the_cover_and_never_jumps() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The hint bar's text and whether the ‹ Back button is drawn, in the
-/// workshop.
-fn way_back(app: &App) -> (String, bool) {
-    let v = app.world().resource::<WorkshopView>();
-    (v.hint.clone(), (v.touch || v.back_by_mouse) && v.own_back)
+/// The workshop's panel stands at the bike's list.
+fn at_the_panel(app: &App) -> bool {
+    let p = app.world().resource::<WorkshopView>().page.clone();
+    p.is_some_and(|p| p.title.is_none() && p.tabs.1 == 0)
 }
 
-/// The workshop by the mouse: it says how to get back, the button is there,
-/// and right click and the button both lead to the list.
+/// The workshop by the mouse: it opens at its panel, and right click and the
+/// panel's ‹ Back button both lead to the list.
 #[test]
 fn the_mouse_finds_the_way_back_from_the_workshop() {
     use bevy::window::PrimaryWindow;
     use ocw_render::menu::{MenuPointer, MenuPointerEvent};
     use ocw_render::workshop::{WorkshopPointer, WorkshopPointerEvent};
+    use ocw_render::workshop_page::Target;
     let dir = temp("list-mouse");
     let mut app = app_with(&dir, &["--start-room"]);
     let mut window = Window::default();
@@ -365,17 +365,13 @@ fn the_mouse_finds_the_way_back_from_the_workshop() {
             .0
             .push(MenuPointerEvent::Click(i.expect("the row")));
         frames(&mut app, 80);
-        assert_eq!(camera(&app).0, Some(View::Overview));
-        let (hint, drawn) = way_back(&app);
-        assert!(
-            hint.contains("Right click: list") && drawn,
-            "{hint}, {drawn}"
-        );
+        assert_eq!(camera(&app).0, Some(View::List(Shot::Bike)));
+        assert!(at_the_panel(&app));
         if by_button {
             app.world_mut()
                 .resource_mut::<WorkshopPointer>()
                 .0
-                .push(WorkshopPointerEvent::Back);
+                .push(WorkshopPointerEvent::Page(Target::Back));
         } else {
             button(&mut app, MouseButton::Right);
         }
@@ -420,8 +416,8 @@ fn every_row_works_on_every_device() {
             let v = view(&app);
             assert_eq!(v.items[v.focused], row, "{via:?}");
         }
-        // The workshop: the camera turns to the bikes, the list goes; its
-        // hints are the device's and say the way back, which brings both.
+        // The workshop: the camera turns to the bike, the workshop's panel
+        // comes for the list; the device's way back brings both back.
         if via == Via::Touch {
             for phase in [TouchPhase::Started, TouchPhase::Ended] {
                 app.world_mut().write_message(TouchInput {
@@ -437,11 +433,10 @@ fn every_row_works_on_every_device() {
         assert!(hand.pick(&mut app, "Workshop"));
         frames(&mut app, 80);
         assert_eq!(page(&app), None, "{via:?}");
-        assert_eq!(camera(&app).0, Some(View::Overview), "{via:?}");
-        let (hint, drawn) = way_back(&app);
+        assert_eq!(camera(&app).0, Some(View::List(Shot::Bike)), "{via:?}");
+        assert!(at_the_panel(&app), "{via:?}");
         match via {
             Via::Keys => {
-                assert!(hint.contains("Esc: list"), "{hint}");
                 app.world_mut()
                     .resource_mut::<ButtonInput<KeyCode>>()
                     .press(KeyCode::Escape);
@@ -451,16 +446,14 @@ fn every_row_works_on_every_device() {
                     .reset_all();
             }
             Via::Touch => {
-                assert!(drawn, "no ‹ Back: {hint}");
                 app.world_mut()
                     .resource_mut::<ocw_render::workshop::WorkshopPointer>()
                     .0
-                    .push(ocw_render::workshop::WorkshopPointerEvent::Back);
+                    .push(ocw_render::workshop::WorkshopPointerEvent::Page(
+                        ocw_render::workshop_page::Target::Back,
+                    ));
             }
-            _ => {
-                assert!(hint.contains("Ⓑ list"), "{hint}");
-                hand.back(&mut app);
-            }
+            _ => hand.back(&mut app),
         }
         frames(&mut app, 80);
         assert_eq!(page(&app), Some(Page::Room), "{via:?}: back in the list");
@@ -834,4 +827,71 @@ fn the_list_has_a_picture_for_every_row() {
     ];
     let pictures: HashSet<_> = rows.iter().map(|r| r.icon()).collect();
     assert_eq!(pictures.len(), rows.len());
+}
+
+/// The start room's workshop, *Rider* tab, *Name, height, weight*: the
+/// rider's own page; a new name keeps the panel, the garage and the hearts,
+/// Back is the *Rider* tab and only the next one the list.
+#[test]
+fn the_riders_own_page_leads_back_to_the_rider_tab_in_the_room() {
+    use ocw_render::workshop::{WorkshopPointer, WorkshopPointerEvent};
+    use ocw_render::workshop_page::Target;
+    let dir = temp("list-own-rider");
+    let mut app = app_with(&dir, &["--start-room"]);
+    to_the_list(&mut app);
+    run(&mut app, &["workshop open"]);
+    frames(&mut app, 80);
+    let press = |app: &mut App, t: Target| {
+        let mut p = app.world_mut().resource_mut::<WorkshopPointer>();
+        p.0.push(WorkshopPointerEvent::Page(t));
+        frames(app, 80);
+    };
+    press(&mut app, Target::Tab(2));
+    let panel = |app: &App| {
+        let p = app.world().resource::<WorkshopView>().page.clone();
+        p.map(|p| (p.tabs.1, p.title.clone()))
+    };
+    assert_eq!(panel(&app), Some((2, None)));
+    let own = {
+        let v = app.world().resource::<WorkshopView>();
+        let rows = &v.page.as_ref().unwrap().list;
+        rows.iter().position(|r| r.name == "Name, height, weight")
+    };
+    press(&mut app, Target::Row(own.expect("the row")));
+    assert_eq!(page(&app), Some(Page::Sub(Sub::OwnRider)));
+    let at = camera(&app).0;
+    assert!(at.is_some_and(|v| !v.at_wall()), "the camera stays: {at:?}");
+    let before = ocw_ui::profiles::local_rider(app.world()).name;
+    let mut hand = Driver::new(&mut app, Via::Keys);
+    assert!(hand.pick(&mut app, "Name"));
+    frames(&mut app, 80);
+    let after = ocw_ui::profiles::local_rider(app.world()).name;
+    assert_ne!(after, before);
+    assert_eq!(page(&app), Some(Page::Sub(Sub::OwnRider)), "still open");
+    {
+        let s = app.world().resource::<WorkshopState>();
+        let hearts = i64::from(ocw_core::hearts::START_HEARTS);
+        assert_eq!(s.wallet.balance(&after), hearts);
+        assert!(s.wallet.get(&before).is_none(), "the garage moved along");
+    }
+    run(&mut app, &["menu back"]);
+    frames(&mut app, 80);
+    assert_eq!(page(&app), None);
+    assert_eq!(panel(&app), Some((2, None)), "the Rider tab again");
+    press(&mut app, Target::Back);
+    assert_eq!(page(&app), Some(Page::Room));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `workshop.dress try-on` from the list shows the rider on the bike (its
+/// last step was lost at the wall).
+#[test]
+fn try_on_from_the_list_shows_the_rider_on_the_bike() {
+    let dir = temp("list-try-on");
+    let mut app = app_with(&dir, &["--start-room"]);
+    to_the_list(&mut app);
+    run(&mut app, &["workshop.dress try-on"]);
+    frames(&mut app, 80);
+    assert_eq!(camera(&app).0, Some(View::TryOn));
+    let _ = std::fs::remove_dir_all(&dir);
 }

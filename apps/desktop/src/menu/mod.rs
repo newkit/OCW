@@ -165,8 +165,7 @@ mod tests {
             Audio,
             Riders,
             Rider(0),
-            Workshop,
-            Bike(0),
+            OwnRider,
             WorldHome,
             Worlds,
             World(0),
@@ -261,13 +260,6 @@ mod tests {
             Calendar(ocw_client::menu::calendar::Cal::at((2026, 11, 16))),
             CalendarDates(ocw_client::menu::calendar::Cal::at((2026, 11, 16))),
             Season,
-            Character,
-            CharacterBody,
-            CharacterFace,
-            CharacterHair,
-            CharacterHairAge,
-            CharacterFacialHair,
-            CharacterMakeup,
             Traffic,
             TrafficMore,
             HeartRate,
@@ -293,35 +285,31 @@ mod tests {
             PlaceCard,
             PlaceRoutes,
         ]
-        .into_iter()
-        .chain(ocw_client::menu::character::Attr::ALL.map(CharacterPick))
-        .collect::<Vec<_>>();
+        .to_vec();
         for p in &all {
             match p {
-                Controls | Trainer | Strava | Display | Audio | Riders | Rider(_) | Workshop
-                | Bike(_) | WorldHome | Worlds | World(_) | WorldRoutes(_) | WorldParts(_)
-                | WorldInfo | WorldSun | WorldSources | WorldSource(_) | Weather | Routes
-                | Rides | GpxImport | GpxPreview | Workouts | Voice | VoiceDevices
-                | VoiceParticipants | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice
-                | EchoTest | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir
-                | WeatherReal | RidingAids | Bots | Folders | FilesMove | FilesMigrate
-                | Graphics | ViewDistance | WorldDetail | Photographer | Performance | Vr
-                | NaviScreens | NaviList | NaviScreen(_) | NaviFields(_) | NaviPick(..)
-                | NaviPickGroup(..) | NaviReset | RiderList | UnicornControls | UnicornFlight
-                | TouchHand | Bindings | BindGroup(_) | BindReset | Accessibility | Camera
-                | Hud | History | HistoryRides | HistoryRide(_) | HistoryClimbs(_)
-                | HistoryRideFile(_) | HistoryWeeks | HistoryMonths | HistoryBests
-                | HistoryWaiting | StravaWaiting | EventRules | Account | TrustedKeys
-                | TrustedKey(_) | Join | HostWorld | HostRoute | HostTime | HostWeather
-                | HostOptions | HostSummary | HostLink | HostGpx | Devices | Steering
-                | DeviceSearch | Device(_) | Bridge | Ant | AntDriver | AntAccess | Calendar(_)
-                | CalendarDates(_) | Season | Character | CharacterBody | CharacterFace
-                | CharacterHair | CharacterHairAge | CharacterFacialHair | CharacterMakeup
-                | CharacterPick(_) | Traffic | TrafficMore | HeartRate | HeartRateScan
-                | HeartRateSensor(_) | Regions | RegionLevel(_) | RegionReady | RegionDownloads
-                | RegionDownload(_) | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo
-                | OfflineArea | OpenRooms | OpenRoom(_) | PlannedRides | PlannedDays
-                | PlannedDay(_) | PlannedRide(_) | PlacesMore | PlaceCard | PlaceRoutes => {}
+                Controls | Trainer | Strava | Display | Audio | Riders | Rider(_) | OwnRider
+                | WorldHome | Worlds | World(_) | WorldRoutes(_) | WorldParts(_) | WorldInfo
+                | WorldSun | WorldSources | WorldSource(_) | Weather | Routes | Rides
+                | GpxImport | GpxPreview | Workouts | Voice | VoiceDevices | VoiceParticipants
+                | VoiceRider(_) | VoiceBlocked | VoiceSelect | AudioVoice | EchoTest
+                | TimeMachine | WeatherPresets | WeatherCustom | WeatherAir | WeatherReal
+                | RidingAids | Bots | Folders | FilesMove | FilesMigrate | Graphics
+                | ViewDistance | WorldDetail | Photographer | Performance | Vr | NaviScreens
+                | NaviList | NaviScreen(_) | NaviFields(_) | NaviPick(..) | NaviPickGroup(..)
+                | NaviReset | RiderList | UnicornControls | UnicornFlight | TouchHand
+                | Bindings | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
+                | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
+                | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting
+                | EventRules | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld
+                | HostRoute | HostTime | HostWeather | HostOptions | HostSummary | HostLink
+                | HostGpx | Devices | Steering | DeviceSearch | Device(_) | Bridge | Ant
+                | AntDriver | AntAccess | Calendar(_) | CalendarDates(_) | Season | Traffic
+                | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) | Regions
+                | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_)
+                | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo | OfflineArea
+                | OpenRooms | OpenRoom(_) | PlannedRides | PlannedDays | PlannedDay(_)
+                | PlannedRide(_) | PlacesMore | PlaceCard | PlaceRoutes => {}
             }
         }
         all
@@ -380,10 +368,6 @@ mod tests {
                 Page::Sub(settings_pages::Page::WeatherPresets) => {
                     Some(crate::weather::grid(&weather))
                 }
-                // The character editor's tiles (spec §14 Phase 4, 4N).
-                Page::Sub(settings_pages::Page::CharacterPick(a)) => Some(
-                    ocw_client::menu::character::grid(a, &ocw_client::riders::Rider::default()),
-                ),
                 _ => None,
             };
             // The calendar (spec §14 Phase 9 S9a): its days and buttons, the
@@ -437,15 +421,6 @@ mod tests {
                         .iter()
                         .map(model::row_label)
                         .chain(["Back".to_owned()])
-                        .collect()
-                }
-                // The character editor's pages (side panel): their own
-                // rows, as the menu labels them (spec §14 Phase 4, 4N).
-                Page::Sub(p) if ocw_client::menu::character::is_editor_page(p) => {
-                    ocw_client::menu::character::rows(p, &ocw_client::riders::Rider::default())
-                        .iter()
-                        .map(model::row_label)
-                        .chain(["Back".to_string()])
                         .collect()
                 }
                 // A full page of a paged list: rows, Previous, Next, Back.
@@ -554,15 +529,6 @@ mod tests {
                     Page::Sub(settings_pages::Page::BindGroup(_)) => {
                         "Conflict: V: Camera reset and Video recording; L: Camera reset and unicorn mode's flight keys".into()
                     }
-                    // The focused tile's name (the longest) under the
-                    // pictures (spec §14 Phase 4, 4N).
-                    Page::Sub(settings_pages::Page::CharacterPick(a)) => {
-                        let r = ocw_client::riders::Rider::default();
-                        (0..40)
-                            .map(|f| ocw_client::menu::character::status(a, &r, f))
-                            .max_by_key(|s| s.len())
-                            .unwrap_or_default()
-                    }
                     Page::Sub(settings_pages::Page::Calendar(_)) => "Read only, set by the organizer · Wed 30 Sep 2026: sunrise 07:22 · sunset 19:14 · day 11 h 52 min · beech in autumn colours · snow line 2,750 m · first quarter".into(),
                     Page::LoadingRide => "Santa Cruz de Tenerife, over the Anaga ridge to Chamorga and back: waiting for the cancelled ride to stop loading".into(),
                     _ => String::new(),
@@ -578,6 +544,7 @@ mod tests {
                 focused: 0,
                 // (The open rooms' pages: `open_rooms_tests`.)
                 companion: None,
+                side: false,
                 things: Vec::new(),
                 spots: Vec::new(),
                 hint: hint(page, 2, 3),
@@ -615,7 +582,6 @@ mod tests {
                     )
                 ),
                 calendar: calendar.map(|c| c.0),
-                side: matches!(page, Page::Sub(p) if ocw_client::menu::character::is_editor_page(p)),
                 scope: page == Page::Sub(settings_pages::Page::EchoTest),
                 // World → Regions beside the globe (spec 4.7.4): the
                 // normal width, docked right.

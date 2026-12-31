@@ -157,7 +157,14 @@ impl Plugin for ConsoleCorePlugin {
             .init_resource::<crate::camera::CameraLens>()
             .init_resource::<CameraTilt>()
             .init_resource::<crate::drone_camera::DroneCamera>()
-            .add_systems(Update, (run_tab_request, run_pending_commands).chain());
+            .add_systems(
+                Update,
+                (
+                    run_tab_request,
+                    run_pending_commands.in_set(RunConsoleLines),
+                )
+                    .chain(),
+            );
         register_builtin_commands(app);
     }
 }
@@ -288,6 +295,11 @@ impl ConsoleState {
         self.pending.push_back(line.into());
     }
 
+    /// No line waits to run.
+    pub fn is_idle(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     /// Appends a line to the console output (also logged).
     pub fn print(&mut self, line: impl Into<String>) {
         let line = line.into();
@@ -411,6 +423,10 @@ pub fn split_line(line: &str) -> Vec<String> {
     }
     words
 }
+
+/// The queued lines run here; what queues before it runs in the same frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RunConsoleLines;
 
 fn run_pending_commands(world: &mut World) {
     while let Some(line) = world.resource_mut::<ConsoleState>().pending.pop_front() {

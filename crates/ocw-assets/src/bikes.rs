@@ -221,10 +221,13 @@ pub const VARIANTS: &[Variant] = &[
     var("tyre-road-25-tt", "tyres", &[R, T]),
     var("tyre-gravel-40", "tyres", &[G]),
     var("tyre-mtb-xc", "tyres", &[M]),
+    var("groupset-mech-11", "groupset", &[R, T]),
     var("groupset-mech", "groupset", &[R, T]),
     var("groupset-electronic", "groupset", &[R, T]),
+    var("groupset-electronic-race", "groupset", &[R, T]),
     var("groupset-electronic-top", "groupset", &[R, T]),
     var("groupset-gravel-electronic", "groupset", &[G]),
+    var("groupset-gravel-top", "groupset", &[G]),
     var("groupset-mtb", "groupset", &[M]),
     var("groupset-mtb-electronic", "groupset", &[M]),
     var("crank-power", "crankset", &[R, T, G]),
@@ -288,6 +291,39 @@ enum Pedals {
     Spd,
 }
 
+/// The finish of a gear set's cranks: each set has its own look, so that
+/// two of them are never the same picture (spec 14 Phase 4, 4T stage 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Cranks {
+    #[default]
+    Black,
+    /// Grey anodised.
+    Grey,
+    /// Bright polished aluminium.
+    Silver,
+}
+
+impl Kit {
+    /// The slots of the crank arms, of their spider and of the rings.
+    fn crank_slots(&self, folding: bool) -> [&'static str; 3] {
+        let own = match self.cranks {
+            _ if folding => "metal",
+            Cranks::Black => "component",
+            Cranks::Grey => "alloy",
+            Cranks::Silver => "metal",
+        };
+        [
+            if self.carbon_cranks { "carbon" } else { own },
+            if folding { "component" } else { own },
+            if self.black_rings {
+                "component"
+            } else {
+                "metal"
+            },
+        ]
+    }
+}
+
 /// The extras of a build beyond its [`Design`] (the default: stock).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Kit {
@@ -296,6 +332,10 @@ struct Kit {
     /// Electronic shifting: battery and a bigger derailleur motor.
     electronic: bool,
     carbon_cranks: bool,
+    /// What the cranks and their spider are of, where not in carbon.
+    cranks: Cranks,
+    /// Black chainrings (the top gear sets).
+    black_rings: bool,
     /// A power-meter spider on the crank.
     power: bool,
     cockpit: Cockpit,
@@ -331,6 +371,8 @@ impl Default for Kit {
             cables: false,
             electronic: false,
             carbon_cranks: false,
+            cranks: Cranks::Black,
+            black_rings: false,
             power: false,
             cockpit: Cockpit::Stock,
             tape: 1.0,
@@ -439,16 +481,24 @@ fn configure(profile: ProfileId, variants: &[&str]) -> (Design, Kit) {
             }
             "tyre-gravel-40" => (d.tyre, d.knobs, d.skinwall) = (0.04, 0.06, true),
             "tyre-mtb-xc" => (d.tyre, d.knobs, d.skinwall) = (0.057, 0.18, false),
-            "groupset-mech" | "groupset-mtb" => {
+            "groupset-mech-11" | "groupset-mech" | "groupset-mtb" => {
                 k.cables = true;
                 k.electronic = false;
+                k.cranks = match v.id {
+                    "groupset-mech-11" => Cranks::Silver,
+                    "groupset-mech" => Cranks::Grey,
+                    _ => Cranks::Black,
+                };
             }
-            "groupset-electronic" | "groupset-gravel-electronic" | "groupset-mtb-electronic" => {
+            "groupset-electronic" | "groupset-gravel-electronic" => k.electronic = true,
+            "groupset-electronic-race" => {
                 k.electronic = true;
+                k.black_rings = true;
             }
-            "groupset-electronic-top" => {
+            "groupset-electronic-top" | "groupset-gravel-top" | "groupset-mtb-electronic" => {
                 k.electronic = true;
                 k.carbon_cranks = true;
+                k.black_rings = true;
             }
             "crank-power" => k.power = true,
             "cockpit-carbon" => k.cockpit = Cockpit::Carbon,
@@ -480,6 +530,11 @@ fn configure(profile: ProfileId, variants: &[&str]) -> (Design, Kit) {
         k.livery = false;
     }
     (d, k)
+}
+
+/// The dimensions of the wheel the chosen parts put on the bike.
+pub fn wheel_measures(profile: ProfileId, variants: &[&str]) -> wheel::Measures {
+    wheel::Measures::new(&configure(profile, variants).0)
 }
 
 /// The design of a profile's bike.
@@ -1906,7 +1961,7 @@ pub fn build_with(
         8,
         true,
     );
-    drivetrain::group_rings(&mut p, &d, &f);
+    drivetrain::group_rings(&mut p, &d, &kit, &f);
     if kit.power {
         // A power-meter spider between the rings and the arm.
         p.slot("carbon").annulus(
@@ -1923,14 +1978,8 @@ pub fn build_with(
             Quat::IDENTITY,
         );
     }
-    let arm = if kit.carbon_cranks {
-        "carbon"
-    } else if d.folding {
-        "metal"
-    } else {
-        "component"
-    };
-    if d.folding {
+    let [arm, ..] = kit.crank_slots(d.folding);
+    if arm == "metal" {
         p.pen(Finish::Polished);
     }
     for side in [1.0f32, -1.0] {
@@ -2191,6 +2240,89 @@ async fn close_in_steps(
     let mut p = Parts::new();
     saddle_parts(&mut p, &d, &kit, &f, &shape, Level::Close);
     hang(&mut m, saddle, p);
+    m
+}
+
+/// A part of a bike on its own, for the workshop's small pictures
+/// ([`build_piece`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Piece {
+    /// The front wheel, and the rear one where that is a disc.
+    Wheels,
+    /// The cranks with their rings, the cassette and the rear derailleur.
+    Gears,
+    /// The cranks with their rings.
+    Crank,
+    /// The bar with its levers and tape, on its stem.
+    Bar,
+    /// The saddle on its post.
+    Saddle,
+    /// The drive side's pedal.
+    Pedal,
+}
+
+/// Only `piece` of [`build_close`]'s bike, at the close level, its meshes
+/// on the rig's nodes ([`WHEEL_FRONT`], [`CRANK`], …; the derailleur and the
+/// stem on [`ROOT`]): a small part of the whole bike's work.
+pub fn build_piece(
+    profile: ProfileId,
+    rider_model: &Model,
+    variants: &[&str],
+    piece: Piece,
+) -> Model {
+    let rig = RiderRig::from_model(rider_model).expect("rider rig");
+    let (d, kit) = configure(profile, variants);
+    let f = Frame::new(&design(profile), &rig);
+    let mut m = Model::default();
+    let root = m.add(Node::new(ROOT, None, Vec3::ZERO));
+    let shape = frame::FrameShape::new(frame::lines(profile, kit.newkit_frame), &d, &f);
+    let put = |m: &mut Model, name: &str, at: Vec3, p: Parts| {
+        let n = m.add(Node::new(name, Some(root), at));
+        p.attach(m, n);
+    };
+    let mut p = Parts::new();
+    match piece {
+        Piece::Wheels => {
+            wheel::build(&mut p, &d, &kit, d.front, f.front_hub, false, Level::Close);
+            put(&mut m, WHEEL_FRONT, f.front_hub, p);
+            if d.rear == Wheel::Disc {
+                let mut p = Parts::new();
+                wheel::build(&mut p, &d, &kit, d.rear, f.rear_hub, true, Level::Close);
+                put(&mut m, WHEEL_REAR, f.rear_hub, p);
+            }
+        }
+        Piece::Gears | Piece::Crank => {
+            drivetrain::crank(&mut p, &d, &kit, &f);
+            put(&mut m, CRANK, f.bb, p);
+            if piece == Piece::Gears {
+                let mut p = Parts::new();
+                wheel::cogs_alone(&mut p, &d, f.rear_hub);
+                put(&mut m, WHEEL_REAR, f.rear_hub, p);
+                if let Some(r) = derailleur::derailleur(&d, &f) {
+                    let mut p = Parts::new();
+                    let way = drivetrain::chain(&d, &f);
+                    derailleur::rear(&mut p, &kit, &f, &shape, &r, &way);
+                    p.attach(&mut m, root);
+                }
+            }
+        }
+        Piece::Bar => {
+            cockpit::build(&mut p, &d, &kit, &f, &shape);
+            put(&mut m, HANDLEBAR, f.bar_clamp, p);
+            let mut p = Parts::new();
+            cockpit::stem(&mut p, &d, &kit, &f, &shape);
+            p.attach(&mut m, root);
+        }
+        Piece::Saddle => {
+            saddle_parts(&mut p, &d, &kit, &f, &shape, Level::Close);
+            put(&mut m, SADDLE, f.saddle, p);
+        }
+        Piece::Pedal => {
+            let at = pedal_at(&d, 1);
+            small::pedal(&mut p, &d, &kit, f.bb + at, 1.0);
+            put(&mut m, PEDAL[1], f.bb + at, p);
+        }
+    }
     m
 }
 

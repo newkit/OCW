@@ -42,6 +42,10 @@ pub mod host;
 pub mod input;
 pub mod model;
 pub mod nav;
+pub mod order;
+#[cfg(test)]
+mod order_tests;
+pub mod pages;
 pub mod picker;
 pub mod wallet;
 
@@ -54,17 +58,17 @@ use ocw_assets::parts::{Catalogue, Slot};
 use ocw_core::{ProfileId, Rgb, RiderLook};
 use ocw_render::console::{ConsoleAppExt, ConsoleCommand, ConsoleState, Permission};
 use ocw_render::menu::InputContext;
-use ocw_render::thumbs::{PartThumb, ThumbKey};
 use ocw_render::workshop::{
-    BikeModels, BikeView, DialogView, HotspotView, NumberKey, PickerRowView, PickerView, RiderShow,
-    TilesView, WorkshopCorePlugin, WorkshopPointer, WorkshopPointerEvent, WorkshopView,
-    bike_corners, bike_pose,
+    BikeModels, BikeView, PartView, RiderShow, WorkshopCorePlugin, WorkshopPointer,
+    WorkshopPointerEvent, WorkshopView, bike_corners, bike_pose,
 };
+use ocw_render::workshop_page::Target;
 use wallet::shown as hearts;
 
 use crate::profiles::RiderProfiles;
 pub use host::{ActAnswer, WorkshopHost, WorkshopUpdate, host};
-use input::{Act, ActiveInput, Gestures, HintCtx, MouseState, Pad, StickLatch, Touch};
+
+use input::{Act, ActiveInput, Gestures, MouseState, Pad, StickLatch, Touch};
 use model::{Ctx, Out, Workshop};
 use ocw_account_api::workshop::Action;
 use wallet::{AccountView, Garage, Wallet};
@@ -77,18 +81,64 @@ pub struct PageNavigation(pub Option<String>);
 
 pub struct WorkshopPlugin;
 
+/// What the box of the open page says after a change (4T), and how a
+/// purchase is taken back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offer {
+    pub said: String,
+    undo: Option<wallet::Undo>,
+    /// It did not happen: this is why.
+    refused: bool,
+}
+
+impl Offer {
+    fn said(said: impl Into<String>) -> Self {
+        Self {
+            said: said.into(),
+            undo: None,
+            refused: false,
+        }
+    }
+
+    fn done(&self) -> Option<(&str, bool)> {
+        (!self.refused).then_some((self.said.as_str(), self.undo.is_some()))
+    }
+
+    fn refusal(&self) -> Option<&str> {
+        self.refused.then_some(self.said.as_str())
+    }
+}
+
 /// A pointer that left a row is "away" after this long (s).
 pub const LEAVE_DELAY_S: f64 = 0.15;
+
+/// After a press on a button that pays or asks the pointer's next one counts
+/// only after this long (s): *Undo*, the question's *Yes* or the next repair
+/// takes its place, and a double click is one decision.
+pub const DOUBLE_PRESS_S: f64 = 0.4;
+
+/// After a press put something else in the panel's place (a page for the
+/// list, another tab, the room) the pointer's next one within
+/// [`DOUBLE_PRESS_S`] and this near (px) is the same double tap: it does not
+/// press what lies there now.
+pub const DOUBLE_PRESS_PX: f32 = 40.0;
 
 /// The workshop's state in the app.
 #[derive(Resource)]
 pub struct WorkshopState {
     pub wallet: Wallet,
     pub scene: Option<Workshop>,
+    /// What the last purchase, sale or repair did (4T), until the page is
+    /// left.
+    offer: Option<Offer>,
+    shown_access: Option<order::Access>,
     /// Actions from the console command `workshop`, applied next frame
     /// (public for the apps' tests).
     #[doc(hidden)]
     pub queued: Vec<Act>,
+    /// `workshop.page --choose`: pressed one after the other, once each is
+    /// on the page.
+    wanted: std::collections::VecDeque<String>,
     mouse: MouseState,
     latch: StickLatch,
     gestures: Gestures,
@@ -98,6 +148,16 @@ pub struct WorkshopState {
     /// after [`LEAVE_DELAY_S`] unless it is over another row by then (the
     /// gap between two tiles is no leaving).
     leave_at: Option<f64>,
+    /// The pointer pressed *Buy*, *Sell*, *Yes* or a repair then
+    /// ([`DOUBLE_PRESS_S`]).
+    box_at: Option<f64>,
+    /// Where the pointer or the finger was last.
+    pointer_at: Option<Vec2>,
+    /// When and where a press put something else in the panel's place
+    /// ([`DOUBLE_PRESS_PX`]).
+    replaced: Option<(f64, Vec2)>,
+    /// The menu lay over the workshop in the last frame.
+    under_menu: bool,
     /// ← / → held on the race number.
     hold: input::HoldRepeat,
     /// Hearts of this session already booked, and the session they belong to.
@@ -127,11 +187,13 @@ pub struct WorkshopState {
     /// Signed in, the account's workshop not known yet: "connecting".
     pub connecting: bool,
     /// The page has the way back (the browser's `?open=` from the account
-    /// page): no ‹ Back of the scene's own ([`model::Workshop::page_back`]).
+    /// page): the list has no ‹ Back ([`model::Workshop::page_back`]).
     pub page_back: bool,
     /// The scene is the start room (spec 3.2.8): it opens at the wall with
-    /// the list, and Back from the workshop's overview leads to the list.
+    /// the list, and Back from the workshop leads to the list.
     pub room: bool,
+    /// The tab open last: the workshop opens there again.
+    pub last_tab: order::Tab,
     /// The start room's list is wanted ([`crate::room`] opens it once the
     /// camera is there).
     pub to_list: bool,
@@ -141,8 +203,15 @@ pub struct WorkshopState {
     /// Account actions sent and not answered: id → apply the bike after.
     pending: std::collections::BTreeMap<u64, bool>,
     /// Those of them that pay or give back hearts: until they are answered
-    /// no other purchase is offered, and the same one is never sent twice.
+    /// the pages offer no other one, and the same one is never sent twice.
     paying: std::collections::BTreeMap<u64, Action>,
+    /// Those that put a bike on the stand.
+    selecting: std::collections::BTreeSet<u64>,
+    /// The stand may show another bike than the garage's active one
+    /// ([`follow_active`]).
+    stand_wrong: bool,
+    /// The active bike as last seen (its id).
+    active_seen: Option<String>,
     next_action: u64,
     /// The ride's damage for the account, sent when it answers (the
     /// newest replaces an unsent one).
@@ -159,13 +228,20 @@ impl WorkshopState {
         Self {
             wallet,
             scene: None,
+            offer: None,
+            shown_access: None,
             queued: Vec::new(),
+            wanted: std::collections::VecDeque::new(),
             mouse: MouseState::default(),
             latch: StickLatch::default(),
             gestures: Gestures::default(),
             active: ActiveInput::Keyboard,
             last_touch_s: f64::NEG_INFINITY,
             leave_at: None,
+            box_at: None,
+            pointer_at: None,
+            replaced: None,
+            under_menu: false,
             hold: input::HoldRepeat::default(),
             credited: 0,
             session: f64::NAN,
@@ -182,10 +258,14 @@ impl WorkshopState {
             connecting: false,
             page_back: false,
             room: false,
+            last_tab: order::Tab::Bike,
             to_list: false,
             hold_flight: false,
             pending: std::collections::BTreeMap::new(),
             paying: std::collections::BTreeMap::new(),
+            selecting: std::collections::BTreeSet::new(),
+            stand_wrong: false,
+            active_seen: None,
             next_action: 0,
             damage_report: None,
             quiet: std::collections::BTreeSet::new(),
@@ -278,9 +358,24 @@ pub fn keeps_damage(capture: bool, no_hearts: bool) -> bool {
     !capture && !no_hearts
 }
 
+/// The same phone budget for the workshop in a ride and in its own page.
+/// The renderer already uses this limit on WebGL 2, including on desktops.
+fn picture_budget(
+    quality: Option<Res<crate::quality::QualityContext>>,
+    thumbs: Option<ResMut<ocw_render::thumbs::Thumbnails>>,
+) {
+    if let Some(q) = quality
+        && (q.device.ios || q.device.handheld())
+        && let Some(mut thumbs) = thumbs
+    {
+        thumbs.cache.set_cap(ocw_render::thumbs::CACHE_SIZE_GL);
+    }
+}
+
 impl Plugin for WorkshopPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PageNavigation>();
+        app.init_resource::<PageNavigation>()
+            .add_systems(Startup, picture_budget);
         if !app.is_plugin_added::<WorkshopCorePlugin>() {
             app.add_plugins(WorkshopCorePlugin);
         }
@@ -342,6 +437,7 @@ impl Plugin for WorkshopPlugin {
                     crate::room::keep_open,
                     read_ride,
                     follow_account,
+                    note_signed_out,
                     earn_hearts,
                     keep_damage,
                     workshop_input,
@@ -353,12 +449,14 @@ impl Plugin for WorkshopPlugin {
                     .before(ocw_render::workshop::WorkshopDrawSet),
             );
         register_commands(app);
+        crate::rider_commands::register_own(app);
         register_apply(app);
     }
 }
 
 /// Console lines of the scene's actions (scripts, scenes, tests).
-const ACTIONS: [&str; 24] = [
+const ACTIONS: [&str; 25] = [
+    "room",
     "photos",
     "station",
     "bench",
@@ -385,6 +483,79 @@ const ACTIONS: [&str; 24] = [
     "ride",
 ];
 
+/// The open panel says `offer` – the page's box, the list above its rows –;
+/// without a panel the room does (`in_room`), but never the start room's
+/// wall.
+fn tell(world: &mut World, offer: Offer, in_room: bool) {
+    let mut s = world.resource_mut::<WorkshopState>();
+    let Some(w) = &mut s.scene else { return };
+    if w.page.is_some() {
+        s.offer = Some(offer);
+    } else if in_room && !w.view().at_wall() {
+        w.caption = Some(offer.said);
+    }
+}
+
+/// What a change did, in the open page's box ("Sold for …").
+fn say_on_page(world: &mut World, said: &str, in_room: bool) {
+    let training = world.resource::<WorkshopState>().wallet.training;
+    // (Training mode knows no hearts.)
+    let said = if training {
+        let l = said.split(" for ").next().unwrap_or(said);
+        l.replacen("sold", "removed", 1)
+    } else {
+        said.replacen("; balance ", ", you have ", 1)
+    };
+    let mut c = said.chars();
+    let said = c
+        .next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect());
+    tell(world, Offer::said(said), in_room);
+}
+
+/// Why a change did not happen, in the open page's box.
+fn refuse_on_page(world: &mut World, why: &str, in_room: bool) {
+    let offer = Offer {
+        refused: true,
+        // (Without an answer nobody knows.)
+        ..Offer::said(if why == ocw_account_api::once::NO_ANSWER {
+            why.into()
+        } else {
+            format!("Not done: {why}")
+        })
+    };
+    tell(world, offer, in_room);
+}
+
+/// The rows by their names on the console ("saddle-pedals", "saddle"); a
+/// part's name opens the page it is on, at its choices ("tyres").
+fn row_named(name: &str) -> Option<(order::RowId, Option<order::GroupId>)> {
+    rows_all()
+        .find(|r| picker::slug(r.name()) == name || format!("{r:?}").to_lowercase() == name)
+        .map(|r| (r, None))
+        .or_else(|| {
+            let (row, group) = pages::row_of_part(ocw_assets::parts::Slot::parse(name)?);
+            Some((row, Some(group)))
+        })
+}
+
+fn rows_all() -> impl Iterator<Item = order::RowId> {
+    order::Tab::ALL
+        .into_iter()
+        .flat_map(|t| t.rows(order::Answers::default()).iter().copied())
+        .filter(|r| r.opens().is_none())
+}
+
+fn page_names() -> Vec<String> {
+    let tabs = order::Tab::ALL.into_iter().map(|t| t.name().to_lowercase());
+    rows_all()
+        .flat_map(|r| [picker::slug(r.name()), format!("{r:?}").to_lowercase()])
+        .chain(tabs)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 fn register_commands(app: &mut App) {
     app.console_command(ConsoleCommand::new(
         Permission::User,
@@ -397,12 +568,12 @@ fn register_commands(app: &mut App) {
             )
             .arg(
                 Arg::new("amount")
-                    .help("orbit: degrees to turn; zoom: steps closer (negative: away); press: the open list's row (0 the first); digit: 0 to 9 for the race number")
+                    .help("orbit: degrees to turn; zoom: steps closer (negative: away); press: the open page's choice (0 the first); digit: 0 to 9 for the race number")
                     .allow_negative_numbers(true)
                     .value_parser(clap::value_parser!(f32)),
             ),
         |world, m| {
-            locked(world)?;
+            // (Looking is for everyone; what changes something asks.)
             let action = m.get_one::<String>("action").map_or("open", String::as_str);
             match action {
                 "open" => open(world),
@@ -412,9 +583,9 @@ fn register_commands(app: &mut App) {
                         return Err("the workshop is not open".into());
                     }
                     s.queued.push(Act::BackButton);
-                    // Back until it leaves (at most picker, stand, overview).
-                    s.queued
-                        .extend([Act::Back, Act::Back, Act::Back, Act::Back]);
+                    // Back until it leaves (at most the room, a question, the
+                    // keys, the page, the list).
+                    s.queued.extend([Act::Back; 5]);
                     Ok(String::new())
                 }
                 a => {
@@ -427,43 +598,36 @@ fn register_commands(app: &mut App) {
                         "back" => Act::Back,
                         "slot-next" => Act::SlotNext,
                         "slot-prev" => Act::SlotPrev,
-                        "compare" => Act::Compare,
+                        // (Two parts are compared one after the other, 4T.)
+                        "compare" => return Ok(String::new()),
                         "action" => Act::Action,
                         // A press on the open list's row / a digit typed
                         // (scripts).
-                        "press" => Act::RowClick(
+                        "press" => Act::PressNth(
                             m.get_one::<f32>("amount").copied().unwrap_or(0.0) as usize
                         ),
                         "digit" => Act::Digit(
                             (m.get_one::<f32>("amount").copied().unwrap_or(0.0) as u8).min(9),
                         ),
                         "reset" => Act::ResetView,
-                        "bench" => Act::Catalogue { plus: false },
-                        "plus" => Act::Catalogue { plus: true },
-                        // The stations by number (1 overview, 2 wall, 3 stand,
-                        // 4 bench, 5 mirror: the keys 1 – 5; scripts).
-                        "station" => Act::Station(
-                            (m.get_one::<f32>("amount").copied().unwrap_or(1.0) as usize)
-                                .clamp(1, 5)
-                                - 1,
-                        ),
+                        // The stations of the old room (1 overview, 2 wall,
+                        // 3 stand, 4 bench, 5 mirror) and its corners by
+                        // name: where what was there is now (scripts).
+                        "bench" | "plus" => Act::Catalogue,
+                        "station" => match m.get_one::<f32>("amount").map_or(1, |n| *n as i32) {
+                            ..=2 => Act::Room,
+                            3 => Act::OpenTab(order::Tab::Bike),
+                            4 => Act::Catalogue,
+                            _ => Act::OpenTab(order::Tab::Clothes),
+                        },
+                        "mirror" | "dressing" => Act::OpenTab(order::Tab::Clothes),
+                        "room" => Act::Room,
                         "zoom" => {
                             Act::Zoom(m.get_one::<f32>("amount").copied().unwrap_or(3.0))
                         }
                         "photos" => Act::PhotoWall,
-                        // The stand's and the room's "Dressing room ›".
-                        "dressing" => Act::ToDressing,
                         // The garage door's "Go Ride! 🚴🏻".
                         "ride" => Act::GoRide,
-                        "mirror" => {
-                            // Straight to the character editor (scripts).
-                            let mut s = world.resource_mut::<WorkshopState>();
-                            if s.scene.is_none() {
-                                return Err("the workshop is not open (workshop open)".into());
-                            }
-                            s.queued.extend([Act::Station(4), Act::Confirm]);
-                            return Ok(String::new());
-                        }
                         _ => {
                             let deg = m.get_one::<f32>("amount").copied().unwrap_or(30.0);
                             Act::Orbit(Vec2::new(deg.to_radians(), 0.0), 0.0)
@@ -482,20 +646,22 @@ fn register_commands(app: &mut App) {
     .console_command(ConsoleCommand::new(
         Permission::User,
         Command::new("workshop.dress")
-            .about("The dressing room: open a tab (character, head, face, torso, hands, legs, feet, try-on) and one of its slots (e.g. jersey, jersey-designs, socks, glasses); opens the workshop and goes to the mirror first; no tab: what is open")
+            .about("The dressing room's old names: opens what is there now – a tab (character, head, face, torso, hands, legs, feet, try-on) and one of its slots (e.g. jersey, jersey-designs, socks, glasses); opens the workshop first; no tab: what is open")
             .arg(Arg::new("tab"))
             .arg(Arg::new("slot")),
         |world, m| {
-            locked(world)?;
             let Some(tab) = m.get_one::<String>("tab").map(String::as_str) else {
                 let s = world.resource::<WorkshopState>();
                 return Ok(match &s.scene {
-                    Some(w) if matches!(w.view(), camera::View::Dress { .. }) => format!(
-                        "dressing room: {} – {}{}",
-                        w.dress.section().name(),
-                        w.dress.slot().name(),
-                        if w.picker.is_some() { " (open)" } else { "" }
-                    ),
+                    Some(w) if w.dressing() => {
+                        match w.page.as_ref().map(|o| (o.tab.name(), o.row)) {
+                            Some((_, Some(row))) => {
+                                format!("dressing room: {} (open)", row.name())
+                            }
+                            Some((tab, None)) => format!("dressing room: {tab}"),
+                            None => "dressing room: on the bike".into(),
+                        }
+                    }
                     _ => "the dressing room is not open".into(),
                 });
             };
@@ -507,14 +673,10 @@ fn register_commands(app: &mut App) {
                         .join(", ")
                 )
             })?;
-            let i = picker::Section::ALL
-                .iter()
-                .position(|s| *s == section)
-                .unwrap_or(0);
             let slot = match m.get_one::<String>("slot") {
                 Some(name) => {
                     let s = picker::MirrorSlot::parse(name)
-                        .and_then(|s| section.slots().iter().position(|x| *x == s));
+                        .filter(|s| section.slots().contains(s));
                     Some(s.ok_or_else(|| {
                         format!(
                             "no slot {name:?} in {}: {}",
@@ -534,21 +696,18 @@ fn register_commands(app: &mut App) {
                 open(world)?;
             }
             let mut s = world.resource_mut::<WorkshopState>();
-            let dressing = s.scene.as_ref().is_some_and(|w| {
-                matches!(w.view(), camera::View::Dress { .. })
-            });
-            if !dressing {
-                s.queued.extend([Act::Station(4), Act::Confirm]);
-            }
-            s.queued.push(Act::Section(i));
-            if let Some(j) = slot {
-                s.queued.push(Act::Tab(j));
-            }
-            Ok(format!(
-                "dressing room: {}{}",
-                section.name(),
-                slot.map_or_else(String::new, |j| format!(" – {}", section.slots()[j].name()))
-            ))
+            let slot = slot.or_else(|| section.slots().first().copied());
+            let Some(slot) = slot.filter(|s| *s != picker::MirrorSlot::TryOn) else {
+                // The rider on the stand's bike.
+                s.queued.extend([
+                    Act::OpenTab(order::Tab::Clothes),
+                    Act::Press(Target::OnBike),
+                ]);
+                return Ok("dressing room: on the bike".into());
+            };
+            let (row, group) = pages::row_of_slot(slot);
+            s.queued.push(Act::OpenRow(row, Some(group)));
+            Ok(format!("dressing room: {} – {}", row.name(), slot.name()))
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -694,6 +853,48 @@ fn register_commands(app: &mut App) {
     ))
     .console_command(ConsoleCommand::new(
         Permission::User,
+        Command::new("workshop.page")
+            .about("Open a page of the workshop (e.g. wheels, jersey, hair, my-bikes) or a tab's list (bike, clothes, rider); --choose presses one of its choices, --more unfolds the rest")
+            .arg(Arg::new("page").required(true))
+            .arg(
+                Arg::new("choose")
+                    .long("choose")
+                    .action(ArgAction::Append)
+                    .help("a part's id, a name on the page, or yes / no / undo / sell / value / list"),
+            )
+            .arg(
+                Arg::new("more")
+                    .long("more")
+                    .action(ArgAction::SetTrue),
+            ),
+        |world, m| {
+            let name = m.get_one::<String>("page").expect("required");
+            if world.resource::<WorkshopState>().scene.is_none() {
+                open_scene(world, false)?;
+            }
+            let mut s = world.resource_mut::<WorkshopState>();
+            let tab = order::Tab::ALL
+                .into_iter()
+                .find(|t| t.name().to_lowercase() == *name);
+            s.queued.push(match tab {
+                Some(t) => Act::OpenTab(t),
+                None => {
+                    let (row, group) = row_named(name)
+                        .ok_or_else(|| format!("no page {name}: {}", page_names().join(", ")))?;
+                    Act::OpenRow(row, group)
+                }
+            });
+            if m.get_flag("more") {
+                s.queued.push(Act::Press(Target::More));
+            }
+            for c in m.get_many::<String>("choose").into_iter().flatten() {
+                s.wanted.push_back(c.to_lowercase());
+            }
+            Ok(String::new())
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
         Command::new("workshop.parts")
             .about("The catalogue's parts that fit the bike (all slots, or one)")
             .arg(Arg::new("slot").value_parser(Slot::ALL.map(|s| s.id())))
@@ -741,8 +942,15 @@ fn register_commands(app: &mut App) {
             }) {
                 return r;
             }
-            garage_op(world, m, |w, name, bike| {
-                let r = w.buy(cat(), name, bike, &part)?;
+            let mut bought = None;
+            let said = garage_op(world, m, |w, name, bike| {
+                let before = w.balance(name);
+                let (r, undo) = w.buy_with_undo(cat(), name, bike, &part)?;
+                let kit = cat().get(&part).is_some_and(|p| p.slot.is_kit());
+                bought = undo.filter(|_| !w.training).map(|undo| Offer {
+                    undo: Some(undo),
+                    ..Offer::said(order::bought(kit, before, r.balance))
+                });
                 // A free kit item (spec 4C *Free kit items*): taken, worn.
                 if let Some(p) = cat().get(&part).filter(|p| p.free) {
                     return Ok(format!("wearing the {} (free)", p.name));
@@ -758,7 +966,38 @@ fn register_commands(app: &mut App) {
                     hearts(i64::from(r.paid)),
                     hearts(r.balance)
                 ))
-            })
+            })?;
+            world.resource_mut::<WorkshopState>().offer = bought;
+            Ok(said)
+        },
+    ))
+    .console_command(ConsoleCommand::new(
+        Permission::User,
+        Command::new("workshop.undo")
+            .about("Take the last purchase back: all of its price, and the old parts on again (offered until the page is left)"),
+        |world, _| {
+            locked(world)?;
+            let mut s = world.resource_mut::<WorkshopState>();
+            let undo = s
+                .offer
+                .take()
+                .and_then(|o| o.undo)
+                .ok_or("there is no purchase to undo")?;
+            let paid = match s.wallet.undo(&undo) {
+                Ok(paid) => paid,
+                Err(e) => {
+                    refuse_on_page(world, &e, false);
+                    return Err(e);
+                }
+            };
+            s.save()?;
+            let now = hearts(s.wallet.balance(&undo.rider));
+            if s.scene.is_none() {
+                apply_bike(world);
+            }
+            let said = format!("undone: {} back; balance {now}", hearts(i64::from(paid)));
+            say_on_page(world, &said, false);
+            Ok(said)
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -829,14 +1068,16 @@ fn register_commands(app: &mut App) {
             if let Some(r) = via_account(world, "selling", false, |_| Ok(Action::Sell { item })) {
                 return r;
             }
-            garage_op(world, m, |w, name, _| {
+            let said = garage_op(world, m, |w, name, _| {
                 let refund = w.sell(name, item)?;
                 Ok(format!(
                     "sold for {}; balance {}",
                     hearts(i64::from(refund)),
                     hearts(w.balance(name))
                 ))
-            })
+            })?;
+            say_on_page(world, &said, false);
+            Ok(said)
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -865,7 +1106,7 @@ fn register_commands(app: &mut App) {
             }) {
                 return r;
             }
-            garage_op(world, m, |w, name, bike| {
+            let said = garage_op(world, m, |w, name, bike| {
                 if part == "all" {
                     let (paid, n) = w.repair_all(cat(), name, bike)?;
                     return Ok(format!(
@@ -883,7 +1124,9 @@ fn register_commands(app: &mut App) {
                     hearts(i64::from(paid)),
                     hearts(w.balance(name))
                 ))
-            })
+            })?;
+            say_on_page(world, &said, false);
+            Ok(said)
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -933,7 +1176,14 @@ fn register_commands(app: &mut App) {
         Command::new("workshop.paint")
             .about("Paint a bike's frame (#RRGGBB, carbon: bare carbon under a clear coat, newkit: the \"newk it\" livery on a road frame, or default: the rider's frame colour; free)")
             .arg(Arg::new("colour").required(true))
-            .arg(Arg::new("bike").long("bike")),
+            .arg(Arg::new("bike").long("bike"))
+            .arg(
+                Arg::new("own")
+                    .long("own")
+                    .action(ArgAction::SetTrue)
+                    .conflicts_with("bike")
+                    .help("Your own colour (#RRGGBB): every bike without a paint of its own has it"),
+            ),
         |world, m| {
             locked(world)?;
             let c = m.get_one::<String>("colour").expect("required");
@@ -943,6 +1193,16 @@ fn register_commands(app: &mut App) {
                 "newkit" => Some(ocw_core::bike::NEWKIT_LIVERY),
                 v => Some(Rgb::parse(v).ok_or_else(|| format!("not a colour: {v} (#RRGGBB)"))?),
             };
+            if m.get_flag("own") {
+                let frame = colour.filter(|_| c.starts_with('#'));
+                let frame = frame.ok_or("your own colour is a colour (#RRGGBB)")?;
+                let l = crate::profiles::local_rider(world).look();
+                set_look(world, RiderLook { frame, ..l })?;
+                if world.resource::<WorkshopState>().scene.is_none() {
+                    apply_bike(world);
+                }
+                return Ok(format!("your colour is {frame}"));
+            }
             if let Some(r) = via_account(world, "painting", true, |g| {
                 Ok(Action::Paint {
                     bike: bike_arg(g, m)?.id.clone(),
@@ -1070,6 +1330,8 @@ fn register_commands(app: &mut App) {
             } else {
                 format!(", with the {}", r.fitted.join(", "))
             };
+            let said = format!("the {label} hangs on a new hook{fitted}");
+            say_on_page(world, &said, false);
             Ok(format!(
                 "bought the {label} ({}) for {}{fitted}; it hangs on a new hook; balance {}",
                 r.bike,
@@ -1103,12 +1365,14 @@ fn register_commands(app: &mut App) {
             if active && world.resource::<WorkshopState>().scene.is_none() {
                 apply_bike(world);
             }
-            let s = world.resource::<WorkshopState>();
-            Ok(format!(
-                "sold {id} for {}; balance {}",
+            let balance = world.resource::<WorkshopState>().wallet.balance(&name);
+            let said = format!(
+                "sold for {}; balance {}",
                 hearts(i64::from(refund)),
-                hearts(s.wallet.balance(&name))
-            ))
+                hearts(balance)
+            );
+            say_on_page(world, &said, false);
+            Ok(format!("{id}: {said}"))
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -1129,6 +1393,7 @@ fn register_commands(app: &mut App) {
             s.wallet.garage(&name, bike);
             let id = s.wallet.hang_frame(cat(), &name, item)?;
             s.save()?;
+            say_on_page(world, "it hangs on a new hook", false);
             Ok(format!("{id} hangs on a new hook"))
         },
     ));
@@ -1369,6 +1634,7 @@ fn take_off(world: &mut World, slot: Slot) -> Result<(), String> {
     }
     let mut s = world.resource_mut::<WorkshopState>();
     s.wallet.unequip(&name, &bike, slot)?;
+    s.offer = None;
     s.save()?;
     if s.scene.is_none() {
         apply_bike(world);
@@ -1409,21 +1675,36 @@ fn via_account(
         Err(e) => return Some(Err(e)),
     };
     if let Err(e) = ocw_account_api::offline::allowed(&action, view.online) {
+        refuse_on_page(world, &e, false);
+        if matches!(action, Action::Select { .. }) {
+            world.resource_mut::<WorkshopState>().stand_wrong = true;
+        }
         return Some(Err(e));
     }
-    if s.paying.values().any(|a| *a == action) {
+    if world
+        .resource::<WorkshopState>()
+        .paying
+        .values()
+        .any(|a| *a == action)
+    {
         return Some(Err(
             "your account has not answered yet: not sent a second time".into(),
         ));
     }
     let pays = action.moves_hearts();
+    let selects = matches!(action, Action::Select { .. });
     let id = {
         let mut s = world.resource_mut::<WorkshopState>();
+        // (What was said about the change before is over.)
+        s.offer = None;
         s.next_action += 1;
         let id = s.next_action;
         s.pending.insert(id, apply);
         if pays {
             s.paying.insert(id, action.clone());
+        }
+        if selects {
+            s.selecting.insert(id);
         }
         if let Some(a) = &mut s.wallet.account {
             a.pending += 1;
@@ -1435,6 +1716,7 @@ fn via_account(
         let mut s = world.resource_mut::<WorkshopState>();
         s.pending.remove(&id);
         s.paying.remove(&id);
+        s.stand_wrong |= s.selecting.remove(&id);
         return Some(Err("sign-in is not set up".into()));
     }
     Some(Ok(format!("{what}: sent to your account …")))
@@ -1442,7 +1724,7 @@ fn via_account(
 
 /// The browser's anonymous rider may not customise (spec 14 Phase 10
 /// Q5): the workshop, the character and the garage need an account there.
-fn locked(world: &World) -> Result<(), String> {
+pub(crate) fn locked(world: &World) -> Result<(), String> {
     let h = host(world);
     let anonymous = h.requires_account && !(h.signed_in)(world);
     if ocw_core::character::may_customize(anonymous) {
@@ -1463,16 +1745,17 @@ fn not_with_account(world: &World, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The balance line of the workshop: the account's, offline or connecting,
-/// or the local test wallet's, marked local (spec 14 Phase 4, 4O).
-pub fn balance_label(s: &WorkshopState, balance: i64) -> String {
+/// Whose hearts the workshop counts: the account's, offline or connecting,
+/// or the local test wallet's (spec 14 Phase 4, 4O) – said on *My bikes*
+/// (4T), everywhere else stands only the number.
+pub fn whose_hearts(s: &WorkshopState) -> &'static str {
     match &s.wallet.account {
-        Some(a) if !a.online => format!("{} · account, offline (read-only)", hearts(balance)),
-        Some(a) if a.pending > 0 => format!("{} · account (saving …)", hearts(balance)),
-        Some(_) => format!("{} · account", hearts(balance)),
-        None if s.connecting => format!("{} · connecting to your account …", hearts(balance)),
-        None if s.wallet.training => format!("{} · local", hearts(balance)),
-        None => format!("{} · local test wallet", hearts(balance)),
+        Some(a) if !a.online => "account, offline (read-only)",
+        Some(a) if a.pending > 0 => "account (saving …)",
+        Some(_) => "account",
+        None if s.connecting => "connecting to your account …",
+        None if s.wallet.training => "local",
+        None => "local test wallet",
     }
 }
 
@@ -1492,6 +1775,9 @@ fn follow_account(world: &mut World) {
     let signed_in_now = (h.signed_in)(world);
     let upd = (h.workshop_update)(world, seen);
     let mut said = Vec::new();
+    let mut page_said: Option<Result<String, String>> = None;
+    // It is about hearts: said in the room too, without a panel.
+    let mut in_room = false;
     let mut apply = false;
     {
         let mut s = world.resource_mut::<WorkshopState>();
@@ -1515,6 +1801,7 @@ fn follow_account(world: &mut World) {
                     let w = Wallet::for_account(view, &name, &sy.state);
                     let local = std::mem::replace(&mut s.wallet, w);
                     s.local = Some(local);
+                    s.offer = None;
                     said.push(format!(
                         "workshop: your account's workshop, {}{}",
                         hearts(sy.state.hearts),
@@ -1548,6 +1835,9 @@ fn follow_account(world: &mut World) {
             }
             s.pending.clear();
             s.paying.clear();
+            s.selecting.clear();
+            s.stand_wrong = true;
+            s.offer = None;
             s.quiet.clear();
             s.damage_report = None;
             s.account_state = None;
@@ -1561,7 +1851,10 @@ fn follow_account(world: &mut World) {
         }
         for a in upd.answers {
             let after = s.pending.remove(&a.id).unwrap_or(false);
-            s.paying.remove(&a.id);
+            let paid = s.paying.remove(&a.id).is_some();
+            if s.selecting.remove(&a.id) {
+                s.stand_wrong |= a.result.is_err();
+            }
             if s.quiet.remove(&a.id) {
                 match a.result {
                     Ok(ans) => s.wallet.adopt_answer(&name, &ans),
@@ -1571,20 +1864,27 @@ fn follow_account(world: &mut World) {
             }
             match a.result {
                 Ok(ans) => {
+                    let had = s.wallet.account.as_ref().map(|a| a.hearts);
                     s.wallet.adopt_answer(&name, &ans);
                     let fitted = if ans.fitted.is_empty() {
                         String::new()
                     } else {
                         format!(", with the {}", ans.fitted.join(", "))
                     };
-                    said.push(format!(
-                        "{}{fitted}; balance {}",
-                        ans.message,
-                        hearts(ans.hearts)
-                    ));
+                    let done = format!("{}{fitted}", ans.message);
+                    let line = format!("{done}; balance {}", hearts(ans.hearts));
+                    // (A bike put on the stand costs nothing: no word of it.)
+                    let free = had == Some(ans.hearts);
+                    page_said = Some(Ok(if free { done } else { line.clone() }));
+                    in_room = paid;
+                    said.push(line);
                     apply |= after;
                 }
-                Err(e) => said.push(format!("workshop: {e}")),
+                Err(e) => {
+                    page_said = Some(Err(e.clone()));
+                    in_room = paid;
+                    said.push(format!("workshop: {e}"));
+                }
             }
         }
         let pending = s.pending.len();
@@ -1600,6 +1900,12 @@ fn follow_account(world: &mut World) {
             c.print(m);
         }
     }
+    match page_said {
+        Some(Ok(l)) => say_on_page(world, &l, in_room),
+        Some(Err(e)) => refuse_on_page(world, &e, in_room),
+        None => {}
+    }
+    follow_active(&mut world.resource_mut::<WorkshopState>(), &name);
     // The ride's damage for the account, once it answers (one at a time).
     let report = {
         let mut s = world.resource_mut::<WorkshopState>();
@@ -1628,6 +1934,24 @@ fn follow_account(world: &mut World) {
     }
 }
 
+/// The bike on the stand is the garage's active one, the one a ride takes:
+/// also when that changed by other means than the scene's swap, and when the
+/// account did not take the bike put there (refused, no answer) – unless
+/// another one is on its way to it.
+fn follow_active(s: &mut WorkshopState, name: &str) {
+    let Some(g) = s.wallet.get(name) else { return };
+    if s.active_seen.as_ref() != Some(&g.active) {
+        s.active_seen = Some(g.active.clone());
+        s.stand_wrong = true;
+    }
+    if s.stand_wrong && s.selecting.is_empty() {
+        if let Some(w) = &mut s.scene {
+            w.put_active_on_stand(g);
+        }
+        s.stand_wrong = false;
+    }
+}
+
 /// Runs a garage change for the riding rider and saves the wallet.
 fn garage_op(
     world: &mut World,
@@ -1642,6 +1966,8 @@ fn garage_op(
         bike_arg(g, m)?.id.clone()
     };
     let said = op(&mut s.wallet, &name, &id)?;
+    // (The purchase before is no longer the last change.)
+    s.offer = None;
     s.save()?;
     if s.scene.is_none()
         && id
@@ -1681,8 +2007,8 @@ fn bike_value(g: &Garage, b: &wallet::Bike) -> u32 {
         .sum()
 }
 
-/// Opens the workshop over the ride; in the start room, whose scene is open,
-/// the camera turns from the list's wall to the bikes.
+/// Opens the workshop over the ride, at the tab open last; in the start room,
+/// whose scene is open, the camera turns there from the list's wall.
 fn open(world: &mut World) -> Result<String, String> {
     let mut s = world.resource_mut::<WorkshopState>();
     let s = &mut *s;
@@ -1690,13 +2016,38 @@ fn open(world: &mut World) -> Result<String, String> {
         && let Some(w) = s.scene.as_mut()
     {
         if w.view().at_wall() {
-            let l = ocw_assets::workshop::layout(w.bikes.len());
-            w.go_station(model::Station::Overview, &l);
+            // (The camera turns there with the first frame.)
+            w.open_tab(s.last_tab);
         }
         s.to_list = false;
         return Ok(String::new());
     }
     open_scene(world, true)
+}
+
+/// Whether the workshop's scene is open and is what shows: over a ride, or in
+/// the start room away from the list's wall.
+pub(crate) fn panel_open(world: &World) -> bool {
+    world
+        .get_resource::<WorkshopState>()
+        .and_then(|s| s.scene.as_ref())
+        .is_some_and(|w| !w.view().at_wall())
+}
+
+/// A rider of this device has another name: their garage and hearts go with
+/// them. (A garage left under the new name takes the old one.) The account's
+/// garage follows by itself ([`follow_account`]).
+pub(crate) fn rename_garage(world: &mut World, from: &str, to: &str) -> Result<(), String> {
+    let Some(mut s) = world.get_resource_mut::<WorkshopState>() else {
+        return Ok(());
+    };
+    let s = &mut *s;
+    s.offer = None;
+    let wallet = s.local.as_mut().unwrap_or(&mut s.wallet);
+    if wallet.is_account() || from == to {
+        return Ok(());
+    }
+    wallet.rename_rider(from, to)
 }
 
 /// [`open`]; `fly`: with the fly-in.
@@ -1707,9 +2058,8 @@ fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
     // The start room's flight is part of a capture (the video of a start).
     let room = world.resource::<WorkshopState>().room;
     let fly = fly && !crate::access::wants_reduced_motion(world) && (room || !host(world).capture);
-    // A touch-first device (a phone, a tablet) starts with the touch
-    // hints and no focus ring (the user's iPhone, 2026-12-02: the keys'
-    // hints and the torso's focus showed until the first tap).
+    // A touch-first device (a phone, a tablet) starts without a focus ring
+    // (the user's iPhone, 2026-12-02: it showed until the first tap).
     let touch_first = world
         .get_resource::<crate::quality::QualityContext>()
         .is_some_and(|q| {
@@ -1733,8 +2083,11 @@ fn open_scene(world: &mut World, fly: bool) -> Result<String, String> {
         if s.room {
             w.at_home(&layout, fly);
             s.to_list = true;
-        } else if fly {
-            w.fly_in(&layout);
+        } else {
+            w.at_panel(s.last_tab, &layout);
+            if fly {
+                w.fly_in(&layout);
+            }
         }
         s.scene = Some(w);
         layout
@@ -1767,12 +2120,23 @@ pub(crate) fn follow_room(world: &mut World, seen: &mut Option<RoomSeen>, fly: b
     let same = seen.as_ref().filter(|o| o.name == name);
     let other = seen.is_some() && same.is_none();
     if !open || other {
+        // (Renamed or chosen from the workshop: its panel stays.)
+        let panel = panel_open(world);
         if other {
             info!(rider = %name, "start room: another rider");
             world.resource_mut::<WorkshopState>().scene = None;
         }
         if let Err(e) = open_scene(world, fly && !other) {
             warn!("start room: {e}");
+        }
+        if panel {
+            let mut s = world.resource_mut::<WorkshopState>();
+            let s = &mut *s;
+            if let Some(w) = &mut s.scene {
+                let layout = ocw_assets::workshop::layout(w.bikes.len());
+                w.at_panel(s.last_tab, &layout);
+                s.to_list = false;
+            }
         }
     } else if let Some(o) = same {
         let mut s = world.resource_mut::<WorkshopState>();
@@ -1832,6 +2196,7 @@ pub(crate) fn close_for_ride(world: &mut World) {
     s.to_list = false;
     s.queued.clear();
     s.scene = None;
+    s.offer = None;
     if locked(world).is_err() {
         return;
     }
@@ -2029,7 +2394,7 @@ fn apply_bike(world: &mut World) {
 
 /// What the workshop reads of the running ride each frame (through
 /// [`crate::RideAccess`], the same in both apps), and what it asks of it.
-#[derive(Resource, Debug)]
+#[derive(Resource, Debug, Default)]
 pub struct RideNow {
     /// A ride runs.
     pub riding: bool,
@@ -2039,28 +2404,10 @@ pub struct RideNow {
     pub distance: f64,
     /// The own rider's damage (spec 12E).
     pub damage: Option<ocw_sim::damage::Damage>,
-    /// The server's answer to the bike (its build's effect).
-    pub effect: Option<ocw_protocol::BuildInfo>,
-    pub mode: ocw_sim::PhysicsMode,
     /// When the session started (game time, s).
     pub session_start: f64,
     /// The workshop closed: give the steering back.
     pub release_steering: bool,
-}
-
-impl Default for RideNow {
-    fn default() -> Self {
-        Self {
-            riding: false,
-            hearts: 0,
-            distance: 0.0,
-            damage: None,
-            effect: None,
-            mode: ocw_sim::PhysicsMode::Open,
-            session_start: 0.0,
-            release_steering: false,
-        }
-    }
 }
 
 /// Reads the ride into [`RideNow`].
@@ -2072,8 +2419,6 @@ fn read_ride(world: &mut World) {
             hearts: c.server_hearts(),
             distance: c.state().distance,
             damage: c.own_damage().cloned(),
-            effect: c.own_effect().cloned(),
-            mode: c.physics_mode(),
             session_start,
             release_steering: false,
         },
@@ -2218,6 +2563,41 @@ fn keep_damage(
     }
 }
 
+/// The workshop needs an account here and nobody is signed in: everything
+/// can be looked at, nothing changed.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+struct SignedOut(bool);
+
+fn note_signed_out(world: &mut World) {
+    let shown = world.get_resource::<ShownAccess>().map(|s| s.0);
+    let mut s = world.resource_mut::<WorkshopState>();
+    if s.shown_access != shown {
+        s.shown_access = shown;
+    }
+    let now = SignedOut(locked(world).is_err());
+    if world.get_resource::<SignedOut>() != Some(&now) {
+        world.insert_resource(now);
+    }
+}
+
+/// What the pages show as the rider's access whatever it is (the hidden
+/// option `--workshop-as` of the desktop app, for pictures).
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct ShownAccess(pub order::Access);
+
+/// Whether the rider may change things.
+fn access_now(s: &WorkshopState, signed_out: bool) -> order::Access {
+    if let Some(a) = s.shown_access {
+        return a;
+    }
+    match &s.wallet.account {
+        _ if signed_out => order::Access::SignedOut,
+        Some(a) if !a.online => order::Access::Offline,
+        None if s.connecting => order::Access::Offline,
+        _ => order::Access::Open,
+    }
+}
+
 /// The stand bike's hotspot anchors (world) and every bike's box.
 fn geometry(
     w: &Workshop,
@@ -2272,22 +2652,17 @@ fn looks(
         .collect()
 }
 
-/// The scene's pointer gestures that a press on the swiped tile row takes
-/// for itself (4G *A row that swipes*): the drag's turn, the swipe, the
-/// wheel's zoom, the tap, the long press and the double tap.
-pub fn strip_owns(a: &Act) -> bool {
+/// The scene's pointer gestures that a press on the open panel takes for
+/// itself: the drag's turn, the wheel's zoom, the tap, the hover and the
+/// double tap.
+pub fn panel_owns(a: &Act) -> bool {
     matches!(
         a,
-        Act::Orbit(..)
-            | Act::Swipe(_)
-            | Act::Zoom(_)
-            | Act::Activate(_)
-            | Act::Compare
-            | Act::ResetView
+        Act::Orbit(..) | Act::Zoom(_) | Act::Activate(_) | Act::Point(_) | Act::ResetView
     )
 }
 
-#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
+#[allow(clippy::too_many_arguments, clippy::type_complexity)] // a Bevy system: one parameter per resource
 fn workshop_input(
     time: Res<Time>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
@@ -2308,13 +2683,16 @@ fn workshop_input(
     mut console: ResMut<ConsoleState>,
     mut state: ResMut<WorkshopState>,
     mut ride_now: ResMut<RideNow>,
-    (host, mut navigation, strip): (
+    (host, mut navigation, signed_out, panel, menu): (
         Option<Res<WorkshopHost>>,
         ResMut<PageNavigation>,
-        Option<Res<ocw_render::workshop_strip::TileStripState>>,
+        Option<Res<SignedOut>>,
+        Option<Res<ocw_render::workshop_page::PagePointer>>,
+        Option<Res<ocw_render::menu::MenuView>>,
     ),
 ) {
-    let ride_url = host.and_then(|h| h.ride_url);
+    let ride_url = host.as_ref().and_then(|h| h.ride_url);
+    let signed_out = signed_out.is_some_and(|s| s.0);
     let dt = time.delta_secs();
     let now = time.elapsed_secs_f64();
     let touch_events: Vec<TouchInput> = touches.read().cloned().collect();
@@ -2324,6 +2702,28 @@ fn workshop_input(
     }
     let st = &mut *state;
     let mut acts = std::mem::take(&mut st.queued);
+    if let Some(t) = touch_events.last() {
+        st.pointer_at = Some(t.position);
+    } else if let Some(at) = windows.single().ok().and_then(Window::cursor_position)
+        && now - st.last_touch_s > 0.5
+    {
+        st.pointer_at = Some(at);
+    }
+    // The menu's page over the workshop closed: a second tap on its *Back*
+    // is none on the row under it.
+    let under_menu = *context == InputContext::Menu;
+    if std::mem::replace(&mut st.under_menu, under_menu) && !under_menu {
+        st.replaced = st.pointer_at.map(|at| (now, at));
+    }
+    if let Some(scene) = &mut st.scene {
+        scene.menu_below = under_menu && menu.is_some_and(|m| m.side);
+    }
+    let twice = st.replaced.is_some_and(|(t, at)| {
+        now - t < DOUBLE_PRESS_S
+            && st
+                .pointer_at
+                .is_some_and(|p| p.distance(at) < DOUBLE_PRESS_PX)
+    });
     let mut dt = dt;
     if let Some(scene) = st.scene.as_mut().filter(|s| s.cam.on_start_flight()) {
         // The flight at the app's start (spec 3.2.8): any key, button, click
@@ -2343,8 +2743,8 @@ fn workshop_input(
         }
         dt = if st.hold_flight { 0.0 } else { dt.min(0.05) };
     }
-    // The device that worked the start room's list has the workshop's first
-    // hints too.
+    // The device that worked the start room's list has the workshop's marker
+    // too.
     if st.room && *context == InputContext::Menu {
         if !touch_events.is_empty() {
             st.last_touch_s = now;
@@ -2388,13 +2788,14 @@ fn workshop_input(
             acts.extend(input::gamepad(&p, &mut latch, dt, &f));
         }
         st.latch = latch;
-        // ← / → held on the race number run through the numbers.
-        let on_number = st
+        // ← / → held on a value run through it (the race number: from ten to
+        // ten).
+        let on_value = st
             .scene
             .as_ref()
-            .and_then(|s| s.picker.as_ref())
-            .is_some_and(picker::Picker::on_number);
-        let dir = if on_number {
+            .and_then(|s| s.page.as_ref())
+            .is_some_and(pages::Open::on_value);
+        let dir = if on_value {
             input::held_dir(keys.as_deref(), pads.iter())
         } else {
             0
@@ -2427,7 +2828,7 @@ fn workshop_input(
         if let Some(d) = &down {
             st.gestures.forget_lifted(|id| d.get_pressed(id).is_some());
         }
-        acts.extend(st.gestures.tick(now));
+        st.gestures.tick(now);
         // The mouse, unless a touch just happened (Windows' emulated mouse).
         if let (Some(b), Ok(w)) = (&buttons, windows.single())
             && now - st.last_touch_s > 0.5
@@ -2448,73 +2849,55 @@ fn workshop_input(
             }
             acts.extend(a);
         }
-        // A press, a swipe or the wheel on the swiped tile row is the
-        // row's (4G *A row that swipes*): it neither turns the rider, nor
-        // swipes through the bikes, nor zooms, nor taps the scene.
-        if strip.as_deref().is_some_and(|s| s.owns_input()) {
-            acts.retain(|a| !strip_owns(a));
+        // What is on the open panel is the panel's: it neither turns the
+        // bike nor zooms nor taps the scene behind it.
+        if panel.as_deref().is_some_and(|p| p.owns_input()) {
+            acts.retain(|a| !panel_owns(a));
         }
-        // A click or a tap on the scene's own buttons (a tab, a tile, a
-        // swatch …) is theirs, not the body's behind them (v7.96: on an
-        // upright phone the tabs lie over the rider).
-        if pointer_events.iter().any(|e| {
-            !matches!(
-                e,
-                WorkshopPointerEvent::Row(_)
-                    | WorkshopPointerEvent::RowLeave
-                    | WorkshopPointerEvent::Swatch(_)
-            )
-        }) {
+        // A click or a tap on the scene's own buttons is theirs, not the
+        // body's behind them (v7.96).
+        if pointer_events
+            .iter()
+            .any(|e| !matches!(e, WorkshopPointerEvent::PageHover(_)))
+        {
             // (Two quick taps on a key are two presses, no double tap.)
             acts.retain(|a| !matches!(a, Act::Activate(_) | Act::ResetView));
         }
-        // A row left: the preview ends a moment later, unless the pointer
-        // is over a row again (spec 4R).
-        for e in &pointer_events {
-            match e {
-                WorkshopPointerEvent::RowLeave => st.leave_at = Some(now + LEAVE_DELAY_S),
-                WorkshopPointerEvent::Row(_) | WorkshopPointerEvent::RowClick(_) => {
-                    st.leave_at = None;
-                }
-                _ => {}
+        if twice {
+            acts.retain(|a| !matches!(a, Act::Activate(_)));
+        }
+        for e in pointer_events {
+            // The pointer left a picture: what is on comes back a moment
+            // later, unless it is over another one by then (spec 4R).
+            st.leave_at =
+                (e == WorkshopPointerEvent::PageHover(None)).then_some(now + LEAVE_DELAY_S);
+            if twice && !matches!(e, WorkshopPointerEvent::PageHover(_)) {
+                continue;
             }
+            acts.push(match e {
+                WorkshopPointerEvent::Page(t) => {
+                    let pays = |t| matches!(t, Target::Yes | Target::Repair { .. });
+                    if (t == Target::Undo || pays(t))
+                        && st.box_at.is_some_and(|b| now - b < DOUBLE_PRESS_S)
+                    {
+                        continue;
+                    }
+                    if matches!(t, Target::Buy | Target::Sell) || pays(t) {
+                        st.box_at = Some(now);
+                    }
+                    Act::Press(t)
+                }
+                WorkshopPointerEvent::PageHover(None) => continue,
+                WorkshopPointerEvent::PageHover(t) => Act::Hover(t),
+                WorkshopPointerEvent::Back => Act::BackButton,
+                // The garage door's "Go Ride! 🚴🏻".
+                WorkshopPointerEvent::GoRide => Act::GoRide,
+            });
         }
         if st.leave_at.is_some_and(|t| now >= t) {
             st.leave_at = None;
-            acts.push(Act::RowLeave);
+            acts.push(Act::Hover(None));
         }
-        acts.extend(
-            pointer_events
-                .into_iter()
-                .filter(|e| *e != WorkshopPointerEvent::RowLeave)
-                .map(|e| match e {
-                    WorkshopPointerEvent::Row(i) => Act::Row(i),
-                    WorkshopPointerEvent::RowClick(i) => Act::RowClick(i),
-                    WorkshopPointerEvent::RowLeave => unreachable!("filtered"),
-                    WorkshopPointerEvent::RowStep(i, d) => Act::RowStep(i, d.into()),
-                    WorkshopPointerEvent::RowShow(i) => Act::RowShow(i),
-                    WorkshopPointerEvent::Key(k) => match k {
-                        NumberKey::Digit(d) => Act::Digit(d),
-                        NumberKey::None => Act::NoNumber,
-                        NumberKey::Erase => Act::Erase,
-                        NumberKey::Ok => Act::NumberOk,
-                    },
-                    WorkshopPointerEvent::Swatch(i) => Act::Swatch(i),
-                    WorkshopPointerEvent::SwatchClick(i) => Act::SwatchClick(i),
-                    WorkshopPointerEvent::Button(i) => Act::Button(i),
-                    WorkshopPointerEvent::Back => Act::BackButton,
-                    WorkshopPointerEvent::Section(i) => Act::Section(i),
-                    WorkshopPointerEvent::Tab(i) => Act::Tab(i),
-                    WorkshopPointerEvent::SlotPrev => Act::SlotPrev,
-                    WorkshopPointerEvent::SlotNext => Act::SlotNext,
-                    // The dressing room's "‹ Workshop": the room's overview.
-                    WorkshopPointerEvent::ToWorkshop => Act::Station(0),
-                    // The stand's and the room's "Dressing room ›".
-                    WorkshopPointerEvent::ToDressing => Act::ToDressing,
-                    // The garage door's "Go Ride! 🚴🏻".
-                    WorkshopPointerEvent::GoRide => Act::GoRide,
-                }),
-        );
     }
     let name = riders.as_ref().map_or_else(
         || ocw_client::riders::Rider::default().name,
@@ -2540,7 +2923,10 @@ fn workshop_input(
         return;
     };
     let balance = st.wallet.balance(&name);
+    let (access, undo) = (access_now(st, signed_out), !st.wallet.is_account());
+    let offer = st.offer.clone();
     let waiting = !st.paying.is_empty();
+    let wallet = (!st.wallet.training).then(|| whose_hearts(st));
     let size = windows.single().map_or(Vec2::new(1280.0, 720.0), |w| {
         Vec2::new(w.width(), w.height())
     });
@@ -2549,11 +2935,9 @@ fn workshop_input(
         .map(|r| r.riding.character())
         .unwrap_or_default();
     let rider_look = riders.as_ref().map(|r| r.riding.look()).unwrap_or_default();
-    let mirror = st.mirror;
     let page_back = st.page_back;
     let room = st.room;
     let scene = st.scene.as_mut().expect("open");
-    scene.front_view = !mirror;
     scene.page_back = page_back;
     scene.room = room;
     let layout = ocw_assets::workshop::layout(scene.bikes.len());
@@ -2564,16 +2948,22 @@ fn workshop_input(
         cat: cat(),
         garage: &g,
         balance,
-        waiting,
         layout: &layout,
         size,
         anchors: &anchors,
         boxes: &boxes,
         character,
         look: rider_look,
+        weight_kg: riders.as_ref().map_or(75.0, |r| r.riding.weight_kg),
         rider_spots: &rest,
+        access,
+        undo,
+        offer: offer.as_ref().and_then(Offer::done),
+        refused: offer.as_ref().and_then(Offer::refusal),
+        waiting,
+        wallet,
     };
-    // The body's markers where its bones are (the taps hit them there).
+    // The rider's parts where its bones are (the taps hit them there).
     let spots = body_spots(scene, &ctx, time.elapsed_secs());
     let ctx = Ctx {
         rider_spots: &spots,
@@ -2585,8 +2975,49 @@ fn workshop_input(
     }) {
         LAST_TAP.with(|t| t.set(Some((at, size))));
     }
+    if acts.is_empty()
+        && !scene.cam.moving()
+        && let Some(name) = st.wanted.pop_front()
+    {
+        match scene.target_named(&ctx, &name) {
+            Some(t) => acts.push(Act::Press(t)),
+            None => warn!("workshop.page: nothing named {name:?} to press"),
+        }
+    }
+    let row = |w: &Workshop| w.page.as_ref().and_then(|o| o.row);
+    let tried = |w: &Workshop| w.page.as_ref().and_then(|o| o.tried.clone());
+    let before = (row(scene), tried(scene));
+    let shows = |w: &Workshop| {
+        let page = w.page.as_ref().filter(|_| w.panel_shows());
+        page.map(|o| (o.tab, o.row))
+    };
+    let shown = shows(scene);
     let mut out = scene.update(&acts, &ctx);
     out.extend(scene.tick(dt));
+    st.last_tab = scene.tab;
+    if shows(scene) != shown
+        && let Some(at) = st.pointer_at
+        && acts
+            .iter()
+            .any(|a| matches!(a, Act::Press(_) | Act::Activate(_) | Act::BackButton))
+    {
+        st.replaced = Some((now, at));
+    }
+    let after = (row(scene), tried(scene));
+    // Undo is offered until the page is left; a refusal goes with what it
+    // is about; what the list says, with the next press.
+    let pressed = |a: &Act| {
+        !matches!(
+            a,
+            Act::Hover(_) | Act::Orbit(..) | Act::Zoom(_) | Act::Point(_)
+        )
+    };
+    if after.0 != before.0
+        || (after.1 != before.1 && offer.as_ref().is_some_and(|o| o.refused))
+        || (before.0.is_none() && acts.iter().any(pressed))
+    {
+        st.offer = None;
+    }
     for o in out {
         match o {
             Out::Line(l) => console.queue(l),
@@ -2621,6 +3052,28 @@ thread_local! {
     static LAST_TAP: std::cell::Cell<Option<(Vec2, Vec2)>> = const { std::cell::Cell::new(None) };
 }
 
+/// The open panel for the browser tests: its tab, list and page, the box,
+/// what every target on it is called, and where the marker is.
+pub fn page_json(v: &WorkshopView) -> Option<serde_json::Value> {
+    let p = v.page.as_ref()?;
+    Some(serde_json::json!({
+        "tab": p.tabs.0.get(p.tabs.1),
+        "list": p.list.iter().map(|r| [&r.name, &r.now]).collect::<Vec<_>>(),
+        "above": p.above,
+        "title": p.title,
+        "hearts": p.hearts,
+        "targets": p.targets().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+        "mark": v.page_focus.map(|(t, _)| t.name()),
+        "box": p.buy.as_ref().map(|b| serde_json::json!({
+            "name": b.name,
+            "place": b.place,
+            "compare": b.compare,
+            "note": b.note,
+            "buttons": b.buttons.iter().map(|b| &b.label).collect::<Vec<_>>(),
+        })),
+    }))
+}
+
 /// The last click or tap the scene got, with the window's size (tests).
 pub fn last_tap() -> Option<(Vec2, Vec2)> {
     LAST_TAP.with(|t| t.get())
@@ -2637,33 +3090,30 @@ pub fn room_items() -> Vec<(String, Vec2)> {
     ROOM_ITEMS.with(|r| r.borrow().clone())
 }
 
-/// The scene → [`WorkshopView`].
-#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
-/// The body markers' world points now (spec 4C *Markers on their
-/// parts*): in the dressing room on the shown rider's bones – turned with
-/// it, moving with its idle animation at time `t` (s) –, else the layout's
-/// rest points (the user's iPhone, 2026-12-02: "when the torso is
-/// rotated, the blue dots stay in their place, but they have to rotate
-/// with the torso").
+/// The world points of the rider's parts now: on the shown rider's bones –
+/// turned with it, moving with its idle animation at time `t` (s) –, else
+/// the layout's rest points.
 pub fn body_spots(scene: &Workshop, ctx: &Ctx, t: f32) -> Vec<Vec3> {
-    if !matches!(scene.view(), camera::View::Dress { .. }) {
+    if !scene.dressing() || scene.trying_on() {
         return ctx.rider_spots.to_vec();
     }
-    let (c, _) = scene.rider_look(ctx);
-    ocw_render::workshop::standing_rider_spots(ctx.layout, &c, scene.dress.yaw, t).to_vec()
+    let (l, _) = scene.rider_look(ctx);
+    ocw_render::workshop::standing_rider_spots(ctx.layout, &l.character, scene.rider_yaw(), t)
+        .to_vec()
 }
 
+/// The scene → [`WorkshopView`].
 #[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
 fn write_view(
     time: Res<Time>,
     state: Res<WorkshopState>,
     models: Res<BikeModels>,
     riders: Option<Res<RiderProfiles>>,
-    ride_now: Res<RideNow>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut view: ResMut<WorkshopView>,
     decor: Option<Res<decor::WorkshopDecor>>,
     wall: Option<Res<crate::open_rooms::Wall>>,
+    signed_out: Option<Res<SignedOut>>,
 ) {
     let Some(scene) = &state.scene else {
         if view.open {
@@ -2679,6 +3129,9 @@ fn write_view(
         return;
     };
     let balance = state.wallet.balance(&rider.name);
+    let access = access_now(&state, signed_out.is_some_and(|s| s.0));
+    let undo = !state.wallet.is_account();
+    let offer = state.offer.as_ref();
     let layout = ocw_assets::workshop::layout(scene.bikes.len());
     let size = windows.single().map_or(Vec2::new(1280.0, 720.0), |w| {
         Vec2::new(w.width(), w.height())
@@ -2693,16 +3146,23 @@ fn write_view(
         cat: cat(),
         garage: g,
         balance,
-        waiting: !state.paying.is_empty(),
         layout: &layout,
         size,
         anchors: &anchors,
         boxes: &boxes,
         character,
         look: rider_look,
+        weight_kg: rider.weight_kg,
         rider_spots: &rest,
+        access,
+        undo,
+        offer: offer.and_then(Offer::done),
+        refused: offer.and_then(Offer::refusal),
+        waiting: !state.paying.is_empty(),
+        // (Training mode knows no hearts.)
+        wallet: (!state.wallet.training).then(|| whose_hearts(&state)),
     };
-    // The body markers on the rider's bones this frame (the turn, the idle
+    // The rider's parts on its bones this frame (the turn, the idle
     // animation; the same time and pose `ocw_render`'s rider takes).
     let spots = body_spots(scene, &ctx, time.elapsed_secs());
     let ctx = Ctx {
@@ -2710,9 +3170,9 @@ fn write_view(
         ..ctx
     };
     let stand_look = scene.stand_look(&ctx);
+    let new_on_stand = scene.new_on_stand(&ctx).map(|n| n.0);
     let all = looks(scene, g, Some(stand_look));
     let pose = scene.pose(&layout);
-    let in_stand = matches!(scene.view(), camera::View::Stand) && !scene.cam.moving();
     let bikes = scene
         .bikes
         .iter()
@@ -2720,7 +3180,7 @@ fn write_view(
         .filter_map(|(i, id)| {
             let b = g.bike(id)?;
             Some(BikeView {
-                profile: b.profile(),
+                profile: (new_on_stand.filter(|_| i == scene.stand)).unwrap_or(b.profile()),
                 // The "newk it" livery is a paint (spec 14 Phase 4, 4B).
                 variants: ocw_assets::livery::with_paint(
                     all[i].0.clone(),
@@ -2743,178 +3203,71 @@ fn write_view(
             })
         })
         .collect();
-    let at_the_mirror = matches!(scene.view(), camera::View::Dress { .. });
-    let dress = at_the_mirror && !scene.cam.moving();
-    let rider_screen = scene.rider_points(&ctx);
-    let rider_points_label = |i: usize, r: picker::Region| HotspotView {
-        damage: None,
-        screen: rider_screen.get(i).copied().flatten(),
-        pos: spots[i],
-        label: if i == scene.dress.hotspot && state.active != ActiveInput::Touch {
-            let slot = scene.dress.slot();
-            // The button's own category, or another slot of it
-            // ("Hair – Hair colour"); *Try on the bike* belongs to no
-            // button: its name alone.
-            if slot != r.slot() && slot.region() == Some(r) {
-                format!("{} – {}", r.name(), slot.name())
-            } else {
-                slot.name().to_string()
-            }
-        } else {
-            r.name().to_string()
-        },
-        // The focus ring only for the keys, the pad and the mouse (a touch:
-        // none until a key or the pad is used; the user's iPhone, 2026-12-02).
-        focused: i == scene.dress.hotspot
-            && !scene.to_workshop_focus
-            && state.active != ActiveInput::Touch,
-    };
-    let hotspots = if dress {
+    // What of the bike or the rider a press opens.
+    let parts: Vec<PartView> = if !scene.panel_shows() || scene.cam.moving() {
+        Vec::new()
+    } else if scene.dressing() {
         picker::Region::ALL
             .iter()
-            .enumerate()
-            .map(|(i, r)| rider_points_label(i, *r))
-            .collect()
-    } else if in_stand {
-        let stand = g.bike(&scene.bikes[scene.stand]);
-        anchors
-            .iter()
-            .enumerate()
-            .map(|(i, (slot, pos))| {
-                // Damage (W6): the worst part of the slot in its colour and
-                // words.
-                let damage = stand.and_then(|b| picker::slot_damage(b, *slot));
-                let mut label = format!(
-                    "{} – {}",
-                    slot.name(),
-                    stand.and_then(|b| g.part_on(cat(), b, *slot)).map_or_else(
-                        || {
-                            stand
-                                .and_then(|b| b.paint())
-                                .map_or("rider's colour".into(), |c| {
-                                    ocw_core::bike::paint_name(c)
-                                        .map_or_else(|| c.to_string(), str::to_string)
-                                })
-                        },
-                        |p| p.name.clone()
-                    )
-                );
-                if let (Some(b), Some((p, _))) = (stand, damage) {
-                    label.push_str(&format!("\n{}", picker::repair_line(cat(), g, b, p)));
-                }
-                HotspotView {
-                    screen: None,
-                    pos: *pos,
-                    label,
-                    focused: i == scene.hotspot
-                        && !scene.to_dressing_focus
-                        && !scene.go_ride_focus
-                        && state.active != ActiveInput::Touch,
-                    damage: damage.map(|(_, c)| ocw_sim::damage::part_status(c)),
-                }
+            .zip(&spots)
+            .zip(scene.rider_points(&ctx))
+            .map(|((r, pos), screen)| PartView {
+                label: r.name().to_string(),
+                pos: *pos,
+                screen,
             })
             .collect()
     } else {
-        Vec::new()
+        anchors
+            .iter()
+            .zip(scene.part_points(&ctx))
+            .map(|((slot, pos), screen)| PartView {
+                label: slot.name().to_string(),
+                pos: *pos,
+                screen,
+            })
+            .collect()
     };
-    // A selected item's menu entry shows in the flight's last third (the
-    // user, 2026-12-01: "when selected, have the camera fly there").
-    let picker = scene.picker.as_ref().filter(|_| !scene.landing).map(|p| {
-        let server = ride_now.effect.as_ref();
-        let mode = ride_now.mode;
-        let mut v = picker_view(p, g, balance, scene, server, &character, rider.weight_kg);
-        // The dressing room: ‹ › step the body's items (no tab strip).
-        v.steps = at_the_mirror && p.dialog.is_none();
-        if p.tiles() && p.of_the_rider() {
-            fill_rider_tiles(&mut v, p, scene, &ctx);
-        } else if p.tiles() {
-            fill_tiles(&mut v, p, g, scene, mode, rider_look.frame);
+    // The open panel (4T).
+    let page = scene.panel_view(&ctx).map(|mut p| {
+        p.hearts = if state.wallet.training {
+            String::new()
+        } else {
+            hearts(balance)
+        };
+        if p.tabs.1 == 2 {
+            p.above
+                .extend(injury_card(g.rider_condition(state.wallet.clock())));
         }
-        mark_choice(&mut v, p, &ctx.look);
-        v
+        p
     });
-    // The rider in the changing corner (W4): standing at the mirror, or on
-    // the stand bike; with the live preview of the picker.
+    let page_focus = scene
+        .page
+        .as_ref()
+        .map(|o| (o.mark, state.active != ActiveInput::Touch));
+    // The rider in the changing corner (W4), or on the stand bike; with what
+    // is tried on.
     let rider_show = scene.dressing().then(|| {
-        let (c, mut kit) = scene.rider_look(&ctx);
-        // The jersey designer's draft (T6), else the rider's look.
-        let mut look = scene.design_preview().unwrap_or(rider_look);
-        look.character = c;
-        // The bare head (4N Q28): the helmet on its hook.
-        if scene.helmet_off() {
-            kit.push(ocw_assets::rider::HELMET_OFF.to_string());
-        }
+        let (look, kit) = scene.rider_look(&ctx);
         RiderShow {
             look,
             kit,
             name: rider.name.clone(),
             on_stand: scene.trying_on(),
-            yaw: scene.dress.yaw,
+            yaw: scene.rider_yaw(),
             // The self-tinting lens shows both its ends on its page.
-            lens_cycle: scene.picker.is_some()
-                && scene.dress.slot() == picker::MirrorSlot::Kit(Slot::Lens),
+            lens_cycle: scene.page.as_ref().is_some_and(|o| {
+                o.row == Some(order::RowId::Glasses)
+                    && (matches!(o.shown(), Some(order::What::Part(id))
+                        if cat().get(id).is_some_and(|p| p.slot == Slot::Lens))
+                        || (o.shown().is_none() && g.kit.contains_key(Slot::Lens.id())))
+            }),
         }
     });
-    let hint_ctx = if scene.picker.as_ref().is_some_and(|p| p.dialog.is_some()) {
-        HintCtx::Dialog
-    } else if scene.picker.is_some() && at_the_mirror {
-        HintCtx::DressPicker
-    } else if scene.picker.is_some() {
-        HintCtx::Picker
-    } else {
-        match scene.view() {
-            camera::View::Stand => HintCtx::Stand,
-            camera::View::Bench | camera::View::Mirror => HintCtx::Corner,
-            camera::View::Dress { .. } => HintCtx::Dress,
-            camera::View::TryOn => HintCtx::TryOn,
-            _ => HintCtx::Room,
-        }
-    };
-    // The condition card (W6): the stand bike's damage and its repairs; at
-    // the mirror the rider's injury and the time to heal.
-    let at_mirror = scene.dressing()
-        || matches!(
-            scene.view(),
-            camera::View::Mirror | camera::View::Dress { .. } | camera::View::TryOn
-        );
     let home = scene.view().at_wall();
-    let condition = if home {
-        // The start room's list and wall: nothing else to read.
-        Vec::new()
-    } else if at_mirror {
-        injury_card(g.rider_condition(state.wallet.clock()))
-    } else {
-        g.bike(&scene.bikes[scene.stand])
-            .map(|b| repair_card(g, b, balance))
-            .unwrap_or_default()
-    };
-    // The dressing room's tabs (4C *Dressing room*, v7.96): the character
-    // editor and the body's regions, the open tab's slots under it.
-    // (Also while the camera moves between the whole rider and the face:
-    // the tabs stay put.)
-    let tabs = at_the_mirror.then(|| ocw_render::workshop::DressTabsView {
-        sections: picker::Section::ALL
-            .iter()
-            .map(|s| s.name().to_string())
-            .collect(),
-        section: scene.dress.section,
-        slots: scene
-            .dress
-            .section()
-            .slots()
-            .iter()
-            .map(|s| s.name().to_string())
-            .collect(),
-        slot: scene.dress.slot,
-        open: scene.picker.is_some(),
-    });
     let keys_or_pad = state.active != ActiveInput::Touch;
-    // (In the start room Back leads to its list.)
-    let own_back = !state.page_back || state.room;
-    // "Dressing room ›" with the focus: no room item has it.
-    let room_sel = scene
-        .room_sel
-        .filter(|_| !scene.to_dressing_focus && !scene.go_ride_focus);
+    // (The door with the focus: no room item has it.)
+    let room_sel = scene.room_sel.filter(|_| !scene.go_ride_focus);
     let items: Vec<(String, Vec2)> = scene
         .room_items(&ctx)
         .into_iter()
@@ -2922,9 +3275,8 @@ fn write_view(
         .collect();
     ROOM_ITEMS.with(|r| *r.borrow_mut() = items);
     let new = WorkshopView {
-        tabs,
-        condition,
         open: true,
+        under_menu: state.under_menu,
         eye: pose.eye,
         target: pose.target,
         fov_y: pose.fov,
@@ -2947,65 +3299,35 @@ fn write_view(
                 .map(|p| (*p, "Photo".to_string()))
         } else {
             room_sel.filter(|_| keys_or_pad).and_then(|it| {
-                Workshop::room_item_pos(&ctx, it).map(|p| (p, it.name(scene.stand).to_string()))
+                scene
+                    .room_mark(&ctx, it)
+                    .map(|p| (p, it.name(scene.stand).to_string()))
             })
         },
         moving: scene.cam.moving(),
-        arrival: scene.arrived.and_then(|(name, t)| {
-            // Fades in and out over LABEL_S once the camera stopped.
-            (t >= 0.0).then(|| {
-                let k = t / model::LABEL_S;
-                (
-                    name.to_string(),
-                    (1.0 - (2.0 * k - 1.0).abs()).clamp(0.0, 1.0).sqrt(),
-                )
-            })
-        }),
-        hotspots,
-        picker,
+        parts,
+        page_focus,
         // No ride HUD in the workshop (the user, 2026-12-01; v7.96): only
         // the hearts at the top.
         status: String::new(),
-        hearts: if state.room && state.wallet.training {
+        hearts: if page.is_some() || (state.room && state.wallet.training) {
             // Everything is free there (spec 3.2.4 Q4): nothing to count.
             String::new()
         } else {
-            balance_label(&state, balance)
+            hearts(balance)
         },
-        hint: if home {
-            String::new()
-        } else if state.room {
-            input::start_room_hint(state.active, hint_ctx)
-        } else {
-            input::hint(state.active, hint_ctx, own_back)
-        },
-        caption: scene.caption.clone(),
+        caption: scene.caption.clone().filter(|_| page.is_none()),
         // Opened from the account page there is no ride behind the scene:
         // no ride window (its camera drew the test route for nothing; a
         // phone's memory, spec 4C *The phone's memory budget*).
-        ride_window: state.ride_window && !state.page_back,
-        touch: state.active == ActiveInput::Touch,
-        own_back: own_back && !home,
-        // The start room: the mouse has the ‹ Back button too.
-        back_by_mouse: state.room && state.active == ActiveInput::Mouse,
+        // Nor on an upright phone, where it would be a few millimetres.
+        ride_window: state.ride_window && !state.page_back && size.x > size.y,
+        // From the room, the photos and the bike to the panel.
+        back: !home && page.is_none(),
         wall_lights: state.room,
         board: (wall.as_ref().filter(|_| state.room)).map(|w| w.board.clone()),
         calendar: (wall.as_ref().filter(|_| state.room)).map(|w| w.calendar.clone()),
-        // "‹ Workshop" at the left edge of the dressing room (the user's
-        // iPhone, 2026-12-02): not during the fly-in, and not over an
-        // upright phone's picker (its own Back first).
-        to_workshop: (at_the_mirror
-            && !scene.cam.flying_in()
-            && !(scene.picker.is_some() && size.y > size.x))
-            .then_some(scene.to_workshop_focus && keys_or_pad),
-        // "Dressing room ›" at the right edge of the stand and the room
-        // (the user's iPhone, 2026-12-02): not during the fly-in, not over
-        // an open picker or dialog.
-        to_dressing: scene
-            .shows_to_dressing()
-            .then_some(scene.to_dressing_focus && keys_or_pad),
-        // The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05): where
-        // "Dressing room ›" shows, with a ride behind the scene.
+        // The garage door's "Go Ride! 🚴🏻" (the user, 2026-12-05).
         go_ride: scene
             .go_ride_spot(&ctx)
             .map(|_| scene.go_ride_focus && keys_or_pad),
@@ -3018,49 +3340,12 @@ fn write_view(
         rider: rider_show,
         mirror: state.mirror,
         decor: decor.as_ref().and_then(|d| d.view.clone()),
+        page,
     };
     view.set_if_neq(new);
 }
 
-/// The stand bike's condition card (W6): its damaged parts, worst first,
-/// with the repair prices, and *Repair all*.
-pub fn repair_card(g: &Garage, b: &wallet::Bike, balance: i64) -> Vec<String> {
-    let damaged = b.damaged();
-    if damaged.is_empty() {
-        return Vec::new();
-    }
-    let mut d = ocw_sim::damage::Damage::fresh();
-    d.parts = b.conditions();
-    let mut out = vec![format!(
-        "{}: {} {:.0} % ({})",
-        b.name(),
-        d.bike_level().status().icon(),
-        d.bike() * 100.0,
-        d.bike_level().label()
-    )];
-    for (p, _) in &damaged {
-        out.push(picker::repair_line(cat(), g, b, *p));
-    }
-    let total: u32 = damaged
-        .iter()
-        .map(|(p, _)| wallet::repair_quote(cat(), g, b, *p))
-        .sum();
-    out.push(if i64::from(total) <= balance {
-        format!(
-            "Repair all: {} – at a part's hotspot, or workshop.repair all",
-            hearts(i64::from(total))
-        )
-    } else {
-        format!(
-            "Repair all: {} ({} more needed)",
-            hearts(i64::from(total)),
-            hearts(i64::from(total) - balance)
-        )
-    });
-    out
-}
-
-/// The rider's injury at the mirror (W6, Phase 12 Q6): the level and the
+/// The rider's injury over the Rider's list (W6, Phase 12 Q6): the level and the
 /// time to heal (real time; easy riding heals 1 % a minute).
 pub fn injury_card(rider: f64) -> Vec<String> {
     if rider >= 1.0 {
@@ -3080,451 +3365,6 @@ pub fn injury_card(rider: f64) -> Vec<String> {
         ),
     ]
 }
-
-/// The glasses' card under a time-trial helmet.
-const TT_VISOR: &str = "Under the time-trial helmet the visor replaces the glasses.";
-
-/// Whether the worn helmet has a visor in the glasses' place.
-fn tt_visor(g: &Garage) -> bool {
-    g.kit_on(cat(), Slot::Helmet)
-        .is_some_and(|h| h.model == "helmet-tt")
-}
-
-fn picker_view(
-    p: &picker::Picker,
-    g: &Garage,
-    balance: i64,
-    scene: &Workshop,
-    server: Option<&ocw_protocol::BuildInfo>,
-    character: &ocw_core::Character,
-    weight_kg: f64,
-) -> PickerView {
-    let bike = g.bike(&scene.bikes[scene.stand]);
-    let mut last_group = "";
-    let rows = p
-        .rows
-        .iter()
-        .map(|r| {
-            let gname = picker::group(&r.kind);
-            let group = (gname != last_group).then(|| gname.to_string());
-            last_group = gname;
-            let (left, right, locked) = match (&r.kind, p.design) {
-                (picker::Kind::Design(f), Some((_, draft))) => (
-                    if p.slot.is_kit() {
-                        format!("Colour of the {}", f.name().to_lowercase())
-                    } else {
-                        f.name().to_string()
-                    },
-                    f.value(&draft),
-                    false,
-                ),
-                _ => bench::row_text(cat(), g, r, balance)
-                    .unwrap_or_else(|| picker::row_text(cat(), r, balance)),
-            };
-            PickerRowView {
-                group,
-                left,
-                right,
-                locked,
-                stepped: p.is_designer(),
-                ..Default::default()
-            }
-        })
-        .collect();
-    let equipped = if p.slot.is_kit() {
-        g.kit_on(cat(), p.slot)
-    } else {
-        bike.and_then(|b| g.part_on(cat(), b, p.slot))
-    };
-    let focused = p.preview().and_then(|id| cat().get(id));
-    let detail = match (p.slot, focused) {
-        _ if p.bench.is_some() => bench::card(
-            cat(),
-            g,
-            bike,
-            p.bench.unwrap_or(bench::BenchPage::Top),
-            p.focused(),
-        ),
-        // On the swatch row of a kit picker (4N Q30 (a)): the colour.
-        _ if p.on_swatches() => p.swatches.as_ref().map_or_else(Vec::new, |s| {
-            vec![
-                format!("{}: {}", s.field.name(), s.name(s.focus.swatch)),
-                s.field.help().to_string(),
-                "Free – ← / → choose (live in the mirror), Confirm applies; everyone sees it; ↓ the items."
-                    .into(),
-            ]
-        }),
-        _ if p.design_field().is_some() => {
-            let draft = p.design.map(|(_, l)| l).unwrap_or_default();
-            p.design_field().map_or_else(Vec::new, |f| {
-                vec![
-                    format!("{}: {}", f.name(), f.value(&draft)),
-                    f.help().to_string(),
-                    "Free, seen by everyone: ← / → or ‹ › change it, Enter / A or √ applies it."
-                        .into(),
-                ]
-            })
-        }
-        _ if p.is_patterns() => {
-            let newkit = p
-                .focused()
-                .is_some_and(|r| r.kind == picker::Kind::Pattern(ocw_core::KitPattern::Newkit));
-            vec![
-                if newkit {
-                    "The newk.it kit: black with white panels, pink lettering and your name on it; white socks with a pink band – free.".into()
-                } else {
-                    "Free – the jersey in its colour (the row above); the jersey designer has the second and third colour and the race number.".into()
-                },
-                "Confirm or a click applies; everyone sees it.".into(),
-            ]
-        }
-        // (The glasses' picker goes on with the pairs of the catalogue.)
-        _ if p.character.is_some() && focused.is_none() => {
-            let f = p.preview_free();
-            let mut d = vec![
-                f.map_or_else(String::new, picker::Free::caption),
-                "Free – who you are never costs hearts, and never changes the physics.".into(),
-            ];
-            if matches!(
-                p.character,
-                Some(picker::CharSlot::Body | picker::CharSlot::Shape)
-            ) {
-                d.push(format!(
-                    "Height {:.2} m: from the rider profile (Settings → Riders, riders.edit --height)",
-                    f32::from(character.validated().height_cm) / 100.0
-                ));
-                if p.character == Some(picker::CharSlot::Shape) {
-                    let proposal = ocw_core::character::weight_shape(
-                        weight_kg,
-                        Some(f64::from(character.validated().height_cm)),
-                    );
-                    d.push(format!(
-                        "Match my weight: {} (what your weight and height propose; any shape is free)",
-                        proposal.name()
-                    ));
-                }
-            }
-            if f.is_some_and(|f| matches!(f, picker::Free::Glasses(_))) && tt_visor(g) {
-                d.push(TT_VISOR.into());
-            }
-            if p.character == Some(picker::CharSlot::GlassesFrame) {
-                d.push(match picker::worn_glasses(cat(), g) {
-                    Some(pair) => format!("On your {}.", pair.name),
-                    None => {
-                        "For the cycling glasses that cost hearts; Sport wrap and Round keep theirs."
-                            .into()
-                    }
-                });
-            }
-            d
-        }
-        (Slot::Paint, _) => vec![
-            picker::colour_name(p.preview_paint().flatten()),
-            "Paint is free (special designs come later).".into(),
-        ],
-        (Slot::Glasses | Slot::Lens, Some(f)) => {
-            let mut d = picker::detail(cat(), f, equipped, None);
-            if tt_visor(g) {
-                d.push(TT_VISOR.into());
-            }
-            d
-        }
-        (_, Some(f)) => {
-            let ph = bike.map(|b| picker::CardPhysics::of(cat(), g, b, f));
-            let mut d = picker::detail(cat(), f, equipped, ph.as_ref());
-            // The server's word on the bike being ridden (its RiderBuild).
-            if let (Some(e), Some(b)) = (server, bike)
-                && b.profile() == e.profile
-                && g.active_bike().id == b.id
-            {
-                d.insert(
-                    d.len() - 1,
-                    format!("Riding now (server): {}", e.effect.line()),
-                );
-            }
-            d
-        }
-        _ => Vec::new(),
-    };
-    let compare = match (&p.pinned, focused) {
-        (Some(a), Some(b)) => a.part.as_deref().and_then(|id| cat().get(id)).map(|a| {
-            let builds = bike.map(|bk| {
-                (
-                    picker::build_with(cat(), g, bk, Some(a)),
-                    picker::build_with(cat(), g, bk, Some(b)),
-                )
-            });
-            picker::compare(a, b, builds.as_ref().map(|(x, y)| (x, y)))
-        }),
-        _ => None,
-    };
-    let title = match p.character {
-        _ if p.bench.is_some() => p.bench.map(|b| b.title()).unwrap_or_default(),
-        _ if p.is_designer() => format!(
-            "{} – your kit",
-            p.design.map_or("Jersey designer", |(page, _)| page.name())
-        ),
-        Some(c) => format!("{} – your rider", c.name()),
-        None if p.is_patterns() => "Jersey designs – your kit".to_string(),
-        None if p.slot.is_kit() => format!("{} – your kit", p.slot.name()),
-        None => format!("{} – {}", p.slot.name(), bike.map_or("", |b| b.name())),
-    };
-    PickerView {
-        title,
-        rows,
-        focus: p.focus,
-        detail,
-        compare,
-        dialog: p.dialog.as_ref().map(|d| DialogView {
-            title: d.title.clone(),
-            text: d.text.clone(),
-            buttons: d.buttons.iter().map(|b| b.label.clone()).collect(),
-            focus: d.focus,
-        }),
-        tiles: None,
-        subtitle: None,
-        swatches: None,
-        steps: false,
-        keypad: p.keypad,
-        // The designer's hint comes and goes with every step of a value.
-        kept_line: p.is_designer().then(|| CHOOSE_HINT.to_string()),
-    }
-}
-
-/// The picker as tiles (spec §14 Phase 4, 4B / 4G *Tiles*): each row's
-/// thumbnail (the part's model on the bike's profile in its paint; a
-/// paint row: the bike in that colour), its gain against the slot's base
-/// part on this bike within the caps (flat and 6 % climb, or the race
-/// mode's word that parts are cosmetic) and its weight, the grid scrolled
-/// to the focus, and the whole bike against the stock bike under the
-/// title.
-fn fill_tiles(
-    v: &mut PickerView,
-    p: &picker::Picker,
-    g: &Garage,
-    scene: &Workshop,
-    mode: ocw_sim::PhysicsMode,
-    frame: ocw_core::Rgb,
-) {
-    use ocw_client::part_tiles::{self, COLUMNS, VISIBLE_ROWS};
-    let Some(bike) = g.bike(&scene.bikes[scene.stand]) else {
-        return;
-    };
-    let paint = bike.paint().unwrap_or(frame);
-    for (row, r) in v.rows.iter_mut().zip(&p.rows) {
-        row.group = None;
-        match (&r.kind, r.part.as_deref().and_then(|id| cat().get(id))) {
-            (picker::Kind::Paint(c), _) => {
-                row.thumb = Some(ThumbKey::Part(PartThumb {
-                    profile: bike.profile(),
-                    slot: "paint".into(),
-                    model: "stock".into(),
-                    paint: c.unwrap_or(frame),
-                }));
-                let t = part_tiles::tile_text(&row.left, &row.right, false, None, mode);
-                row.gain = t.gain;
-            }
-            (_, Some(part)) => {
-                row.thumb = Some(ThumbKey::Part(PartThumb {
-                    profile: bike.profile(),
-                    slot: part.slot.id().into(),
-                    model: part.model.clone(),
-                    paint,
-                }));
-                // The tile's name without the weight and tier of the row.
-                row.left = part.name.clone();
-                let gain = picker::tile_gain(cat(), g, bike, part);
-                let t =
-                    part_tiles::tile_text(&row.left, &row.right, row.locked, gain.as_ref(), mode);
-                row.gain = t.gain;
-                row.weight = t.weight;
-                row.capped = t.capped;
-                row.right = format!("{} · {}", part.tier.name(), row.right);
-            }
-            _ => {}
-        }
-    }
-    // The focused tile's numbers on the card too.
-    if let Some(r) = v.rows.get(v.focus).filter(|r| !r.weight.is_empty()) {
-        let line = format!("Against the base part: {} · {}", r.gain, r.weight);
-        let at = v.detail.len().min(2);
-        v.detail.insert(at, line);
-    }
-    // Under the tiles the renderer shows what fits of the card, in this
-    // order, without the name (on the focused tile; bug 2026-11-17: the
-    // card ran out at the panel's bottom).
-    if !v.detail.is_empty() {
-        v.detail.remove(0);
-    }
-    v.detail.sort_by_key(|l| picker::tile_card_rank(l));
-    // Every tile: those that do not fit the grid's rows lie in one row
-    // that swipes (4G *A row that swipes*; the renderer decides by the
-    // window's shape).
-    v.tiles = Some(TilesView {
-        cols: COLUMNS,
-        first: 0,
-        shown: v.rows.len(),
-        rows: VISIBLE_ROWS,
-    });
-    if v.subtitle.is_none() && p.slot != Slot::Paint {
-        let now = picker::build_with(cat(), g, bike, None);
-        v.subtitle = Some(match part_tiles::cosmetic_now(mode) {
-            Some(note) => format!("{} – parts: {note}", part_tiles::bike_gain_line(&now)),
-            None => part_tiles::bike_gain_line(&now),
-        });
-    }
-}
-
-/// The mirror's pickers as tiles (spec §14 Phase 4, 4N; the same tile
-/// model as the menu's editor): each row a rendering of the rider wearing
-/// it – the face for the head's slots, the whole rider for the body's, the
-/// hands for the gloves – keyed by the look with that row, the colours as
-/// swatches; the focused tile previews on the rider at once, Confirm (or a
-/// click) keeps it, Back restores the saved look.
-fn fill_rider_tiles(v: &mut PickerView, p: &picker::Picker, scene: &Workshop, ctx: &Ctx) {
-    use ocw_client::part_tiles::COLUMNS;
-    use ocw_render::thumbs::RiderThumb;
-    let shot = scene.dress.slot().shot();
-    // A kit picker with a swatch row shows its items in the selected
-    // colour (4N Q30 (a)); the others the saved look.
-    let look = p
-        .swatches
-        .as_ref()
-        .and(scene.design_preview())
-        .unwrap_or(ctx.look);
-    for (row, r) in v.rows.iter_mut().zip(&p.rows) {
-        match r.kind {
-            picker::Kind::Free(picker::Free::Skin(i)) => {
-                row.swatch = Some(
-                    ocw_core::Character {
-                        skin: i,
-                        ..ctx.character
-                    }
-                    .skin_colour(),
-                );
-            }
-            picker::Kind::Free(picker::Free::HairColour(c)) => row.swatch = Some(c),
-            // The cycling glasses' frame (4C; the first: the worn pair's
-            // own, else the commonest black).
-            picker::Kind::Free(picker::Free::GlassesFrame(c)) => {
-                row.swatch = Some(c.unwrap_or_else(|| {
-                    picker::worn_glasses(ctx.cat, ctx.garage)
-                        .unwrap_or(&ocw_core::glasses::PAIRS[0])
-                        .frame
-                }));
-            }
-            picker::Kind::Free(picker::Free::FacialHairColour(c)) => {
-                row.swatch = Some(c.unwrap_or_else(|| ctx.character.hair_shown()));
-            }
-            // The make-up's colours (4S F3; none: the lips' own, the skin).
-            picker::Kind::Free(picker::Free::Lips(i)) => {
-                row.swatch = Some(
-                    ocw_core::Character {
-                        lip_makeup: i,
-                        ..ctx.character
-                    }
-                    .lip_colour(),
-                );
-            }
-            // The hair tie's colours (4S F4; the first: the hair's own).
-            picker::Kind::Free(picker::Free::HairTie(i)) => {
-                row.swatch = Some(
-                    ocw_core::Character {
-                        hair_tie: i,
-                        ..ctx.character
-                    }
-                    .hair_tie_colour(),
-                );
-            }
-            picker::Kind::Free(picker::Free::Eyeliner(i)) => {
-                let c = ocw_core::Character {
-                    eyeliner: i,
-                    ..ctx.character
-                };
-                row.swatch = Some(c.liner_colour().unwrap_or_else(|| c.skin_colour()));
-            }
-            picker::Kind::Pattern(pattern) => {
-                let (character, kit) = scene.rider_look_with(ctx, None);
-                row.thumb = Some(ThumbKey::Rider(RiderThumb {
-                    look: ocw_core::RiderLook {
-                        character,
-                        ..picker::with_pattern(p.design.map_or(look, |(_, l)| l), pattern)
-                    },
-                    kit,
-                    shot,
-                }));
-            }
-            picker::Kind::Design(_) => {}
-            _ => {
-                let (mut character, mut kit) = scene.rider_look_with(ctx, Some(r));
-                // The glasses' tiles in the lens of the colour row.
-                character.lens = look.character.lens;
-                if scene.helmet_off() {
-                    kit.push(ocw_assets::rider::HELMET_OFF.to_string());
-                }
-                row.thumb = Some(ThumbKey::Rider(RiderThumb {
-                    look: ocw_core::RiderLook { character, ..look },
-                    kit,
-                    shot,
-                }));
-            }
-        }
-    }
-    v.tiles = Some(TilesView {
-        cols: COLUMNS,
-        first: 0,
-        shown: v.rows.len(),
-        rows: RIDER_TILE_ROWS,
-    });
-    v.swatches = p.swatches.as_ref().map(swatch_row_view);
-}
-
-/// What a press chooses and what is only a preview (spec 14 Phase 4, 4R):
-/// the rider's own tile gets ✓ and a solid frame, the focused other one the
-/// word *preview* and a lighter outline, and a hint says how to choose.
-pub const CHOOSE_HINT: &str = "Preview – press A / Enter / click to choose";
-
-fn mark_choice(v: &mut PickerView, p: &picker::Picker, look: &ocw_core::RiderLook) {
-    if p.tiles() {
-        for (i, row) in v.rows.iter_mut().enumerate() {
-            row.chosen = p.is_chosen(i, look);
-            row.previewed = p.is_previewed(i, look);
-        }
-    } else if p.field_previewed() {
-        // The jersey designer's field: the draft differs from the saved one.
-        if let Some(row) = v.rows.get_mut(p.focus) {
-            row.previewed = true;
-            row.right.push_str("  (preview)");
-        }
-    }
-    if p.previewing(look) && v.subtitle.is_none() {
-        v.subtitle = Some(CHOOSE_HINT.to_string());
-    }
-}
-
-/// A kit picker's swatch row as shown (spec §14 Phase 4, 4N Q30 (a)):
-/// every colour (the standard one as the model's own), the selected one
-/// outlined, the label naming it.
-pub fn swatch_row_view(s: &picker::Swatches) -> ocw_render::workshop::SwatchRowView {
-    ocw_render::workshop::SwatchRowView {
-        label: format!(
-            "Colour of the {}: {}",
-            match s.field {
-                designer::Field::First => "jersey".to_string(),
-                f => f.name().to_lowercase(),
-            },
-            s.name(s.focus.swatch)
-        ),
-        colours: (0..s.colours.len()).map(|i| s.shown(i)).collect(),
-        selected: s.focus.swatch,
-        chosen: s.saved,
-        focused: s.focus.on_swatches,
-        standard: s.colours.iter().position(Option::is_none),
-    }
-}
-
-/// Rows of the rider's tiles shown at once (square pictures).
-pub const RIDER_TILE_ROWS: usize = 2;
 
 /// `workshop.apply`: run by the scene when it closes with a change.
 pub fn register_apply(app: &mut App) {

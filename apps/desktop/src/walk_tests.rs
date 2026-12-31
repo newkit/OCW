@@ -539,6 +539,10 @@ const ROOM_LINES: &[&str] = &[
     "workshop.mirror on",
     "workshop.mirror off",
     "workshop.ride_window off",
+    "workshop.page jersey --choose jersey.aero.upper",
+    "workshop.page hair --more",
+    "workshop.page bike",
+    "workshop.undo",
 ];
 
 /// Lines that lead to a ride: run last, each in a room of its own.
