@@ -70,6 +70,7 @@ mod roads_cmd;
 mod roads_free_tests;
 mod roofs_cmd;
 mod route_index_cmd;
+mod steep_cmd;
 mod traffic_counts_cmd;
 mod walls_cmd;
 #[cfg(test)]
@@ -965,6 +966,30 @@ enum Cmd {
         /// … within this many metres.
         #[arg(long, default_value_t = 60.0)]
         radius: f64,
+    },
+    /// Every rideable way steeper than 30 % as it is ridden, with its
+    /// reason – the ground, a bridge or tunnel, a short street between two
+    /// junctions, a step in the drawn surface (spec 4.3 *Steep roads are
+    /// listed with their reason*) – as TSV. For a package or a region's
+    /// solved roads (`.ocwroads`).
+    SteepRoads {
+        #[arg(long)]
+        world: PathBuf,
+        /// New TSV file. An existing file is never overwritten.
+        #[arg(long)]
+        out: PathBuf,
+        /// Source GeoTIFF files or folders in descending priority.
+        #[arg(long, required_unless_present_any = ["hgt", "no_dem"])]
+        dem: Vec<PathBuf>,
+        /// SRTM fallback files (.hgt).
+        #[arg(long)]
+        hgt: Vec<PathBuf>,
+        /// Average the GeoTIFF grids to this cell size in metres.
+        #[arg(long, requires = "dem", value_name = "M")]
+        dem_cell: Option<f64>,
+        /// Run without source elevation data and leave terrain grade unknown.
+        #[arg(long, conflicts_with_all = ["dem", "hgt", "dem_cell"])]
+        no_dem: bool,
     },
     /// Diagnostics: the OSM areas (land use, water, buildings) that contain
     /// a point and the waterways near it, with their land class.
@@ -7272,7 +7297,63 @@ fn dem_tiles(
     out
 }
 
-/// `world-builder dem-diff`: DTM minus SRTM where the DTM covers.
+/// The box round a road graph, for the elevation tiles.
+fn graph_box(g: &ocw_world::graph::RoadGraph, proj: &ocw_world::geo::Projection) -> Region {
+    let mut near = Region {
+        min_lat: f64::INFINITY,
+        min_lon: f64::INFINITY,
+        max_lat: f64::NEG_INFINITY,
+        max_lon: f64::NEG_INFINITY,
+        polygon: Polygon::default(),
+        origin: None,
+        kind: Default::default(),
+    };
+    for &v in &g.vertices {
+        let (la, lo) = proj.unproject(v);
+        near.min_lat = near.min_lat.min(la);
+        near.max_lat = near.max_lat.max(la);
+        near.min_lon = near.min_lon.min(lo);
+        near.max_lon = near.max_lon.max(lo);
+    }
+    near
+}
+
+fn steep_roads(src: &SourceArgs, world: &std::path::Path, out: &std::path::Path, no_dem: bool) {
+    let fail = |e: String| -> ! {
+        eprintln!("{e}");
+        std::process::exit(1)
+    };
+    if let Ok(input) = world.canonicalize()
+        && out.canonicalize().is_ok_and(|output| output == input)
+    {
+        fail("choose an output file different from the world".into());
+    }
+    let pkg = if world.extension().is_some_and(|x| x == "ocwroads") {
+        roads_cmd::read(world).unwrap_or_else(|e| fail(e)).pkg
+    } else {
+        read_package(world)
+    };
+    let proj = pkg.projection();
+    let Some(g) = &pkg.graph else {
+        fail(format!("{}: no road graph", world.display()))
+    };
+    let dem = (!no_dem).then(|| load_dem(src, &graph_box(g, &proj)));
+    if let Some(d) = &dem
+        && d.tiles.is_empty()
+        && d.grids.is_empty()
+    {
+        fail("no source elevation data loaded. Use --no-dem for a report without terrain".into());
+    }
+    let ground = |p: [f64; 2]| {
+        let (lat, lon) = proj.unproject(p);
+        dem.as_ref()?.elevation(lat, lon)
+    };
+    if let Err(e) = steep_cmd::run(&pkg, (!no_dem).then_some(&ground), out) {
+        fail(format!("{}: {e}", out.display()));
+    }
+    println!("steep-roads: {}", out.display());
+}
+
 /// `profile-causes`: [`profile_causes_cmd::run`] on a roads file.
 fn profile_causes(
     src: &SourceArgs,
@@ -7289,28 +7370,8 @@ fn profile_causes(
     let Some(g) = &r.pkg.graph else {
         fail(format!("{}: no road graph", roads.display()))
     };
-    let mut near = Region {
-        min_lat: f64::INFINITY,
-        min_lon: f64::INFINITY,
-        max_lat: f64::NEG_INFINITY,
-        max_lon: f64::NEG_INFINITY,
-        polygon: Polygon::default(),
-        origin: None,
-        kind: Default::default(),
-    };
-    let mut add = |p: [f64; 2], m: f64| {
-        for (dx, dz) in [(-m, -m), (m, m), (-m, m), (m, -m)] {
-            let (la, lo) = proj.unproject([p[0] + dx, p[1] + dz]);
-            near.min_lat = near.min_lat.min(la);
-            near.max_lat = near.max_lat.max(la);
-            near.min_lon = near.min_lon.min(lo);
-            near.max_lon = near.max_lon.max(lo);
-        }
-    };
+    let near = graph_box(g, &proj);
     let around = around.map(|((la, lo), m)| (proj.project(la, lo), m));
-    for &v in &g.vertices {
-        add(v, 0.0);
-    }
     let dem = load_dem(src, &near);
     if let Err(e) = profile_causes_cmd::run(g, &proj, &dem, out, around) {
         fail(format!("{}: {e}", out.display()));
@@ -7318,6 +7379,7 @@ fn profile_causes(
     println!("profile-causes: {}", out.display());
 }
 
+/// `world-builder dem-diff`: DTM minus SRTM where the DTM covers.
 fn dem_diff(src: &SourceArgs, bbox: &Region, step: f64) {
     let dem = load_dem(src, bbox);
     let srtm = Dem::from_hgt(dem.tiles.clone());
@@ -7577,6 +7639,25 @@ fn main() {
             around,
             radius,
         } => profile_causes(&src, &roads, &out, around.map(|p| (p, radius))),
+        Cmd::SteepRoads {
+            world,
+            out,
+            dem,
+            hgt,
+            dem_cell,
+            no_dem,
+        } => {
+            // A solved road graph already carries the roads and region.
+            // Never compare another region with the pilot's default HGT.
+            let src = SourceArgs {
+                pbf: vec![],
+                poly: vec![],
+                hgt,
+                dem,
+                dem_cell,
+            };
+            steep_roads(&src, &world, &out, no_dem);
+        }
         Cmd::ImageryCells {
             world,
             crs,
@@ -8829,6 +8910,38 @@ mod tests {
         let tiles = dem_tiles(utm, &b, 1000.0, (0.0, 0.0));
         assert!(tiles.contains(&(426, 5303)) && tiles.contains(&(425, 5302)));
         assert_eq!(tiles.len(), 4);
+    }
+
+    #[test]
+    fn steep_roads_uses_only_the_requested_elevations() {
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    "world-builder",
+                    "steep-roads",
+                    "--world",
+                    "w",
+                    "--out",
+                    "r.tsv",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--no-dem", "--hgt", "a.hgt"]).is_err());
+        assert!(parse(&["--dem", "a", "--no-dem"]).is_err());
+        assert!(parse(&["--no-dem", "--dem-cell", "5"]).is_err());
+        assert!(parse(&["--no-dem"]).is_ok());
+        assert!(parse(&["--hgt", "a.hgt"]).is_ok());
+        let Cmd::SteepRoads { hgt, dem, .. } = parse(&["--dem", "first", "--dem", "second"])
+            .unwrap()
+            .command
+        else {
+            panic!()
+        };
+        assert!(hgt.is_empty());
+        assert_eq!(dem, [PathBuf::from("first"), PathBuf::from("second")]);
     }
 
     #[test]
