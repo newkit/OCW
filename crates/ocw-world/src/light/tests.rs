@@ -650,6 +650,7 @@ mod tiles {
             piers: Vec::new(),
             arches: Vec::new(),
             rails: None,
+            sides: Default::default(),
         };
         p.bridges = Some(BTreeMap::from([(a, vec![bridge])]));
         p

@@ -25,8 +25,12 @@
 //!   ring, the road going on past the abutment: the one with the smallest
 //!   turn, at most [`CONTINUE_TURN_DEG`]);
 //!   where it would come nearer, it is cut, and runs shorter than
-//!   [`MIN_RUN_M`] are left out. A railing where no road meets the deck
+//!   [`MIN_RUN_M`] are left out, and so are the stubs a cut leaves
+//!   ([`strips::without_stubs`]). A railing where no road meets the deck
 //!   stays full length;
+//! - where another way runs **beside** the deck, one whole barrier stands
+//!   in the free strip between the two, or none ([`strips`]; section
+//!   `BRSD`);
 //! - an **abutment** or a **pier** keeps [`RAIL_CLEAR_M`] from every
 //!   carriageway lying from [`BELOW_M`] under its foot to its top (a road
 //!   under the deck): it is left out where it would not (the deck spans
@@ -49,10 +53,12 @@
 
 use std::collections::HashMap;
 
+pub mod strips;
+
 use crate::bridges::{
-    Arch, Bridge, BridgeStructure, COVERED_WALL_M, DECK_TOP_BELOW_M, FOUNDATION_M, KERB_M,
-    PARAPET_H_M, PARAPET_T_M, RAIL_H_M, RailRuns, Railing, SUSPENSION_TOWERS_AT, TRUSS_INSET_M,
-    deck_bottom, suspension_tower_m, truss_height,
+    Arch, Bridge, BridgeSides, BridgeStructure, COVERED_WALL_M, DECK_TOP_BELOW_M, FOUNDATION_M,
+    KERB_M, PARAPET_H_M, PARAPET_T_M, RAIL_H_M, RailRuns, Railing, SUSPENSION_TOWERS_AT,
+    TRUSS_INSET_M, deck_bottom, suspension_tower_m, truss_height,
 };
 use crate::graph::RoadGraph;
 use crate::package::{TileKey, WorldPackage};
@@ -141,19 +147,30 @@ pub struct ClipStats {
     pub arches_dropped: usize,
     /// Suspension bridges with a tower on a road, drawn as beam bridges.
     pub suspensions_as_beams: usize,
+    /// Sides with a barrier in the strip beside another way, sides left to
+    /// the bigger way's barrier, decks ending at the bigger one's edge, and
+    /// stubs of railing left out ([`strips`]).
+    pub strips: usize,
+    pub shared: usize,
+    pub decks_narrowed: usize,
+    pub stubs: usize,
 }
 
 impl ClipStats {
     pub fn summary(&self) -> String {
         format!(
-            "{} bridge(s) with railings cut back at junctions ({:.1} m of railing), {} abutment(s) and {} pier(s) on a road left out, {} arch(es) joined over a pier left out, {} on a road left out, {} suspension bridge(s) with a tower on a road drawn as beam bridges",
+            "{} bridge(s) with railings cut back at junctions ({:.1} m of railing), {} abutment(s) and {} pier(s) on a road left out, {} arch(es) joined over a pier left out, {} on a road left out, {} suspension bridge(s) with a tower on a road drawn as beam bridges; beside another way: {} side(s) with a barrier in the strip between them, {} left to the bigger way's, {} deck side(s) ending at the bigger one's; {} stub(s) of railing left out",
             self.bridges_cut,
             self.railing_cut_m,
             self.abutments_dropped,
             self.piers_dropped,
             self.arches_merged,
             self.arches_dropped,
-            self.suspensions_as_beams
+            self.suspensions_as_beams,
+            self.strips,
+            self.shared,
+            self.decks_narrowed,
+            self.stubs
         )
     }
 }
@@ -183,6 +200,21 @@ impl<'a> Spaces<'a> {
         hi: f64,
         skip: &dyn Fn(u32) -> bool,
     ) -> Option<SurfaceHit> {
+        self.at(p).carriageway_hit(p, r, lo, hi, skip)
+    }
+
+    /// [`Self::hit`] of the ways alone, on junction surfaces and places too.
+    fn way(
+        &mut self,
+        p: [f64; 2],
+        r: f64,
+        [lo, hi]: [f64; 2],
+        skip: &dyn Fn(u32) -> bool,
+    ) -> Option<SurfaceHit> {
+        self.at(p).way_hit(p, r, lo, hi, skip)
+    }
+
+    fn at(&mut self, p: [f64; 2]) -> &RoadSpace {
         let key = TileKey::containing(p, f64::from(self.pkg.tile_size_m));
         let pkg = self.pkg;
         // The bridges come tile by tile: older tiles are not asked again.
@@ -192,7 +224,6 @@ impl<'a> Spaces<'a> {
         self.map
             .entry(key)
             .or_insert_with(|| RoadSpace::for_structures(pkg, key))
-            .carriageway_hit(p, r, lo, hi, skip)
     }
 }
 
@@ -200,6 +231,16 @@ impl<'a> Spaces<'a> {
 /// own and the edges continuing its road at its ends.
 struct Skips {
     by_id: HashMap<u64, usize>,
+}
+
+/// What [`Skips::of`] tells of a bridge.
+struct Own {
+    /// Its edge.
+    edge: usize,
+    /// It and the edges continuing its road.
+    keep: Vec<u32>,
+    /// The edge continuing it at the deck's start and end.
+    next: [Option<usize>; 2],
 }
 
 impl Skips {
@@ -214,9 +255,10 @@ impl Skips {
     }
 
     /// The own edge's index and the continuing edges of bridge `b`.
-    fn of(&self, g: &RoadGraph, adj: &[Vec<usize>], b: &Bridge) -> Option<(usize, Vec<u32>)> {
+    fn of(&self, g: &RoadGraph, adj: &[Vec<usize>], b: &Bridge) -> Option<Own> {
         let &ei = self.by_id.get(&b.edge.0)?;
         let mut keep = vec![ei as u32];
+        let mut next = [None; 2];
         for (k, v) in end_vertices(g, ei, b) {
             let Some(v) = v else { continue };
             // Arriving at the vertex along the deck.
@@ -255,9 +297,14 @@ impl Skips {
             }
             if let Some((_, o)) = best {
                 keep.push(o as u32);
+                next[k] = Some(o);
             }
         }
-        Some((ei, keep))
+        Some(Own {
+            edge: ei,
+            keep,
+            next,
+        })
     }
 }
 
@@ -579,6 +626,244 @@ fn samples(len: f32) -> Vec<f32> {
     (0..=n).map(|k| (k as f32 * STEP_M).min(len)).collect()
 }
 
+/// A bridge's sides as planned on their own.
+struct Planned {
+    key: TileKey,
+    index: usize,
+    own: Own,
+    sides: [strips::Side; 2],
+}
+
+/// How the bridges lie to each other.
+struct Neighbours<'a> {
+    g: &'a RoadGraph,
+    adj: &'a [Vec<usize>],
+    bridges: &'a crate::bridges::Bridges,
+    plans: &'a [Planned],
+    /// The plans of the bridges on an edge.
+    of_edge: HashMap<u32, Vec<usize>>,
+    /// Of two edges (the lower number first) beside each other: how much
+    /// higher the second lies where that is most (m).
+    up: HashMap<(u32, u32), f64>,
+}
+
+impl<'a> Neighbours<'a> {
+    fn new(
+        g: &'a RoadGraph,
+        adj: &'a [Vec<usize>],
+        bridges: &'a crate::bridges::Bridges,
+        plans: &'a [Planned],
+    ) -> Self {
+        let mut of_edge: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut up: HashMap<(u32, u32), f64> = HashMap::new();
+        for (k, p) in plans.iter().enumerate() {
+            let own = p.own.edge as u32;
+            of_edge.entry(own).or_default().push(k);
+            for w in p.sides.iter().flat_map(|s| s.ways()) {
+                let (at, v) = if own < w.edge {
+                    ((own, w.edge), w.up)
+                } else {
+                    ((w.edge, own), -w.up)
+                };
+                let most = up.entry(at).or_insert(v);
+                // (Of the same up and down the up: from either side alike.)
+                if (v.abs(), v) > (most.abs(), *most) {
+                    *most = v;
+                }
+            }
+        }
+        Self {
+            g,
+            adj,
+            bridges,
+            plans,
+            of_edge,
+            up,
+        }
+    }
+
+    fn bridge(&self, k: usize) -> &'a Bridge {
+        &self.bridges[&self.plans[k].key][self.plans[k].index]
+    }
+
+    /// `edge` and those before and behind it (at a deck's end the way beside
+    /// may be found as the edge before or behind the bridge).
+    fn road(&self, edge: u32) -> Vec<u32> {
+        let e = &self.g.edges[edge as usize];
+        let next = [e.from.0, e.to.0].map(|v| self.adj.get(v as usize).into_iter().flatten());
+        let mut all = vec![edge];
+        all.extend(next.into_iter().flatten().map(|&e| e as u32));
+        all
+    }
+
+    fn bigger(&self, own: u32, e: u32) -> bool {
+        use crate::junction::rank::Rank;
+        Rank::strip(self.g, e as usize) < Rank::strip(self.g, own as usize)
+    }
+
+    /// Whether between `own` and the way of `e` that one's barrier stands:
+    /// the higher way's where one lies clearly higher somewhere, else the
+    /// bigger way's. From both ways the same.
+    fn yields(&self, own: u32, e: u32) -> bool {
+        let up = |e: u32| {
+            let at = (own.min(e), own.max(e));
+            let v = self.up.get(&at)?;
+            Some(if own < e { *v } else { -*v })
+        };
+        let on_bridge = |e: &u32| self.of_edge.contains_key(e);
+        let beside = if on_bridge(&e) {
+            e
+        } else {
+            let mut near = self.road(e).into_iter();
+            near.find(|n| *n != own && on_bridge(n) && up(*n).is_some())
+                .unwrap_or(e)
+        };
+        match up(beside) {
+            Some(v) if v.abs() > strips::SHARED_UP_M => v > 0.0,
+            _ => self.bigger(own, beside),
+        }
+    }
+
+    fn deck_of(&self, edge: u32, p: [f64; 2]) -> Option<f64> {
+        self.of_edge.get(&edge)?.iter().find_map(|&k| {
+            let b = self.bridge(k);
+            let (d, y) = b.deck_near(p[0] as f32, p[1] as f32)?;
+            (d <= b.width_m / 2.0 + KERB_M + 0.05).then_some(f64::from(y))
+        })
+    }
+
+    /// How far the railing of `side` of bridge `k` goes on on the next decks
+    /// beyond its end `end` (m; no farther than need be), as `drawn`.
+    fn goes_on(&self, drawn: &[Bridge], k: usize, side: usize, end: usize) -> f32 {
+        let (mut k, mut side, mut end, mut on) = (k, side, end, 0.0);
+        for _ in 0..16 {
+            let b = &drawn[k];
+            let at = b.points[if end == 0 { 0 } else { b.points.len() - 1 }];
+            let Some(next) = self.plans[k].own.next[end] else {
+                break;
+            };
+            let meets = |k: &usize| {
+                let p = &drawn[*k].points;
+                [p[0], p[p.len() - 1]]
+                    .iter()
+                    .position(|q| crate::junction::len32(q[0] - at[0], q[2] - at[2]) < 0.5)
+            };
+            let on_it = self.of_edge.get(&(next as u32)).into_iter().flatten();
+            let Some((n, from)) = on_it.filter_map(|n| Some((*n, meets(n)?))).next() else {
+                break;
+            };
+            // (The same side of the way, whichever way the deck runs.)
+            side = if from == end { 1 - side } else { side };
+            let len = drawn[n].length_m();
+            let runs = drawn[n].barriers(side);
+            let run = runs.iter().find(|r| {
+                if from == 0 {
+                    r.from_m() < 0.05
+                } else {
+                    r.to_m() > len - 0.05
+                }
+            });
+            let Some(l) = run.map(|r| r.to_m() - r.from_m()) else {
+                break;
+            };
+            on += l;
+            if on >= strips::LOOSE_M || l < len - 0.05 {
+                break;
+            }
+            (k, end) = (n, 1 - from);
+        }
+        on
+    }
+}
+
+/// So often the sides are decided anew with what the bridges around got.
+const ROUNDS: usize = 8;
+
+/// The sides of the bridges with those around them known: whose barrier
+/// stands between two ways, and where a railing goes on on the next deck.
+fn finish_sides(
+    g: &RoadGraph,
+    adj: &[Vec<usize>],
+    bridges: &crate::bridges::Bridges,
+    plans: &[Planned],
+    st: &mut ClipStats,
+) -> HashMap<(TileKey, usize), (Option<RailRuns>, BridgeSides)> {
+    let near = Neighbours::new(g, adj, bridges, plans);
+    let whole: Vec<Bridge> = (0..plans.len())
+        .map(|k| Bridge {
+            rails: None,
+            sides: BridgeSides::default(),
+            ..near.bridge(k).clone()
+        })
+        .collect();
+    let round = |drawn: &[Bridge]| -> Vec<[strips::Done; 2]> {
+        let mut standing = strips::Standing::new();
+        for (p, b) in plans.iter().zip(drawn) {
+            strips::stands(&mut standing, p.own.edge as u32, b);
+        }
+        let of = |(k, p): (usize, &Planned)| {
+            let own = p.own.edge as u32;
+            let others = |edge: u32| near.road(edge).into_iter().filter(move |&e| e != own);
+            let around = strips::Around {
+                yields: &|e| near.yields(own, e),
+                walls: &|e| {
+                    let from = others(e).filter(|&e| near.yields(own, e));
+                    let all = from.filter_map(|e| standing.get(&e));
+                    all.flatten().copied().collect()
+                },
+                bigger: &|e| near.bigger(own, e),
+                deck: &|e, at| {
+                    let mut from = others(e).filter(|&e| near.bigger(own, e));
+                    from.find_map(|e| near.deck_of(e, at))
+                },
+            };
+            [0, 1].map(|side| {
+                let on = [0, 1].map(|end| near.goes_on(drawn, k, side, end));
+                strips::finish(&whole[k], side, &p.sides[side], on, &around)
+            })
+        };
+        plans.iter().enumerate().map(of).collect()
+    };
+    let drawn = |done: &[[strips::Done; 2]]| -> Vec<Bridge> {
+        let of = |(b, d): (&Bridge, &[strips::Done; 2])| Bridge {
+            rails: rails_of(b, d),
+            sides: strips::sides_of(d.clone()),
+            ..b.clone()
+        };
+        whole.iter().zip(done).map(of).collect()
+    };
+    let mut done = round(&whole);
+    let mut now = drawn(&done);
+    for _ in 1..ROUNDS {
+        done = round(&now);
+        let next = drawn(&done);
+        let settled = next == now;
+        now = next;
+        if settled {
+            break;
+        }
+    }
+    let mut out = HashMap::new();
+    for ((p, b), done) in plans.iter().zip(now).zip(&done) {
+        for d in done {
+            st.railing_cut_m += f64::from(b.length_m() - d.kept_m);
+            st.strips += usize::from(!d.barriers.is_empty());
+            st.shared += usize::from(d.shared);
+            st.decks_narrowed += usize::from(!d.reach.is_empty());
+            st.stubs += d.stubs;
+        }
+        out.insert((p.key, p.index), (b.rails, b.sides));
+    }
+    out
+}
+
+/// The runs on the usual line, where a side is not whole.
+fn rails_of(b: &Bridge, done: &[strips::Done; 2]) -> Option<RailRuns> {
+    let whole = || vec![[0.0, b.length_m()]];
+    (done.iter().any(|d| d.runs.is_some()))
+        .then(|| [0, 1].map(|k| done[k].runs.clone().unwrap_or_else(whole)))
+}
+
 /// Cuts the railings of `pkg`'s bridges back where they would enter
 /// another road's carriageway or a junction surface, and leaves out the
 /// abutments and piers that would stand on a carriageway (see the
@@ -598,13 +883,49 @@ pub fn clip_bridges(pkg: &mut WorldPackage) -> ClipStats {
     type Change = (
         TileKey,
         usize,
-        Option<[Vec<[f32; 2]>; 2]>,
+        Option<RailRuns>,
+        BridgeSides,
         [bool; 2],
         Vec<usize>,
         Option<(Vec<Arch>, usize, usize)>,
         bool,
     );
     let mut changes: Vec<Change> = Vec::new();
+    // The sides of every bridge on its own first: tile by tile, as the road
+    // spaces are kept.
+    let mut plans: Vec<Planned> = Vec::new();
+    let sides = {
+        let mut spaces = Spaces::new(pkg);
+        for (key, list) in pkg.bridges.as_ref().expect("checked") {
+            for (i, b) in list.iter().enumerate() {
+                if b.points.len() < 2 {
+                    continue;
+                }
+                let Some(own) = skips.of(&g, &adj, b) else {
+                    continue;
+                };
+                let skip = |e: u32| own.keep.contains(&e);
+                let side = [0, 1].map(|side| {
+                    strips::plan(&mut spaces, &g, b, side, &skip, &mut |sp, s| {
+                        rail_hit(sp, b, side, s, RAIL_CLEAR_M, &skip).is_some()
+                    })
+                });
+                plans.push(Planned {
+                    key: *key,
+                    index: i,
+                    own,
+                    sides: side,
+                });
+            }
+        }
+        finish_sides(
+            &g,
+            &adj,
+            pkg.bridges.as_ref().expect("checked"),
+            &plans,
+            &mut st,
+        )
+    };
     {
         let mut spaces = Spaces::new(pkg);
         for (key, list) in pkg.bridges.as_ref().expect("checked") {
@@ -612,44 +933,12 @@ pub fn clip_bridges(pkg: &mut WorldPackage) -> ClipStats {
                 if b.points.len() < 2 {
                     continue;
                 }
-                let Some((ei, keep)) = skips.of(&g, &adj, b) else {
+                let Some(Own { edge: ei, .. }) = skips.of(&g, &adj, b) else {
                     continue;
                 };
-                let rail_skip = |e: u32| keep.contains(&e);
                 let own_skip = |e: u32| e as usize == ei;
-                let len = b.length_m();
-                let mut rails: RailRuns = [Vec::new(), Vec::new()];
-                let mut cut = false;
-                for (side, runs) in rails.iter_mut().enumerate() {
-                    let mut start: Option<f32> = None;
-                    let mut last = 0.0;
-                    let mut any = false;
-                    for s in samples(len) {
-                        if rail_hit(&mut spaces, b, side, s, RAIL_CLEAR_M, &rail_skip).is_some() {
-                            any = true;
-                            if let Some(a) = start.take()
-                                && last - a >= MIN_RUN_M
-                            {
-                                runs.push([a, last]);
-                            }
-                        } else {
-                            start.get_or_insert(s);
-                            last = s;
-                        }
-                    }
-                    if let Some(a) = start
-                        && last - a >= MIN_RUN_M
-                    {
-                        runs.push([a, last]);
-                    }
-                    if any {
-                        cut = true;
-                        let kept: f32 = runs.iter().map(|r| r[1] - r[0]).sum();
-                        st.railing_cut_m += f64::from(len - kept);
-                    } else {
-                        *runs = vec![[0.0, len]];
-                    }
-                }
+                let (rails, side) = sides.get(&(*key, i)).cloned().unwrap_or_default();
+                let cut = rails.is_some() || side != BridgeSides::default();
                 let mut drop_abut = [false; 2];
                 for (k, d) in drop_abut.iter_mut().enumerate() {
                     if let Some(block) = abutment_block(b, k) {
@@ -683,21 +972,13 @@ pub fn clip_bridges(pkg: &mut WorldPackage) -> ClipStats {
                     || arches.is_some()
                     || beam
                 {
-                    changes.push((
-                        *key,
-                        i,
-                        cut.then_some(rails),
-                        drop_abut,
-                        drop_piers,
-                        arches,
-                        beam,
-                    ));
+                    changes.push((*key, i, rails, side, drop_abut, drop_piers, arches, beam));
                 }
             }
         }
     }
     let bridges = pkg.bridges.as_mut().expect("checked");
-    for (key, i, rails, drop_abut, drop_piers, arches, beam) in changes {
+    for (key, i, rails, sides, drop_abut, drop_piers, arches, beam) in changes {
         let Some(b) = bridges.get_mut(&key).and_then(|l| l.get_mut(i)) else {
             continue;
         };
@@ -705,6 +986,7 @@ pub fn clip_bridges(pkg: &mut WorldPackage) -> ClipStats {
             st.bridges_cut += 1;
             b.rails = rails;
         }
+        b.sides = sides;
         for (k, d) in drop_abut.into_iter().enumerate() {
             if d {
                 // No abutment drawn (as where a bridge continues on the
@@ -777,7 +1059,7 @@ fn conflicts_of(
             if b.points.len() < 2 {
                 continue;
             }
-            let Some((ei, keep)) = skips.of(g, adj, b) else {
+            let Some(Own { edge: ei, keep, .. }) = skips.of(g, adj, b) else {
                 continue;
             };
             let rail_skip = |e: u32| keep.contains(&e);
@@ -798,6 +1080,20 @@ fn conflicts_of(
                     let hit = samples(to - from)
                         .into_iter()
                         .find_map(|s| rail_hit(&mut spaces, b, side, from + s, clear, &rail_skip));
+                    if let Some(h) = hit {
+                        push(StructurePart::Railing(side), h);
+                    }
+                }
+                if b.sides.barriers.iter().all(|r| usize::from(r.side) != side) {
+                    continue;
+                }
+                let clear = strips::STRIP_CLEAR_M - CHECK_SLACK_M;
+                for r in b.barriers(side) {
+                    let hit = samples(r.to_m() - r.from_m()).into_iter().find_map(|s| {
+                        let s = r.from_m() + s;
+                        let at = [s, r.off_at(s)];
+                        strips::barrier_hit(&mut spaces, b, r.railing, at, clear, &rail_skip)
+                    });
                     if let Some(h) = hit {
                         push(StructurePart::Railing(side), h);
                     }

@@ -1289,27 +1289,8 @@ impl RoadSpace {
         hi: f64,
         skip: &dyn Fn(u32) -> bool,
     ) -> Option<SurfaceHit> {
-        let mut best: Option<SurfaceHit> = None;
+        let mut best = self.way_hit(p, r, lo, hi, skip);
         let height_ok = |y: f64| y.is_nan() || (lo..=hi).contains(&y);
-        for &i in self.items(p) {
-            let s = &self.segs[i as usize];
-            if s.edge == NO_EDGE || skip(s.edge) {
-                continue;
-            }
-            let (d, t, c) = seg_dist(p, s.a, s.b);
-            let edge = d - (s.half - EDGE_M);
-            let y = s.ya + (s.yb - s.ya) * t;
-            if edge < r && height_ok(y) && best.is_none_or(|b| edge < b.edge_m) {
-                best = Some(SurfaceHit {
-                    edge: Some(s.edge),
-                    vertex: None,
-                    place: None,
-                    at: c,
-                    edge_m: edge,
-                    y,
-                });
-            }
-        }
         for pa in &self.patches {
             if p[0] < pa.lo[0] - r
                 || p[0] > pa.hi[0] + r
@@ -1358,6 +1339,40 @@ impl RoadSpace {
                     vertex: None,
                     place: Some(pl.index),
                     at,
+                    edge_m: edge,
+                    y,
+                });
+            }
+        }
+        best
+    }
+
+    /// [`Self::carriageway_hit`] of the graph's edges alone: the way itself
+    /// where it runs through a junction surface or a place too.
+    pub fn way_hit(
+        &self,
+        p: [f64; 2],
+        r: f64,
+        lo: f64,
+        hi: f64,
+        skip: &dyn Fn(u32) -> bool,
+    ) -> Option<SurfaceHit> {
+        let mut best: Option<SurfaceHit> = None;
+        let height_ok = |y: f64| y.is_nan() || (lo..=hi).contains(&y);
+        for &i in self.items(p) {
+            let s = &self.segs[i as usize];
+            if s.edge == NO_EDGE || skip(s.edge) {
+                continue;
+            }
+            let (d, t, c) = seg_dist(p, s.a, s.b);
+            let edge = d - (s.half - EDGE_M);
+            let y = s.ya + (s.yb - s.ya) * t;
+            if edge < r && height_ok(y) && best.is_none_or(|b| edge < b.edge_m) {
+                best = Some(SurfaceHit {
+                    edge: Some(s.edge),
+                    vertex: None,
+                    place: None,
+                    at: c,
                     edge_m: edge,
                     y,
                 });

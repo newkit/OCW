@@ -1946,6 +1946,7 @@ mod world_tests {
             piers: Vec::new(),
             arches: Vec::new(),
             rails: None,
+            sides: Default::default(),
         };
         let tunnel = |y: f64| RoadGraph {
             vertices: vec![[600.0, 0.0], [800.0, 0.0]],

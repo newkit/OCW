@@ -4307,6 +4307,7 @@ mod tests {
                 piers: vec![],
                 arches: vec![],
                 rails: None,
+                sides: Default::default(),
             }],
         )]));
         p

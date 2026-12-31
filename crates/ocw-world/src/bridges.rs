@@ -30,6 +30,21 @@
 //!   tile x, z: i32 i32   bridge index in the tile's BRDG list: u32
 //!   per side (left, right): run count u32, runs (from, to m): [f32; 2]
 //! ```
+//!
+//! Section `BRSD` (optional; only the bridges beside another way on the
+//! same deck or one touching it, [`crate::bridge_clip`]; readers that do
+//! not know it draw the runs of `BRRL` and both decks whole):
+//!
+//! ```text
+//! layout version: u32 (1)
+//! record count: u32, then per record:
+//!   tile x, z: i32 i32   bridge index in the tile's BRDG list: u32
+//!   barrier count: u32, per barrier:
+//!     side (0 left, 1 right), railing: u8 u8
+//!     point count: u32, points (along, from the centre line; m): [f32; 2]
+//!   per side: point count u32, points (along, deck beyond the
+//!     carriageway; m): [f32; 2]
+//! ```
 
 use std::collections::BTreeMap;
 
@@ -40,6 +55,8 @@ pub const BRIDGES_TAG: &[u8; 4] = b"BRDG";
 const BRIDGES_VERSION: u32 = 1;
 pub const BRIDGE_RAILS_TAG: &[u8; 4] = b"BRRL";
 const BRIDGE_RAILS_VERSION: u32 = 1;
+pub const BRIDGE_SIDES_TAG: &[u8; 4] = b"BRSD";
+const BRIDGE_SIDES_VERSION: u32 = 1;
 
 /// How a bridge carries its deck.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -160,12 +177,126 @@ pub struct Bridge {
     /// (decision 2026-12-20: no wall, railing or pillar on a road surface;
     /// [`crate::bridge_clip`]).
     pub rails: Option<RailRuns>,
+    /// What is different where another way runs beside this one (section
+    /// `BRSD`).
+    pub sides: BridgeSides,
+}
+
+/// A bridge's sides where another way runs beside it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BridgeSides {
+    /// The barriers standing in the free strip between the two ways: a
+    /// side with one has these instead of its runs ([`Bridge::rails`]).
+    pub barriers: Vec<StripBarrier>,
+    /// Per side how far the deck reaches beyond the carriageway (points:
+    /// along, metres; empty: [`KERB_M`] all along): the smaller bridge's
+    /// deck ends where the bigger one's begins.
+    pub reach: [Vec<[f32; 2]>; 2],
+}
+
+/// A barrier in the free strip between a bridge's way and the one beside
+/// it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripBarrier {
+    /// 0: left, 1: right of the deck's direction.
+    pub side: u8,
+    pub railing: Railing,
+    /// Its line: metres along the deck, metres from the centre line
+    /// outwards.
+    pub pts: Vec<[f32; 2]>,
+}
+
+impl StripBarrier {
+    /// The pieces of it that stand where `free` ([along, from the centre
+    /// line]; asked every `step` metres), without the ones under `least`.
+    pub fn parts(&self, step: f32, least: f32, free: impl Fn([f32; 2]) -> bool) -> Vec<Self> {
+        let (Some(first), Some(last)) = (self.pts.first(), self.pts.last()) else {
+            return Vec::new();
+        };
+        let (from, to) = (first[0], last[0]);
+        let at = |s: f32| [s, interpolate(&self.pts, s).unwrap_or(0.0)];
+        let n = ((to - from) / step).ceil().max(1.0) as usize;
+        let places: Vec<f32> = (0..=n)
+            .map(|k| from + (to - from) * k as f32 / n as f32)
+            .collect();
+        if places.iter().all(|&s| free(at(s))) {
+            return vec![self.clone()];
+        }
+        let mut out = Vec::new();
+        for run in places.split(|&s| !free(at(s))) {
+            let (Some(&a), Some(&b)) = (run.first(), run.last()) else {
+                continue;
+            };
+            if b - a < least {
+                continue;
+            }
+            let inner = self.pts.iter().copied();
+            let inner = inner.filter(|p| p[0] > a + 1e-3 && p[0] < b - 1e-3);
+            let pts = std::iter::once(at(a)).chain(inner).chain([at(b)]);
+            out.push(Self {
+                pts: pts.collect(),
+                ..self.clone()
+            });
+        }
+        out
+    }
+}
+
+/// One barrier of a bridge as it stands ([`Bridge::barriers`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Barrier {
+    pub railing: Railing,
+    /// Metres along the deck, metres right (negative: left) of the centre
+    /// line.
+    pub pts: Vec<[f32; 2]>,
+}
+
+impl Barrier {
+    pub fn from_m(&self) -> f32 {
+        self.pts.first().map_or(0.0, |p| p[0])
+    }
+
+    pub fn to_m(&self) -> f32 {
+        self.pts.last().map_or(0.0, |p| p[0])
+    }
+
+    /// Metres right of the deck's centre line at `along`.
+    pub fn off_at(&self, along: f32) -> f32 {
+        interpolate(&self.pts, along).unwrap_or(0.0)
+    }
+}
+
+/// The value at `x` of the line through `pts` (x growing), level beyond
+/// its ends.
+fn interpolate(pts: &[[f32; 2]], x: f32) -> Option<f32> {
+    let (first, last) = (pts.first()?, pts.last()?);
+    if x <= first[0] {
+        return Some(first[1]);
+    }
+    let k = pts.iter().position(|p| p[0] >= x);
+    Some(k.map_or(last[1], |k| {
+        let (a, b) = (pts[k - 1], pts[k]);
+        a[1] + (b[1] - a[1]) * ((x - a[0]) / (b[0] - a[0]).max(1e-6))
+    }))
+}
+
+/// Half the width of a railing of kind `r`, and its line's inset from the
+/// deck's edge where nothing else is beside it (m).
+pub fn railing_half_and_inset(r: Railing) -> (f32, f32) {
+    match r {
+        Railing::Parapet => (PARAPET_T_M / 2.0, PARAPET_T_M / 2.0),
+        Railing::Rail => (0.05, 0.1),
+    }
 }
 
 impl Bridge {
     /// The railing runs of `side` (0: left, 1: right of the deck's
-    /// direction) in metres along the deck.
+    /// direction) in metres along the deck (none on a side with a barrier in
+    /// the strip beside another way, [`Self::barriers`]).
     pub fn rail_runs(&self, side: usize) -> Vec<[f32; 2]> {
+        if self.sides.barriers.iter().any(|b| b.side as usize == side) {
+            return Vec::new();
+        }
         match &self.rails {
             Some(r) => r[side.min(1)].clone(),
             None => vec![[0.0, self.length_m()]],
@@ -177,10 +308,7 @@ impl Bridge {
     /// points' cross-section frames ([`frame`]), as the railings are drawn.
     pub fn side_point(&self, along: f32, off: f32) -> [f32; 3] {
         let n = self.points.len();
-        let at = |i: usize| {
-            let (c, r) = frame(&self.points, i);
-            add(c, scale(r, off))
-        };
+        let at = |i: usize| side_at(&self.points, i, off);
         if n < 2 {
             return self.points.first().copied().unwrap_or_default();
         }
@@ -225,14 +353,111 @@ impl Bridge {
             let mut line = vec![self.side_point(from, off)];
             for (i, &a) in along.iter().enumerate() {
                 if a > from + 1e-3 && a < to - 1e-3 {
-                    let (c, r) = frame(&self.points, i);
-                    line.push(add(c, scale(r, off)));
+                    line.push(side_at(&self.points, i, off));
                 }
             }
             line.push(self.side_point(to, off));
             out.push(line);
         }
         out
+    }
+
+    /// The parapets and railings of `side` (0: left, 1: right) as they
+    /// stand: its runs on the deck's edge, or the barriers in the strip
+    /// beside another way.
+    pub fn barriers(&self, side: usize) -> Vec<Barrier> {
+        let sign = if side == 0 { -1.0 } else { 1.0 };
+        let (_, inset) = railing_half_and_inset(self.railing);
+        let off = sign * (self.width_m / 2.0 + KERB_M - inset);
+        let runs = self.rail_runs(side).into_iter().map(|[a, b]| Barrier {
+            railing: self.railing,
+            pts: vec![[a, off], [b, off]],
+        });
+        let strips = self.sides.barriers.iter();
+        let strips = strips.filter(|b| usize::from(b.side) == side).map(|b| {
+            let pts = b.pts.iter().map(|p| [p[0], sign * p[1]]).collect();
+            Barrier {
+                railing: b.railing,
+                pts,
+            }
+        });
+        runs.chain(strips)
+            .filter(|b| b.to_m() - b.from_m() >= 1e-3)
+            .collect()
+    }
+
+    /// The centre line of `barrier` at the deck top's height: its points
+    /// and the deck's between its ends.
+    pub fn barrier_line(&self, barrier: &Barrier) -> Vec<[f32; 3]> {
+        let (from, to) = (barrier.from_m(), barrier.to_m());
+        let mut at: Vec<(f32, Option<usize>)> = vec![];
+        let mut walked = 0.0;
+        for i in 0..self.points.len() {
+            if i > 0 {
+                let (p, q) = (self.points[i - 1], self.points[i]);
+                walked += (q[0] - p[0]).hypot(q[2] - p[2]);
+            }
+            if walked > from + 1e-3 && walked < to - 1e-3 {
+                at.push((walked, Some(i)));
+            }
+        }
+        for p in &barrier.pts {
+            if at.iter().all(|a| (a.0 - p[0]).abs() > 1e-3) {
+                at.push((p[0], None));
+            }
+        }
+        at.sort_by(|a, b| a.0.total_cmp(&b.0));
+        at.into_iter()
+            .map(|(s, i)| {
+                let off = barrier.off_at(s);
+                match i {
+                    Some(i) => side_at(&self.points, i, off),
+                    None => self.side_point(s, off),
+                }
+            })
+            .collect()
+    }
+
+    /// Metres along the deck of its bends sharper than 30°: a railing has a
+    /// post there.
+    fn corners(&self) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut walked = 0.0;
+        for i in 1..self.points.len().max(1) - 1 {
+            let (p, q) = (self.points[i - 1], self.points[i]);
+            walked += (q[0] - p[0]).hypot(q[2] - p[2]);
+            if let Some((a, b)) = directions(&self.points, i)
+                && dot(a, b) < CREASE_COS
+            {
+                out.push(walked);
+            }
+        }
+        out
+    }
+
+    /// The posts of a railing from `from` to `to` metres along the deck: at
+    /// its ends, at every corner between them and at most 2 m apart.
+    pub fn post_places(&self, from: f32, to: f32) -> Vec<f32> {
+        let mut out = vec![from];
+        let mut a = from;
+        let corners = self.corners();
+        let mut stops: Vec<f32> = corners
+            .into_iter()
+            .filter(|c| *c > from + 0.3 && *c < to - 0.3)
+            .collect();
+        stops.push(to);
+        for c in stops {
+            let n = ((c - a) / 2.0).ceil().max(1.0) as usize;
+            out.extend((1..=n).map(|k| a + (c - a) * k as f32 / n as f32));
+            a = c;
+        }
+        out
+    }
+
+    /// How far the deck reaches beyond the carriageway on `side` at `along`
+    /// metres (m).
+    pub fn reach_at(&self, side: usize, along: f32) -> f32 {
+        interpolate(&self.sides.reach[side.min(1)], along).unwrap_or(KERB_M)
     }
 
     /// Whether the courses of its deck sides and parapets lie level (cut
@@ -398,6 +623,7 @@ pub fn read_bridges(bytes: &[u8]) -> Result<Bridges, String> {
             if points.len() < 2 {
                 return Err("bridge with fewer than two points".into());
             }
+            let points = without_doubles(points);
             let abutment_foot_y = [r.f32()?, r.f32()?];
             let piers = (0..r.u32()?)
                 .map(|_| {
@@ -431,6 +657,7 @@ pub fn read_bridges(bytes: &[u8]) -> Result<Bridges, String> {
                 piers,
                 arches,
                 rails: None,
+                sides: BridgeSides::default(),
             });
         }
         out.insert(key, list);
@@ -510,6 +737,117 @@ pub fn apply_bridge_rails(t: &mut Bridges, records: BridgeRailRecords) {
     for (key, i, rails) in records {
         if let Some(b) = t.get_mut(&key).and_then(|l| l.get_mut(i as usize)) {
             b.rails = Some(rails);
+        }
+    }
+}
+
+/// Two points of a deck nearer than this are one (m).
+const DOUBLE_M: f32 = 0.05;
+
+/// `points` without the ones lying on the one before (a corner of the road
+/// a few millimetres off its 5 m rhythm was stored twice: its sections stood
+/// square to both roads instead of on the bisector); the ends stay.
+pub fn without_doubles(points: Vec<[f32; 3]>) -> Vec<[f32; 3]> {
+    let near = |a: &[f32; 3], b: &[f32; 3]| (a[0] - b[0]).hypot(a[2] - b[2]) < DOUBLE_M;
+    let mut out: Vec<[f32; 3]> = Vec::with_capacity(points.len());
+    let n = points.len();
+    for (i, p) in points.into_iter().enumerate() {
+        if out.last().is_none_or(|q| !near(q, &p)) {
+            out.push(p);
+        } else if i == n - 1 && out.len() > 1 {
+            *out.last_mut().expect("checked") = p;
+        } else if i == n - 1 {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// A record of section `BRSD`: tile, index in the tile's list, the sides.
+pub type BridgeSideRecords = Vec<(TileKey, u32, BridgeSides)>;
+
+fn write_line(pts: &[[f32; 2]], b: &mut Vec<u8>) {
+    b.extend((pts.len() as u32).to_le_bytes());
+    for v in pts.iter().flatten() {
+        b.extend(v.to_le_bytes());
+    }
+}
+
+/// Writes section `BRSD` for the bridges beside other ways; `false` (and
+/// nothing written) without any.
+pub fn write_bridge_sides(t: &Bridges, b: &mut Vec<u8>) -> bool {
+    let records: Vec<(&TileKey, usize, &BridgeSides)> = t
+        .iter()
+        .flat_map(|(key, l)| l.iter().enumerate().map(move |(i, b)| (key, i, &b.sides)))
+        .filter(|r| *r.2 != BridgeSides::default())
+        .collect();
+    if records.is_empty() {
+        return false;
+    }
+    b.extend(BRIDGE_SIDES_VERSION.to_le_bytes());
+    b.extend((records.len() as u32).to_le_bytes());
+    for (key, i, s) in records {
+        b.extend(key.x.to_le_bytes());
+        b.extend(key.z.to_le_bytes());
+        b.extend((i as u32).to_le_bytes());
+        b.extend((s.barriers.len() as u32).to_le_bytes());
+        for r in &s.barriers {
+            b.extend([r.side, r.railing.code()]);
+            write_line(&r.pts, b);
+        }
+        for l in &s.reach {
+            write_line(l, b);
+        }
+    }
+    true
+}
+
+pub fn read_bridge_sides(bytes: &[u8]) -> Result<BridgeSideRecords, String> {
+    let mut r = Bytes::new(bytes);
+    let version = r.u32()?;
+    if version != BRIDGE_SIDES_VERSION {
+        return Err(format!("bridge sides layout {version} is not supported"));
+    }
+    let line = |r: &mut Bytes| -> Result<Vec<[f32; 2]>, String> {
+        let pts = (0..r.u32()?)
+            .map(|_| Ok([r.f32()?, r.f32()?]))
+            .collect::<Result<Vec<_>, String>>()?;
+        let ok = pts.iter().flatten().all(|v| v.is_finite())
+            && pts.windows(2).all(|w| w[1][0] >= w[0][0]);
+        ok.then_some(pts).ok_or("bridge sides: a bad line".into())
+    };
+    let n = r.u32()?;
+    let mut out = Vec::with_capacity(n.min(1 << 16) as usize);
+    for _ in 0..n {
+        let key = TileKey {
+            x: r.i32()?,
+            z: r.i32()?,
+        };
+        let i = r.u32()?;
+        let mut s = BridgeSides::default();
+        for _ in 0..r.u32()? {
+            let [side, code]: [u8; 2] = r.arr()?;
+            let railing =
+                Railing::from_code(code).ok_or_else(|| format!("unknown bridge railing {code}"))?;
+            s.barriers.push(StripBarrier {
+                side: side.min(1),
+                railing,
+                pts: line(&mut r)?,
+            });
+        }
+        s.reach = [line(&mut r)?, line(&mut r)?];
+        out.push((key, i, s));
+    }
+    r.finish("bridge sides section")?;
+    Ok(out)
+}
+
+/// Puts the records of section `BRSD` on their bridges (those of tiles or
+/// bridges that are not there are left out).
+pub fn apply_bridge_sides(t: &mut Bridges, records: BridgeSideRecords) {
+    for (key, i, s) in records {
+        if let Some(b) = t.get_mut(&key).and_then(|l| l.get_mut(i as usize)) {
+            b.sides = s;
         }
     }
 }
@@ -668,6 +1006,11 @@ pub const RAIL_H_M: f32 = 1.1;
 /// Piers and abutments reach this far into the ground.
 pub const FOUNDATION_M: f32 = 0.6;
 
+/// An abutment reaches this far under the deck and beyond its end (m) …
+pub const ABUTMENT_ALONG_M: [f32; 2] = [1.2, 1.0];
+/// … and this far beyond the carriageway on both sides (m).
+pub const ABUTMENT_HALF_MORE_M: f32 = KERB_M + 0.3;
+
 type V3 = [f32; 3];
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -701,6 +1044,9 @@ fn norm(a: V3) -> V3 {
 /// Bends up to this sharp are drawn smooth (shared normals, mitred
 /// members); a sharper one stays an edge (cosine of 30°).
 const CREASE_COS: f32 = 0.866;
+/// Members meet on the bisector of a bend up to this sharp (cosine of
+/// 100°).
+const MITRE_COS: f32 = -0.17;
 
 /// A vertex to come: position, normal, texture coordinates.
 type Vertex = (V3, V3, [f32; 2]);
@@ -771,16 +1117,20 @@ impl BridgeMesh {
     }
 
     /// The two triangles of the quad a, b, c, d (vertices around its edge),
-    /// wound to face its normals.
+    /// each wound to face the quad's normals: on the inside of a kink the
+    /// deck's edge stands still or goes back a millimetre between two
+    /// sections, and the one triangle there says nothing about the other.
     fn face(&mut self, [a, b, c, d]: [u32; 4]) {
         let p = |i: u32| self.positions[i as usize];
         let n = [a, b, c, d]
             .iter()
             .fold([0.0; 3], |s, &i| add(s, self.normals[i as usize]));
-        if dot(cross(sub(p(b), p(a)), sub(p(c), p(a))), n) >= 0.0 {
-            self.indices.extend([a, b, c, a, c, d]);
-        } else {
-            self.indices.extend([a, c, b, a, d, c]);
+        for [a, b, c] in [[a, b, c], [a, c, d]] {
+            if dot(cross(sub(p(b), p(a)), sub(p(c), p(a))), n) >= 0.0 {
+                self.indices.extend([a, b, c]);
+            } else {
+                self.indices.extend([a, c, b]);
+            }
         }
     }
 
@@ -812,8 +1162,9 @@ impl BridgeMesh {
 
     /// A member along the centre line `line`: one closed body, its section
     /// cut on the bisector at every bend, so no end faces hide inside it.
-    /// At a bend sharper than [`CREASE_COS`], or where a stretch is too
-    /// short for the cut, two bodies with end faces meet instead.
+    /// A bend sharper than [`CREASE_COS`] stays an edge; at one sharper
+    /// than [`MITRE_COS`], or where a stretch is too short for the cut, two
+    /// bodies with end faces meet instead.
     fn sweep(&mut self, line: &[V3], m: Member) {
         let mut stretches: Vec<Stretch> = Vec::with_capacity(line.len());
         let Some(&first) = line.first() else {
@@ -885,9 +1236,9 @@ impl BridgeMesh {
             .map(|k| {
                 k > 0 && k < n && {
                     let (s, t) = (&stretches[k - 1], &stretches[k]);
-                    dot(s.axis, t.axis) >= CREASE_COS
-                        && dot(s.side, t.side) >= CREASE_COS
-                        && dot(s.flat, t.flat) >= CREASE_COS
+                    dot(s.axis, t.axis) >= MITRE_COS
+                        && dot(s.side, t.side) >= MITRE_COS
+                        && dot(s.flat, t.flat) >= MITRE_COS
                 }
             })
             .collect();
@@ -917,6 +1268,17 @@ impl BridgeMesh {
                 (joined[k], joined[k + 1]) = (false, false);
             }
         };
+        // Joints drawn round: the faces share their vertices there.
+        let smooth: Vec<bool> = (0..=n)
+            .map(|k| {
+                joined[k] && {
+                    let (s, t) = (&stretches[k - 1], &stretches[k]);
+                    dot(s.axis, t.axis) >= CREASE_COS
+                        && dot(s.side, t.side) >= CREASE_COS
+                        && dot(s.flat, t.flat) >= CREASE_COS
+                }
+            })
+            .collect();
         // The four long faces: two corners, the outward normal, v at both
         // corners (upright walls' sides: below).
         let (w, h) = (m.w, m.h);
@@ -978,6 +1340,9 @@ impl BridgeMesh {
                 if let Some((_, u)) = last {
                     start = u - (first[0] + first[1]) / 2.0;
                 }
+                if !smooth[k] {
+                    last = None;
+                }
                 let v_at = |p: [V3; 2], cut: bool| {
                     if !wall {
                         v
@@ -990,7 +1355,7 @@ impl BridgeMesh {
                     }
                 };
                 let normal_at = |j: usize| {
-                    if joined[j] {
+                    if smooth[j] {
                         norm(add(normal(&stretches[j - 1]), normal(&stretches[j])))
                     } else {
                         normal(s)
@@ -1088,12 +1453,68 @@ impl BridgeMesh {
     }
 }
 
-/// Cross-section frame at a deck point: centre, right (horizontal, unit).
+/// The horizontal directions of the deck before and behind point `i` (the
+/// same at an end).
+fn directions(points: &[[f32; 3]], i: usize) -> Option<(V3, V3)> {
+    let flat = |a: V3, b: V3| {
+        let d = [b[0] - a[0], 0.0, b[2] - a[2]];
+        (dot(d, d) > 1e-8).then(|| norm(d))
+    };
+    let p = *points.get(i)?;
+    let before = points[..i].iter().rev().find_map(|&a| flat(a, p));
+    let behind = points[i + 1..].iter().find_map(|&b| flat(p, b));
+    Some((before.or(behind)?, behind.or(before)?))
+}
+
+/// A corner's section is at most this much wider than the deck (a turn of
+/// about 120°).
+pub(crate) const MITRE_MAX: f32 = 2.0;
+
+/// Cross-section frame at a deck point: centre, right (horizontal), on the
+/// bisector of a bend and longer there, so that the deck and its railings
+/// keep their distance from the road on both sides of it.
 pub(crate) fn frame(points: &[[f32; 3]], i: usize) -> (V3, V3) {
-    let n = points.len();
-    let (a, b) = (points[i.saturating_sub(1)], points[(i + 1).min(n - 1)]);
-    let d = norm([b[0] - a[0], 0.0, b[2] - a[2]]);
-    (points[i], [-d[2], 0.0, d[0]])
+    let Some((a, b)) = directions(points, i) else {
+        return (points[i], [0.0, 0.0, 1.0]);
+    };
+    let sum = add(a, b);
+    let d = if dot(sum, sum) > 1e-6 { norm(sum) } else { a };
+    let long = (1.0 / dot(d, a).max(1e-3)).min(MITRE_MAX);
+    (points[i], [-d[2] * long, 0.0, d[0] * long])
+}
+
+/// The point `off` metres right (negative: left) of deck point `i`, on the
+/// line that runs `off` beside the deck: where the section at `i` would
+/// reach past a corner near it (the inside of a bend), the corner's point.
+fn side_at(points: &[[f32; 3]], i: usize, off: f32) -> V3 {
+    let (c, r) = frame(points, i);
+    let q = add(c, scale(r, off));
+    let reach = off.abs() * MITRE_MAX;
+    // (The corners before i, then behind it.)
+    let rows: [&mut dyn Iterator<Item = usize>; 2] =
+        [&mut (1..i).rev(), &mut (i + 1..points.len().max(1) - 1)];
+    for (k, row) in rows.into_iter().enumerate() {
+        for j in row {
+            let p = points[j];
+            if (p[0] - c[0]).hypot(p[2] - c[2]) > reach {
+                break;
+            }
+            let Some((a, b)) = directions(points, j) else {
+                continue;
+            };
+            if dot(a, b) > 0.985 {
+                continue;
+            }
+            let along = norm(add(a, b));
+            let past = dot([q[0] - p[0], 0.0, q[2] - p[2]], along);
+            if (k == 0 && past < 0.0) || (k == 1 && past > 0.0) {
+                let (m, r) = frame(points, j);
+                let m = add(m, scale(r, off));
+                return [m[0], q[1], m[2]];
+            }
+        }
+    }
+    q
 }
 
 /// The truss sides and a covered bridge's posts and walls stand this far
@@ -1139,13 +1560,12 @@ struct DeckSide {
 impl DeckSide {
     fn new(b: &Bridge, side: f32, along: &[f32], u0: f32) -> Self {
         let n = b.points.len();
-        let half = b.width_m / 2.0 + KERB_M;
-        let frames: Vec<(V3, V3)> = (0..n).map(|i| frame(&b.points, i)).collect();
-        let edge: Vec<V3> = frames
-            .iter()
-            .map(|(c, r)| {
+        let k = usize::from(side > 0.0);
+        let edge: Vec<V3> = (0..n)
+            .map(|i| {
+                let half = b.width_m / 2.0 + b.reach_at(k, along[i]);
                 add(
-                    add(*c, scale(*r, side * half)),
+                    side_at(&b.points, i, side * half),
                     [0.0, -DECK_TOP_BELOW_M, 0.0],
                 )
             })
@@ -1162,7 +1582,7 @@ impl DeckSide {
                 } else {
                     flat.hypot(d[1])
                 };
-            let out = scale(frames[i].1, side);
+            let out = norm(scale(frame(&b.points, i).1, side));
             walls.push(if flat < 1e-4 {
                 out
             } else {
@@ -1226,11 +1646,42 @@ fn texture_start(b: &Bridge) -> f32 {
     (h >> 56) as f32 / 16.0
 }
 
+/// `b` with a deck point at each of `along` (m).
+fn with_points_at(b: &Bridge, along: impl Iterator<Item = f32>) -> Bridge {
+    let mut at: Vec<(f32, V3)> = Vec::with_capacity(b.points.len());
+    let mut walked = 0.0;
+    for (i, &p) in b.points.iter().enumerate() {
+        if i > 0 {
+            let q = b.points[i - 1];
+            walked += (p[0] - q[0]).hypot(p[2] - q[2]);
+        }
+        at.push((walked, p));
+    }
+    for s in along {
+        if s > 0.0 && s < walked && at.iter().all(|a| (a.0 - s).abs() > DOUBLE_M) {
+            at.push((s, b.at(s).0));
+        }
+    }
+    at.sort_by(|a, b| a.0.total_cmp(&b.0));
+    Bridge {
+        points: at.into_iter().map(|a| a.1).collect(),
+        ..b.clone()
+    }
+}
+
 /// The geometry of a bridge (see [`BridgePiece`] for its pieces and their
 /// texture coordinates). The coordinates follow [`Bridge::material`]
 /// ([`Bridge::level_courses`]): a caller that draws the bridge in another
 /// material sets it before.
 pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
+    // A section where the deck's edge comes nearer to the road.
+    let cut;
+    let b = if b.sides.reach.iter().all(Vec::is_empty) {
+        b
+    } else {
+        cut = with_points_at(b, b.sides.reach.iter().flatten().map(|p| p[0]));
+        &cut
+    };
     let mut m = BridgeMesh::default();
     let n = b.points.len();
     if n < 2 {
@@ -1259,8 +1710,9 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
     let (mut tops, mut unders) = (None, None);
     for i in 0..n - 1 {
         let row = |j: usize, dy: f32, normal: V3| {
-            [(0usize, -half), (1, half)].map(|(k, v)| {
+            [(0usize, -1.0f32), (1, 1.0)].map(|(k, sign)| {
                 let p = add(sides[k].edge[j], [0.0, dy, 0.0]);
+                let v = sign * (b.width_m / 2.0 + b.reach_at(k, along[j]));
                 (p, normal, [centre_u[j], v])
             })
         };
@@ -1308,7 +1760,8 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
         let dir = norm([c1[0] - c0[0], 0.0, c1[2] - c0[2]]);
         let (l, r) = (sides[0].edge[i], sides[1].edge[i]);
         let (u, [t, f]) = (sides[0].u[i], side_v(l));
-        let round = u + s * 2.0 * half;
+        let wide = b.width_m + b.reach_at(0, along[i]) + b.reach_at(1, along[i]);
+        let round = u + s * wide;
         m.quad(
             [l, r, bottom(r), bottom(l)],
             scale(dir, s),
@@ -1322,17 +1775,13 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
     // junctions by the builder, [`Bridge::rails`]).
     let lift = |p: V3, dy: f32| add(p, [0.0, dy - DECK_TOP_BELOW_M, 0.0]);
     for (side, deck_side) in sides.iter().enumerate() {
-        // The runs [`Bridge::rail_lines`] makes a line of.
-        let runs: Vec<[f32; 2]> = b
-            .rail_runs(side)
-            .into_iter()
-            .filter(|r| r[1] - r[0] >= 1e-3)
-            .collect();
-        match b.railing {
-            Railing::Parapet => {
-                for (line, run) in b.rail_lines(side, PARAPET_T_M / 2.0).iter().zip(&runs) {
+        for barrier in b.barriers(side) {
+            let line = b.barrier_line(&barrier);
+            let (from, to) = (barrier.from_m(), barrier.to_m());
+            match barrier.railing {
+                Railing::Parapet => {
                     let line: Vec<V3> = line.iter().map(|&p| lift(p, PARAPET_H_M / 2.0)).collect();
-                    let from = m.edges.len();
+                    let first = m.edges.len();
                     m.sweep(
                         &line,
                         Member {
@@ -1346,40 +1795,33 @@ pub fn bridge_mesh(b: &Bridge) -> BridgeMesh {
                                 BridgePiece::Parapet,
                                 PARAPET_T_M,
                                 PARAPET_H_M,
-                                deck_side.u_at(run[0]),
+                                deck_side.u_at(from),
                             )
                         },
                     );
-                    for i in from..m.edges.len() {
+                    for i in first..m.edges.len() {
                         let p = m.positions[i];
                         let y = b.deck_near(p[0], p[2]).map_or(p[1], |(_, y)| y);
                         let top = p[1] - y > PARAPET_H_M / 2.0;
                         m.edges[i] = if top { 0.0 } else { PARAPET_H_M };
                     }
                 }
-            }
-            Railing::Rail => {
-                for (line, run) in b.rail_lines(side, 0.1).iter().zip(&runs) {
+                Railing::Rail => {
                     for h in [RAIL_H_M, RAIL_H_M * 0.5] {
                         let line: Vec<V3> = line.iter().map(|&p| lift(p, h)).collect();
-                        let u = deck_side.u_at(run[0]);
+                        let u = deck_side.u_at(from);
                         m.sweep(&line, Member::new(BridgePiece::Rail, 0.07, 0.07, u));
                     }
-                }
-                let off = if side == 0 { -1.0 } else { 1.0 } * (half - 0.1);
-                for [from, to] in runs {
-                    let len = to - from;
-                    let posts = (len / 2.0).ceil().max(1.0) as usize;
-                    for k in 0..=posts {
-                        let s = from + len * k as f32 / posts as f32;
-                        let foot = lift(b.side_point(s, off), 0.0);
+                    let posts = b.post_places(from, to);
+                    for (k, &s) in posts.iter().enumerate() {
+                        let foot = lift(b.side_point(s, barrier.off_at(s)), 0.0);
                         m.beam(
                             foot,
                             add(foot, [0.0, RAIL_H_M, 0.0]),
                             Member {
                                 // Its foot stands on the deck (a run's end
                                 // posts may stand half over the deck's end).
-                                caps: [k == 0 || k == posts, true],
+                                caps: [k == 0 || k == posts.len() - 1, true],
                                 ..Member::new(BridgePiece::Post, 0.08, 0.08, u0 + s)
                             },
                         );
@@ -1678,16 +2120,16 @@ fn covered(m: &mut BridgeMesh, b: &Bridge, u0: f32) {
     for side in [-1.0f32, 1.0] {
         let rows: Vec<[V3; 2]> = (0..n)
             .map(|i| {
-                let (c, r) = frame(&b.points, i);
+                let c = b.points[i];
                 [
-                    add(add(c, scale(r, side * reach)), [0.0, wall, 0.0]),
+                    add(side_at(&b.points, i, side * reach), [0.0, wall, 0.0]),
                     add(c, [0.0, wall + roof, 0.0]),
                 ]
             })
             .collect();
         let normal = |i: usize| {
             let (_, r) = frame(&b.points, i);
-            norm(add(scale(r, side * roof), [0.0, reach, 0.0]))
+            norm(add(scale(norm(r), side * roof), [0.0, reach, 0.0]))
         };
         // Its underside too, so the roof is solid from below.
         for face in [1.0f32, -1.0] {
@@ -1732,6 +2174,7 @@ pub(crate) mod tests {
             }],
             arches: vec![],
             rails: None,
+            sides: Default::default(),
         }
     }
 
@@ -1834,6 +2277,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// A bridge with a kink of 13 degrees where its deck's edge comes nearer
+    /// to the road 0.1 m behind it (Andorra, way 759206634): the deck's top
+    /// had a hole there, 0.3 m long and as wide as the bridge.
+    #[test]
+    fn a_deck_has_no_hole_at_a_kink() {
+        let kink = [
+            [-5.8372, 125.881, 32.9648],
+            [-5.4897, 125.6887, 37.6655],
+            [-5.5356, 125.677, 37.9485],
+            [-6.336, 125.473, 42.8838],
+            [-7.1365, 125.268, 47.8193],
+        ];
+        for at in (0..60).map(|k| 4.3 + k as f32 * 0.02) {
+            let mut b = bridge(BridgeStructure::Beam, Railing::Parapet);
+            b.points = kink.to_vec();
+            b.width_m = 3.5;
+            b.rails = Some([vec![], vec![]]);
+            let near = vec![[0.0, 0.0], [at - 2.9, 0.0], [at, 0.55], [12.0, 0.28]];
+            for reach in [[vec![], near.clone()], [near, vec![]]] {
+                b.sides.reach = reach;
+                let m = bridge_mesh(&b);
+                let covered = |x: f32, z: f32| {
+                    m.indices.as_chunks::<3>().0.iter().any(|t| {
+                        let v = t.map(|i| m.positions[i as usize]);
+                        let turn =
+                            |a: V3, b: V3| (b[2] - a[2]) * (x - a[0]) - (b[0] - a[0]) * (z - a[2]);
+                        let c = [0, 1, 2].map(|k| turn(v[k], v[(k + 1) % 3]));
+                        m.pieces[t[0] as usize] == BridgePiece::DeckTop
+                            && c.iter().all(|c| *c >= -1e-5)
+                    })
+                };
+                for k in 0..60 {
+                    let s = 4.0 + k as f32 * 0.025;
+                    for off in [-1.7, -0.8, 0.0, 0.8, 1.7] {
+                        let p = b.side_point(s, off);
+                        assert!(covered(p[0], p[2]), "a hole at {s} {off}, reach at {at}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn arches_span_between_springing_and_deck() {
         let mut b = bridge(BridgeStructure::Arch, Railing::Parapet);
@@ -1876,5 +2361,94 @@ pub(crate) mod tests {
         let (p, dir) = b.at(25.0);
         assert!((p[0] - 25.0).abs() < 1e-4 && (dir[0] - 1.0).abs() < 1e-5);
         assert_eq!(b.at(99.0).0, b.points[8]);
+    }
+
+    /// Section `BRSD` round trip, and a newer layout is refused by name (the
+    /// reader skips it).
+    #[test]
+    fn the_sides_section_round_trips() {
+        let mut t = Bridges::new();
+        let mut a = bridge(BridgeStructure::Beam, Railing::Parapet);
+        a.sides = BridgeSides {
+            barriers: vec![StripBarrier {
+                side: 1,
+                railing: Railing::Rail,
+                pts: vec![[0.0, 2.7], [12.0, 2.8], [40.0, 3.0]],
+            }],
+            reach: [vec![], vec![[0.0, 0.1], [40.0, 0.6]]],
+        };
+        let whole = bridge(BridgeStructure::Beam, Railing::Rail);
+        t.insert(TileKey { x: 3, z: -1 }, vec![whole.clone(), a]);
+        let mut b = Vec::new();
+        assert!(write_bridge_sides(&t, &mut b));
+        let mut read = t.clone();
+        for r in read.values_mut().flatten() {
+            r.sides = Default::default();
+        }
+        apply_bridge_sides(&mut read, read_bridge_sides(&b).unwrap());
+        assert_eq!(read, t);
+        assert!(read_bridge_sides(&b[..b.len() - 1]).is_err());
+        b[0] = 9;
+        assert!(read_bridge_sides(&b).unwrap_err().contains("not supported"));
+        let plain = Bridges::from([(TileKey { x: 0, z: 0 }, vec![whole])]);
+        assert!(!write_bridge_sides(&plain, &mut Vec::new()));
+    }
+
+    /// The footbridge near Steg (47.13684 N 9.57420 E, test build of
+    /// 2026-12-29): its road turns by 47 degrees and the corner was stored
+    /// twice, 3 mm apart. The sections stood square to both roads, so the
+    /// inner railings crossed each other. Now they meet on the bisector: a
+    /// railing keeps its distance from the road's middle on both sides of
+    /// the corner, none reaches over the road, and a post stands there.
+    #[test]
+    fn railings_meet_at_a_corner() {
+        let stored = vec![
+            [46.7057f32, 89.426, 77.5984],
+            [44.412, 88.859, 73.1555],
+            [42.5197, 88.3912, 69.4902],
+            [42.1188, 88.292, 68.7124],
+            [39.8286, 87.725, 64.2676],
+            [39.827, 87.7246, 64.2644],
+            [41.201, 87.2706, 60.5117],
+        ];
+        let mut t = Bridges::new();
+        let b = Bridge {
+            width_m: 1.8,
+            points: stored,
+            piers: vec![],
+            ..bridge(BridgeStructure::Beam, Railing::Rail)
+        };
+        t.insert(TileKey { x: 0, z: 0 }, vec![b]);
+        let mut bytes = Vec::new();
+        write_bridges(&t, &mut bytes);
+        let b = read_bridges(&bytes)
+            .unwrap()
+            .remove(&TileKey { x: 0, z: 0 });
+        let b = &b.unwrap()[0];
+        assert_eq!(b.points.len(), 6, "the doubled corner is one point");
+        // Finely cut (a deck settled under a road's surface) as well.
+        let mut fine = b.clone();
+        fine.points = with_points_at(b, (0..=37).map(|k| k as f32 * 0.5)).points;
+        for b in [b, &fine] {
+            let off = 0.9 + KERB_M - 0.1;
+            for side in 0..2 {
+                let line = b.barrier_line(&b.barriers(side)[0]);
+                for w in line.windows(2) {
+                    for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                        let p = add(w[0], scale(sub(w[1], w[0]), t));
+                        let (d, _) = b.deck_near(p[0], p[2]).unwrap();
+                        assert!(d > off - 0.01, "{d} from the road's middle, {off} wanted");
+                        assert!(d < off * 1.2, "{d}");
+                    }
+                    // Never back on itself.
+                    let v = sub(w[1], w[0]);
+                    let (a, c) = (b.points[0], b.points[b.points.len() - 1]);
+                    assert!(dot(v, sub(c, a)) > -1e-4, "{v:?}");
+                }
+            }
+            let posts = b.post_places(0.0, b.length_m());
+            assert!(posts.iter().any(|s| (s - 15.0).abs() < 0.02), "{posts:?}");
+            assert!(posts.windows(2).all(|w| w[1] - w[0] < 2.01 && w[1] > w[0]));
+        }
     }
 }

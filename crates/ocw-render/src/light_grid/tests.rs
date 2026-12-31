@@ -183,6 +183,7 @@ fn town() -> WorldPackage {
             piers: Vec::new(),
             arches: Vec::new(),
             rails: None,
+            sides: Default::default(),
         }],
     )]));
     p
