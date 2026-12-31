@@ -103,6 +103,56 @@ class StateMachine(unittest.TestCase):
             self.assertEqual(ct.read_events(None, NOW), [])
 
 
+class WorkflowReviewers(unittest.TestCase):
+    def test_siblings_run_and_finish_separately(self):
+        first, second, third = ("wf_abcde123-456-%d" % i for i in (1, 2, 3))
+        # The diary takes the first eight characters of an explicit agent
+        # name or, without one, of the branch. Both lose the reviewer's number.
+        for prefix, short in (("", first[:8]), ("wip/", "wip/wf_a"), ("wip/", first[:8])):
+            with self.subTest(prefix=prefix, short=short), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                events = [
+                    ev("2026-11-15T13:00:00Z", short, "Review", prefix + name, "started")
+                    for name in (first, second, third)
+                ]
+                write_log(root, events)
+                self.assertEqual(ct.read_agent_slots(root, 3, NOW)["running"], 3)
+                events += [
+                    # The report can leave out the agent and use the branch prefix instead.
+                    ev("2026-11-15T13:05:00Z", (prefix + first)[:8], "Review", prefix + first, "reported"),
+                    ev("2026-11-15T13:06:00Z", short, "Review", prefix + second, "interrupted"),
+                    ev("2026-11-15T13:07:00Z", short, "Review", prefix + second, "resumed"),
+                ]
+                write_log(root, events)
+                dash = ct.ClaudeTasks(root, [], task_glob=str(root / "tasks"))
+                dash.worktrees.items = [dict(main=False, branch=prefix + name, new=False)
+                                        for name in (first, second, third)]
+                dash.worktrees.at = NOW
+                dash.refresh(NOW)
+                st = dash.status([], now=NOW)
+                self.assertEqual(st["cutover"]["running_tasks"], 2)
+                self.assertEqual(ct.read_agent_slots(root, 3, NOW)["free"], 1)
+                self.assertEqual([(t["key"], t["events"]) for t in st["running"]], [(second, 3), (third, 1)])
+                self.assertEqual([t["key"] for t in st["recent"]], [first])
+                self.assertEqual([w["task"] for w in st["worktrees"]], [first, second, third])
+
+    def test_only_the_reviewers_own_output_counts(self):
+        first = "wf_abcde123-456-1"
+        tenth = first + "0"
+        files = {tenth: "ten.output"}
+        self.assertIsNone(ct.find_task_file(files, None, first))
+        self.assertEqual(ct.find_task_file(files, None, tenth), "ten.output")
+
+    def test_swapped_fields_and_unrelated_branches(self):
+        name = "wf_abcde123-456-12"
+        event = ct.normalize_event(ev("2026-11-15T13:00:00Z", "reviewer", name, "review", "started"))
+        task, = ct.task_states([event])
+        self.assertEqual((task["key"], task["task"]), (name, "review"))
+        for branch in (name, name + "-notes", "wf_documentation"):
+            event = ct.normalize_event(ev("2026-11-15T13:00:00Z", A[:8], "Task", branch, "started"))
+            self.assertEqual(event["key"], A[:8])  # explicit ordinary agent
+
+
 class LivenessFromMtime(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
