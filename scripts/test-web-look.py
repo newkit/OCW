@@ -228,6 +228,25 @@ def load(name, file):
     return mod
 
 
+def ride_picture(page, capture, timeout):
+    """Compare the camera only when the road behind the rider is ready."""
+    ready = """() => {
+        const m = JSON.parse(window.ocw.heap()).materials;
+        return !m || !m.family || !!m.stopped || m.packs.includes("road");
+    }"""
+    # On a phone the temporary buffers during a location change can evict
+    # the asphalt even after its first upload. Let it draw, then check on
+    # both sides of the screenshot. Flat renderers have no stream to wait for.
+    for _ in range(3):
+        page.wait_for_function(ready, polling=250, timeout=timeout * 1000)
+        draw_frames(page, 30, timeout)
+        if page.evaluate(ready):
+            image = capture()
+            if page.evaluate(ready):
+                return image
+    raise RuntimeError("The road texture kept unloading during the camera check")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--dir", default=os.path.join(ROOT, "target", "web"))
@@ -370,18 +389,6 @@ def main():
             with open(path, "rb") as f:
                 return base64.b64encode(f.read()).decode()
 
-        def ride_picture(self, what):
-            # The comparison includes the road behind the rider. The phone
-            # can still be fetching its asphalt, or have evicted it while
-            # looking around. Wait for it on both sides of the comparison.
-            # Flat renderers have no texture stream to wait for.
-            self.pg.wait_for_function("""() => {
-                const m = JSON.parse(window.ocw.heap()).materials;
-                return !m || !m.family || m.stopped || m.packs.includes("road");
-            }""", polling=250, timeout=a.timeout * 1000)
-            draw_frames(self.pg, 4, a.timeout)
-            return self.picture(what)
-
         def spot(self, what):
             return self.pg.evaluate(SPOT, self.picture(what))
 
@@ -456,7 +463,7 @@ def main():
               b and b[2] - b[0] >= 44 and b[3] - b[1] >= 44 and b[1] >= h[3] and b[0] >= 0 and b[2] <= 390, (b, h))
         g.shot("1-offered")
         still(g)
-        before = g.ride_picture("2-ride-before")
+        before = ride_picture(g.pg, lambda: g.picture("2-ride-before"), a.timeout)
         g.hold(90, 0, wait=100)
         g.tap("#ocw-look")
         s = g.until(lambda s: s["on"] and s["note"], 10)
@@ -501,7 +508,7 @@ def main():
         s = g.until(lambda s: not s["on"], 10)
         check(f"{case}: off: nothing is read any more, the location stays", not s["on"] and s["listeners"] == 0 and s["here"] == "on", s)
         g.pg.wait_for_timeout(4000)
-        after = g.ride_picture("5-ride-after")
+        after = ride_picture(g.pg, lambda: g.picture("5-ride-after"), a.timeout)
         rider = g.pg.evaluate(RIDER, [before, after])
         check(f"{case}: the ride's camera is back", rider["present"] and rider["change"] < 3, rider)
         # The location off takes the view with it.

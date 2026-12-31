@@ -62,6 +62,19 @@ class GpsLine(unittest.TestCase):
 
 
 class PhoneMaps(unittest.TestCase):
+    def test_camera_waits_for_an_evicted_road_without_retrying_on_pixels(self):
+        look = load("test_web_look", "test-web-look.py")
+        page, capture = Mock(), Mock()
+        # draw_frames reads the frame number once on each attempt. Lose the
+        # road before the first capture and during the second.
+        page.evaluate.side_effect = [10, False, 50, True, False, 90, True, True]
+        capture.side_effect = ["evicted", "stable"]
+        self.assertEqual(look.ride_picture(page, capture, 10), "stable")
+        self.assertEqual(capture.call_count, 2)
+        page.evaluate.side_effect = [10, False, 50, False, 90, False]
+        with self.assertRaisesRegex(RuntimeError, "road texture"):
+            look.ride_picture(page, capture, 10)
+
     def test_phone_teardown_waits_for_reads_after_the_last_page(self):
         context = Mock()
         context.pages = [context.ride, context.tab]
