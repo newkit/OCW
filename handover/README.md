@@ -22,7 +22,7 @@ The macOS builds use ad hoc signatures without notarisation. Simulated sensor an
 
 ## Release status
 
-31 December 2026, 20:32 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Downloaded every asset again from public GitHub URLs and verified the bytes against SHA256SUMS. The latest tag was advanced to the same commit without force.
+31 December 2026, 20:40 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Downloaded every asset again from public GitHub URLs and verified the bytes against SHA256SUMS. The latest tag was advanced to the same commit without force.
 
 [OCW files](https://ocw-files.newk.it/releases/v0.2.18/) lists v0.2.18 as latest. The server verified eight hashes. The [home page](https://ocw.newk.it/) now links to this version on GitHub and the mirror. The home page and the ride page have separate deployment steps. Downloaded SHA256SUMS and the eight mirrored files independently and verified all hashes, sizes and URLs. The release notes link to the mirror. [PR #43](https://github.com/newkit/OCW/pull/43) updates the README download link in a single line.
 
@@ -38,4 +38,4 @@ The 76 WebKit and 85 Chromium location checks passed with simulated locations. C
 
 [PR #42](https://github.com/newkit/OCW/pull/42) corrects browser test assumptions and stays separate from the release. All five one-minute WebKit workshop checks kept the rider complete. The test samples the visible 3D viewport above the phone controls and uses a phone draw-count minimum calibrated against four intact runs.
 
-The follow-up to #42 waits for intercepted map reads before tearing down the browser context. 108 script tests passed. Orientation checks with simulated sensors are still running.
+The follow-up to #42 waits for intercepted map reads before tearing down the browser context. 108 script tests passed and the separate WebKit location and orientation runs reported 76/76 and 100/100. The first Chromium orientation series passed 110/111. The Android camera comparison used a flat road before looking around and textured asphalt afterwards. The memory log showed a texture eviction when the simulated GPU budget was exceeded by 1.1 MB. A diagnostic run with stable textures measured 0.34 against the unchanged limit of 3, down from 4.23. Verify the change around both captures and repeat on both engines. No release binary changes.
