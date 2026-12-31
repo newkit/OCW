@@ -21,7 +21,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 HERE = Path(__file__).resolve().parent
@@ -62,6 +62,22 @@ class GpsLine(unittest.TestCase):
 
 
 class PhoneMaps(unittest.TestCase):
+    def test_phone_teardown_waits_for_reads_after_the_last_page(self):
+        context = Mock()
+        context.pages = [context.ride, context.tab]
+        phone.close_phone_context(context)
+        self.assertEqual(context.mock_calls, [
+            call.ride.close(), call.tab.close(), call.unroute_all(behavior="wait"), call.close(),
+        ])
+
+    def test_phone_teardown_closes_context_and_propagates_errors(self):
+        context = Mock()
+        context.pages = []
+        context.unroute_all.side_effect = RuntimeError("read failed")
+        with self.assertRaisesRegex(RuntimeError, "read failed"):
+            phone.close_phone_context(context)
+        context.close.assert_called_once_with()
+
     def test_motion_readings_do_not_match_perf_timestamps(self):
         readings = {180.349, -73.198, 9.88}
         self.assertFalse(phone.reading_in("+ 180.371 P memory: wasm 263 MB", readings))
