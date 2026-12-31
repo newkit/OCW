@@ -831,6 +831,24 @@ class SafariAndSmallSimdFunctions(unittest.TestCase):
             self.assertEqual((out / "dev" / name).read_bytes(), m)
             self.assertEqual((out / "xr" / "xr" / name).read_bytes(), w.padded(m)[0])
 
+    def test_phone_mirror_samples_the_floor_above_the_panel(self):
+        t = load("test_workshop_webkit", "test-workshop-webkit.py")
+        # A bright control panel must not mask a missing floor, nor a
+        # dark panel fail a lit room. Rows 15 through 18 show the floor.
+        lit = [70] * (30 * 19) + [20] * (30 * 31)
+        dark = [70] * (30 * 15) + [20] * (30 * 4) + [70] * (30 * 31)
+        phone = t.scene_grid(lit, False)
+        missing = t.scene_grid(dark, False)
+        self.assertEqual(t.scene_grid(lit, True), lit)
+        self.assertGreater(t.floor(phone), t.FLOOR)
+        self.assertLess(t.floor(missing), t.FLOOR)
+        self.assertLess(100, t.DRAWS_MIN[False])
+        self.assertLessEqual(t.DRAWS_MIN[False], 118)
+        watch = t.Watcher(phone, 118)
+        for _ in range(t.LOST_LOOKS - 1):
+            self.assertFalse(watch.look(missing, 118))
+        self.assertTrue(watch.look(missing, 118))
+
     def test_the_watch_of_the_dressing_room(self):
         t = load("test_workshop_webkit", "test-workshop-webkit.py")
         lit = [30] * 1200 + [70] * 300
