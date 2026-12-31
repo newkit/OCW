@@ -312,11 +312,25 @@ impl Drawn for crate::PinView {
     }
 }
 
+impl Drawn for crate::here::HereView {
+    fn drawn(&mut self, f: &Frame) {
+        self.at = f.apply(self.at);
+    }
+}
+
 impl Drawn for crate::GuidedCamera {
     fn drawn(&mut self, f: &Frame) {
         self.eye = point3(f, self.eye);
         self.look = dir3(f, self.look);
         self.velocity = f.turn(self.velocity);
+    }
+}
+
+impl Drawn for crate::look_around::LookView {
+    fn drawn(&mut self, f: &Frame) {
+        self.eye = point3(f, self.eye);
+        self.look = dir3(f, self.look);
+        self.up = dir3(f, self.up);
     }
 }
 
@@ -404,7 +418,9 @@ pub fn map_view(view: &mut RideView, f: &Frame, net: Option<&Arc<RoadNetwork>>) 
     view.flight.drawn(f);
     view.unicorns.drawn(f);
     view.pins.drawn(f);
+    view.here.drawn(f);
     view.guided_camera.drawn(f);
+    view.look_around.drawn(f);
     view.photographer.drawn(f);
     view.photographers.drawn(f);
     view.air.drawn(f);

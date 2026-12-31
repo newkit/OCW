@@ -810,7 +810,7 @@ pub struct OrbitControl {
 
 /// Whether the chase orbit is what the camera shows now (written by
 /// [`follow`]): not in the side or top view, a tunnel, a close-up, a sky
-/// look, a guided path, the drone camera or unicorn flight. The stick
+/// look, a guided path, the look around with the phone, the drone camera or unicorn flight. The stick
 /// only moves the orbit while it is.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrbitShown(pub bool);
@@ -852,8 +852,8 @@ fn orbit_input(
         return;
     }
     // In god mode the mouse looks and the wheel sets the speed (the app's
-    // god module).
-    if view.is_some_and(|v| v.flight.is_some()) {
+    // god module); looking around with the phone leaves the orbit alone.
+    if view.is_some_and(|v| v.flight.is_some() || v.look_around.is_some()) {
         return;
     }
     if buttons.just_pressed(MouseButton::Middle) {
@@ -1256,6 +1256,32 @@ pub(crate) fn follow(
         cam.translation = eye;
         cam.look_to(look.normalize_or(Vec3::NEG_Z), Vec3::Y);
         focus.set_if_neq(CameraFocus(Some(eye + look * 20.0)));
+        tilt.rider = None;
+        tilt.shaken = Vec3::ZERO;
+        tilt.orbit = None;
+        *smoothed_target = None;
+        return;
+    }
+    // Looking around with the phone (spec 3.2.9): the eye stands at
+    // the rider's real place, the picture turns with the phone. No
+    // smoothing here (it is the sensors'), no tree faded out.
+    if let (Some(l), None) = (&view.look_around, &view.flight) {
+        for mut p in &mut projections {
+            if let Projection::Perspective(pp) = &mut *p {
+                let fov = crate::look_around::fov_deg(f64::from(pp.aspect_ratio)).1;
+                let fov = fov.to_radians() as f32;
+                if (pp.fov - fov).abs() > 1e-4 {
+                    pp.fov = fov;
+                }
+            }
+        }
+        let Ok(mut cam) = camera.single_mut() else {
+            return;
+        };
+        let dir = |v: [f64; 3]| Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+        cam.translation = crate::to_vec3(l.eye);
+        cam.look_to(dir(l.look), dir(l.up));
+        focus.set_if_neq(CameraFocus(None));
         tilt.rider = None;
         tilt.shaken = Vec3::ZERO;
         tilt.orbit = None;
@@ -2805,6 +2831,92 @@ mod tests {
         };
         let wide = chase(&[down, down, down], None);
         assert!(wide.translation.distance(rider) > still.translation.distance(rider) + 3.0);
+    }
+
+    /// Looking around with the phone: the camera takes the eye and the whole
+    /// rotation as they are – a landmark is where its bearing says –, and
+    /// afterwards the lens and the chase view are those of before.
+    #[test]
+    fn looking_around_shows_a_landmark_at_its_bearing_and_gives_the_camera_back() {
+        use crate::look_around::{LookView, fov_deg};
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(RideView::new(ocw_world::Route::test_loop()))
+            .init_resource::<CameraTilt>()
+            .init_resource::<CameraMode>()
+            .init_resource::<CameraOrbit>()
+            .init_resource::<CameraObstacles>()
+            .init_resource::<CameraFocus>()
+            .add_systems(Update, follow);
+        let aspect = 390.0 / 844.0;
+        let cam = app
+            .world_mut()
+            .spawn((
+                Transform::default(),
+                Projection::Perspective(PerspectiveProjection {
+                    aspect_ratio: aspect,
+                    fov: DEFAULT_FOV,
+                    ..default()
+                }),
+                FollowCamera,
+            ))
+            .id();
+        let eye = [300.0, 51.6, -120.0];
+        let (hfov, vfov) = fov_deg(f64::from(aspect));
+        // A tower's top 100 m away, 30° east of north, 8° up.
+        let (bearing, up_deg) = (30.0f64, 8.0f64);
+        let r = bearing.to_radians();
+        let mark = Vec3::new(
+            (eye[0] + 100.0 * r.sin()) as f32,
+            (eye[1] + 100.0 * up_deg.to_radians().tan()) as f32,
+            (eye[2] - 100.0 * r.cos()) as f32,
+        );
+        for turn in [-12.0f64, 0.0, 12.0] {
+            let a = (bearing + turn).to_radians();
+            app.world_mut().resource_mut::<RideView>().look_around = Some(LookView {
+                eye,
+                look: [a.sin(), 0.0, -a.cos()],
+                up: [0.0, 1.0, 0.0],
+            });
+            app.update();
+            let t = *app.world().get::<Transform>(cam).unwrap();
+            assert!(t.translation.distance(crate::to_vec3(eye)) < 1e-4);
+            let Some(Projection::Perspective(p)) = app.world().get::<Projection>(cam) else {
+                panic!("a perspective camera");
+            };
+            assert!((f64::from(p.fov) - vfov.to_radians()).abs() < 1e-4);
+            // Where it is in the picture (−1 … 1, right and up).
+            let c = t.compute_affine().inverse().transform_point3(mark);
+            let x = f64::from(c.x / -c.z) / (hfov / 2.0).to_radians().tan();
+            let y = f64::from(c.y / -c.z) / (vfov / 2.0).to_radians().tan();
+            let tan = |d: f64| d.to_radians().tan();
+            assert!(
+                (x - tan(-turn) / tan(hfov / 2.0)).abs() < 1e-3,
+                "{turn}: {x}"
+            );
+            let want = tan(up_deg) / turn.to_radians().cos() / tan(vfov / 2.0);
+            assert!((y - want).abs() < 1e-3, "{turn}: {y} for {want}");
+        }
+        // Straight up at the sky, the picture's edge to the south.
+        app.world_mut().resource_mut::<RideView>().look_around = Some(LookView {
+            eye,
+            look: [0.0, 1.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+        });
+        app.update();
+        let t = *app.world().get::<Transform>(cam).unwrap();
+        assert!(t.forward().distance(Vec3::Y) < 1e-5 && t.up().distance(Vec3::Z) < 1e-5);
+        // Off again: the lens of before, and the orbit untouched.
+        app.world_mut().resource_mut::<RideView>().look_around = None;
+        app.update();
+        let Some(Projection::Perspective(p)) = app.world().get::<Projection>(cam) else {
+            panic!("a perspective camera");
+        };
+        assert!((p.fov - DEFAULT_FOV).abs() < 1e-6);
+        assert_eq!(
+            *app.world().resource::<CameraOrbit>(),
+            CameraOrbit::default()
+        );
     }
 
     #[test]

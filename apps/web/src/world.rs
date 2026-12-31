@@ -176,6 +176,9 @@ pub struct WorldOptions {
     /// (spec 4.7.5 *A start picked in a room*): its graph blocks are
     /// loaded beside the ride's start's, the hello names it.
     pub pick: Option<(f64, f64)>,
+    /// The tile centre for *Where I am* (spec 3.2.9). Only the local road
+    /// picker gets the more precise position, as the map is opened.
+    pub own: Option<crate::here::OwnPlace>,
     /// A grid zone's free ride loads only the graph blocks around the
     /// rider (`?lean=0`: the whole zone, as before).
     pub lean: bool,
@@ -215,6 +218,7 @@ impl WorldOptions {
             near: None,
             at: None,
             pick: None,
+            own: None,
             lean: true,
         }
     }
@@ -225,6 +229,7 @@ impl WorldOptions {
         self.near.is_some()
             || self.at.is_some()
             || self.pick.is_some()
+            || self.own.is_some()
             || ocw_worldstore::stream::grid::source_of(&self.spec)
                 .is_some_and(|s| s.start.is_some())
     }
@@ -242,7 +247,7 @@ impl WorldOptions {
     /// [`Self::start_place`]). `None` on a server: its ride's start rules.
     fn own_place(&self, remote: bool) -> Option<(f64, f64)> {
         let at = self.at.filter(|_| self.near.is_none());
-        (self.pick.or(at)).filter(|_| !remote && self.rides_free())
+        (self.own.map(|o| (o.0, o.1)).or(self.pick).or(at)).filter(|_| !remote && self.rides_free())
     }
 
     /// An earth is opened around the place its address names, else around
@@ -251,7 +256,10 @@ impl WorldOptions {
     /// there*).
     pub fn open_at_own_place(&mut self) {
         use ocw_worldstore::stream::grid;
-        if let Some((lat, lon)) = self.own_place(self.shared)
+        // A device fix is never a page option. Its map already names the
+        // middle of the block, including when a ride starts in this page.
+        if self.own.is_none()
+            && let Some((lat, lon)) = self.own_place(self.shared)
             && grid::is_grid_url(&self.spec)
         {
             self.spec = grid::spec_from(&self.spec, lat, lon);
@@ -289,7 +297,7 @@ impl WorldOptions {
     /// Where a free ride starts in the metres of `pkg`: `?near=`, `?at=`,
     /// or the place an earth's spec names (`#LAT,LON`).
     pub fn start_place(&self, pkg: &WorldPackage) -> Option<[f64; 2]> {
-        if let Some((lat, lon)) = self.pick {
+        if let Some((lat, lon)) = self.own.map(|o| (o.0, o.1)).or(self.pick) {
             return Some(pkg.projection().project(lat, lon));
         }
         self.near.or_else(|| {
@@ -332,6 +340,9 @@ impl WorldOptions {
     /// The graph blocks the ride opens with.
     pub fn roads_to_open(&self, remote: bool) -> RoadsToOpen {
         if let Some(at) = self.lean_places(remote) {
+            if self.own.is_some() && !remote {
+                return RoadsToOpen::Location(at);
+            }
             return RoadsToOpen::Around(at);
         }
         match &self.route {
@@ -443,7 +454,10 @@ impl WorldOptions {
             // A phone: the base's per-tile parts along the course only, cut
             // while the base is decoded (v5.42).
             keep: self.course_rings.map(|rings| {
-                let opts = self.clone();
+                // The driver can live for the whole ride. Its coarse block
+                // centre is enough for the eight rings of a phone's base.
+                let mut opts = self.clone();
+                opts.own = None;
                 ocw_worldstore::stream::driver::KeepTiles(Arc::new(move |p: &WorldPackage| {
                     let keep = course_tiles(p, &opts, rings)?;
                     info!(
@@ -767,8 +781,15 @@ pub fn world_ride_on(
     {
         return Err(NO_ROAD_NEAR.into());
     }
+    let own = opts.own.is_some();
     let (edge, offset_m, forward) = place
-        .and_then(|p| net.start_near(p))
+        .and_then(|p| {
+            if own {
+                ocw_client::here::run_up(&net, p)
+            } else {
+                net.start_near(p)
+            }
+        })
         .or_else(|| net.random_start(1))
         .ok_or("the road graph is empty")?;
     let p = net.geometry(edge).point_at(offset_m);
@@ -799,6 +820,8 @@ pub enum RoadsToOpen {
     Whole,
     /// Those around these places (the start, and a place picked for a room).
     Around(Vec<ocw_worldstore::stream::grid::LeanAt>),
+    /// Around the location's tile centre, including the full search radius.
+    Location(Vec<ocw_worldstore::stream::grid::LeanAt>),
     /// Those along the zone's route of this name and around its start; the
     /// whole zone for a route its list does not have (a library route, an
     /// import).
@@ -831,14 +854,20 @@ where
 {
     use ocw_worldstore::stream::grid;
     match roads {
-        RoadsToOpen::Around(at) => grid::open_lean_around(
+        RoadsToOpen::Around(at) | RoadsToOpen::Location(at) => grid::open_lean_around(
             fetch,
             spec,
             params,
             store,
             None,
             at,
-            grid::LEAN_START_REACH_M,
+            if matches!(roads, RoadsToOpen::Location(_)) {
+                // A road within 3 km of the device can be farther from the
+                // tile centre used by the loader (by at most 707 metres).
+                START_REACH_M + 1000.0
+            } else {
+                grid::LEAN_START_REACH_M
+            },
             on_block,
         )
         .await
@@ -1152,6 +1181,9 @@ pub struct WorldStream {
     /// Since when (s) the ride is on a tile that is not here, and the line
     /// that says so.
     off_ground: Option<(f64, &'static str)>,
+    /// The ride started at the rider's own place (spec 3.2.9): the log
+    /// does not say where it is.
+    quiet: bool,
 }
 
 /// The HUD's line while the map tile under the rider is missing in a ride
@@ -1189,11 +1221,16 @@ const ROUTE_SPARE_BLOCKS: usize = 4;
 const LEAN_CHECK_S: f64 = 3.0;
 
 impl WorldStream {
-    pub fn new(options: WorldOptions, session: SessionConfig) -> Self {
+    pub fn new(options: WorldOptions, mut session: SessionConfig) -> Self {
         let mut progress = ocw_worldstore::stream::progress::LoadProgress::new(&options.spec);
         progress.place = options.place.clone();
         // The title is there from the first frame.
         let screen = progress.lines();
+        let quiet = options.own.is_some();
+        // Only the road picker needs a device fix, never the session.
+        if let Some(w) = &mut session.world {
+            w.own = None;
+        }
         let shared = StreamShared {
             progress,
             ..StreamShared::default()
@@ -1229,7 +1266,26 @@ impl WorldStream {
             roads_shown: false,
             ground_wait: None,
             off_ground: None,
+            quiet,
         }
+    }
+
+    /// The log says no more where the rider is (spec 3.2.9).
+    pub fn keep_quiet(&mut self) {
+        self.quiet = true;
+        self.last_centre = None;
+        *RIDER_AT.lock().expect("not poisoned") = None;
+    }
+
+    /// The ride is over: its driver ends, what it holds goes.
+    pub fn end(self) {
+        *RIDER_AT.lock().expect("not poisoned") = None;
+        let mut s = self.shared.lock().expect("not poisoned");
+        *s = StreamShared {
+            ended: true,
+            ..StreamShared::default()
+        };
+        s.progress.stage = Stage::Failed;
     }
 
     /// Whether the ride may start: nothing is on its way any more and the
@@ -1373,10 +1429,12 @@ impl WorldStream {
                 crate::heap::summary(),
                 crate::gpu_memory::GpuMemory::now().summary()
             )),
-            self.last_centre.map_or(String::new(), |c| format!(
-                "; rider at {:.0},{:.0}",
-                c[0], c[1]
-            )),
+            self.last_centre
+                .filter(|_| !self.quiet)
+                .map_or(String::new(), |c| format!(
+                    "; rider at {:.0},{:.0}",
+                    c[0], c[1]
+                )),
         )
     }
 
@@ -1681,6 +1739,18 @@ pub fn stream_world(world: &mut World) {
             }
         }
     };
+    // Loaders know the tile centre only. Read the marker directly for
+    // local road selection, then discard it even if opening the map fails.
+    // If the rider already switched off, the tile centre still works.
+    if base.is_some()
+        && let Some(tile) = stream.options.own
+        && let Some(fix) = world
+            .get_resource::<ocw_ui::here::HereIcon>()
+            .and_then(|i| i.here.marker())
+        && ocw_client::menu::places::distance_km((tile.0, tile.1), (fix.lat, fix.lon)) < 1.0
+    {
+        stream.options.own = Some(crate::here::OwnPlace(fix.lat, fix.lon));
+    }
     let ride = base.map(|base| match wait {
         LibraryWait::Fail(e) => Err(e),
         LibraryWait::Go(lib) => on_base(
@@ -1692,7 +1762,14 @@ pub fn stream_world(world: &mut World) {
         LibraryWait::Hold => unreachable!("no base taken while held"),
     });
     if ride.is_some() {
+        // The start is a point on a road now. Discard the device fix on
+        // either outcome, including a failure to prepare the road.
+        stream.options.own = None;
         stream.shared.lock().expect("not poisoned").progress.step = None;
+    } else if stream.options.own.is_some()
+        && stream.shared.lock().expect("not poisoned").progress.stage == Stage::Failed
+    {
+        stream.options.own = None;
     }
     if let Some(Err(e)) = ride {
         error!("world: {e}");
@@ -1716,9 +1793,14 @@ pub fn stream_world(world: &mut World) {
         }
     } else if now - stream.last_plan_s >= PLAN_INTERVAL_S {
         stream.last_plan_s = now;
-        let focus = world
-            .get_resource::<RideView>()
-            .and_then(ocw_render::flight_world::stream_focus);
+        let view = world.get_resource::<RideView>();
+        // The rider might already have been near enough, or opted to
+        // stay in a shared ride. In both cases the camera can be at the
+        // exact fix without a ride change having silenced diagnostics.
+        if !stream.quiet && view.is_some_and(|v| v.here.is_some() || v.look_around.is_some()) {
+            stream.keep_quiet();
+        }
+        let focus = view.and_then(ocw_render::flight_world::stream_focus);
         // The render distance's tile ring (spec §14 Phase 10, 10G): a short
         // distance fetches and keeps fewer tiles.
         let ring = world
@@ -1727,9 +1809,9 @@ pub fn stream_world(world: &mut World) {
         let policy = residency_for(stream.options.residency, ring);
         let centre = focus.as_ref().map(|f| f.centre);
         stream.watch_ground(now, centre);
-        if let Some(c) = centre {
+        if !stream.quiet && centre.is_some() {
             stream.last_centre = centre;
-            *RIDER_AT.lock().expect("not poisoned") = Some(c);
+            *RIDER_AT.lock().expect("not poisoned") = centre;
         }
         let ahead_cap = world
             .get_resource::<crate::memory::AheadCap>()
@@ -1932,7 +2014,7 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
         lean.last_s = now;
         let focus = world
             .get_resource::<RideView>()
-            .and_then(ocw_render::flight_world::stream_focus);
+            .and_then(ocw_render::flight_world::travel_focus);
         if let Some(f) = focus {
             let mut round = vec![f.centre];
             round.extend(lean.place);
@@ -2177,6 +2259,7 @@ fn start_ride(world: &mut World, stream: &mut WorldStream, ride: WorldRide, now:
     stage("session started");
     world.insert_resource(Session(session));
     world.insert_resource(Place(zone));
+    crate::here::carry_over(world);
     if let Some(mut view) = world.get_resource_mut::<RideView>() {
         view.free_ride = true;
         view.riders.clear();
@@ -2228,11 +2311,39 @@ pub struct WebWorldPlugin {
     pub session: SessionConfig,
 }
 
+/// The far view's loader for the world of `options`.
+pub fn far_view_loader(options: &WorldOptions) -> Option<ocw_ui::far_view::FarViewLoader> {
+    let index = options.far_view_index()?;
+    #[cfg(target_arch = "wasm32")]
+    let fetch: Box<dyn ocw_ui::far_view::LodFetch> = Box::new(crate::browser::FarViewFetch);
+    #[cfg(not(target_arch = "wasm32"))]
+    let fetch: Box<dyn ocw_ui::far_view::LodFetch> =
+        Box::new(ocw_ui::far_view::NativeFetch::default());
+    // The page's trust: a signed root checked by it; an unsigned
+    // `lod.json` or untrusted root only with the unsigned switch
+    // (spec 4.7.4 S-3c).
+    let params = ocw_worldstore::stream::grid::IndexParams {
+        trust: options.trust_store(),
+        now_unix_s: ocw_server::unix_now_ms() / 1000,
+        policy: if options.allow_unsigned {
+            ocw_world::manifest::UnsignedPolicy::Warn
+        } else {
+            ocw_world::manifest::UnsignedPolicy::Refuse
+        },
+    };
+    Some(ocw_ui::far_view::FarViewLoader::new(index, fetch).with_params(params))
+}
+
+/// The streaming's systems (they rest without a [`WorldStream`]).
+pub fn add_systems(app: &mut App) {
+    app.add_systems(PreUpdate, stream_world)
+        .add_systems(Update, ground_note.after(ocw_ui::ViewExtrasSet));
+}
+
 impl Plugin for WebWorldPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(WorldStream::new(self.options.clone(), self.session.clone()))
-            .add_systems(PreUpdate, stream_world)
-            .add_systems(Update, ground_note.after(ocw_ui::ViewExtrasSet));
+        app.insert_resource(WorldStream::new(self.options.clone(), self.session.clone()));
+        add_systems(app);
         // The route library of the page's world (spec 2.7 Q1 (a)).
         if let Some(url) = &self.options.library {
             app.insert_resource(crate::routes::WebRouteLibrary::new(
@@ -2254,27 +2365,8 @@ impl Plugin for WebWorldPlugin {
             });
         }
         // The far view from the grid's pyramid (spec 4.7.4 S-3b).
-        if let Some(index) = self.options.far_view_index() {
-            #[cfg(target_arch = "wasm32")]
-            let fetch: Box<dyn ocw_ui::far_view::LodFetch> = Box::new(crate::browser::FarViewFetch);
-            #[cfg(not(target_arch = "wasm32"))]
-            let fetch: Box<dyn ocw_ui::far_view::LodFetch> =
-                Box::new(ocw_ui::far_view::NativeFetch::default());
-            // The page's trust: a signed root checked by it; an unsigned
-            // `lod.json` or untrusted root only with the unsigned switch
-            // (spec 4.7.4 S-3c).
-            let params = ocw_worldstore::stream::grid::IndexParams {
-                trust: self.options.trust_store(),
-                now_unix_s: ocw_server::unix_now_ms() / 1000,
-                policy: if self.options.allow_unsigned {
-                    ocw_world::manifest::UnsignedPolicy::Warn
-                } else {
-                    ocw_world::manifest::UnsignedPolicy::Refuse
-                },
-            };
-            app.insert_resource(
-                ocw_ui::far_view::FarViewLoader::new(index, fetch).with_params(params),
-            );
+        if let Some(far) = far_view_loader(&self.options) {
+            app.insert_resource(far);
         }
         #[cfg(not(target_arch = "wasm32"))]
         app.add_systems(
