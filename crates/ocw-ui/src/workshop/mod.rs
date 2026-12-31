@@ -1841,6 +1841,17 @@ pub(crate) fn close_for_ride(world: &mut World) {
     }
 }
 
+/// Another ride starts in the same page (*Where I am*, spec 3.2.9): the
+/// rider's bike and look go to its server; an anonymous browser rider has
+/// none of their own.
+pub fn bike_for_next_ride(world: &mut World) {
+    if locked(world).is_ok()
+        && let Some(mut c) = world.get_resource_mut::<ConsoleState>()
+    {
+        c.queue("workshop.apply");
+    }
+}
+
 /// The room's decoration for the open scene, and the photo wall's photos
 /// where its plan hangs them (4P W-P5).
 fn set_decor(world: &mut World) {

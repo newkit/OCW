@@ -204,6 +204,26 @@ pub fn flight_radius(height_m: f64) -> i32 {
 /// Where the tiles stream for the view: around the rider while riding,
 /// around the unicorn and ahead of it while flying.
 pub fn stream_focus(view: &RideView) -> Option<StreamFocus> {
+    // Looking around with the phone: the ride's ring, around the eye. It is
+    // the same on every side, so a quick turn finds everything there.
+    let eye = view.look_around.as_ref().map(|l| [l.eye[0], l.eye[2]]);
+    // The marker can be up to 3 km from the ride, beyond a phone's
+    // resident tiles. The camera needs the ground to find its height,
+    // so start streaming there even before the first eye is ready.
+    let pending = view.here.filter(|_| view.look_waiting).map(|p| p.at);
+    if let Some(centre) = eye.or(pending) {
+        return Some(StreamFocus {
+            centre,
+            radius: STREAM_RADIUS,
+            ahead: None,
+        });
+    }
+    travel_focus(view)
+}
+
+/// The rider's path still determines the roads to keep and the speed of
+/// travel. Neither those nor diagnostics should retain a phone's position.
+pub fn travel_focus(view: &RideView) -> Option<StreamFocus> {
     // A guided camera path (spec §14 Phase 13 G5): around the camera and
     // ahead of it, wider the higher it is above the rider's road.
     if let Some(g) = &view.guided_camera {
@@ -377,6 +397,26 @@ mod tests {
         );
         assert!((f.ahead.unwrap()[0] - 650.0).abs() < 1e-9);
         assert_eq!(neighbour_reach_m(&guided), 500.0);
+    }
+
+    /// Looking around with the phone: the tiles stand around the eye, the
+    /// same ones in every direction, so half a turn in half a second needs
+    /// nothing that is not there.
+    #[test]
+    fn a_turn_of_the_phone_changes_no_tile() {
+        let mut v = RideView::new(Route::test_loop());
+        let at = |look: [f64; 3]| crate::look_around::LookView {
+            eye: [120.0, 460.0, -80.0],
+            look,
+            up: [0.0, 1.0, 0.0],
+        };
+        v.look_around = Some(at([0.0, 0.0, -1.0]));
+        let north = stream_focus(&v).unwrap();
+        assert_eq!(north.centre, [120.0, -80.0]);
+        assert!(travel_focus(&v).is_none(), "no rider, only the phone");
+        assert_eq!((north.radius, north.ahead), (STREAM_RADIUS, None));
+        v.look_around = Some(at([0.0, 0.0, 1.0]));
+        assert_eq!(stream_focus(&v).unwrap(), north);
     }
 
     #[test]

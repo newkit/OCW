@@ -1483,7 +1483,12 @@ impl Workshop {
     /// own was sold).
     fn sync_bikes(&mut self, g: &Garage) {
         let ids: Vec<String> = g.bikes.iter().map(|b| b.id.clone()).collect();
-        if ids == self.bikes || self.swap.is_some() {
+        // The same bikes in another order are no change: the hooks keep
+        // theirs. (Signed in with the scene open, the account's garage may
+        // list them differently; taken as a change on every frame, it held
+        // the chosen part of the bike at the first one.)
+        let same = ids.len() == self.bikes.len() && ids.iter().all(|b| self.bikes.contains(b));
+        if same || self.swap.is_some() {
             return;
         }
         let on_stand = self.bikes.get(self.stand).cloned();
@@ -2548,6 +2553,21 @@ pub(crate) mod tests {
         world.step(&mut w, &[Act::Up]);
         assert_eq!(w.view(), View::Overview);
         assert_ne!(w.room_sel, Some(RoomItem::Bike(0)), "moved");
+    }
+
+    /// Regression (signed in with the scene open): the garage lists the same
+    /// bikes in another order. The hooks stay, and so does the chosen part.
+    #[test]
+    fn the_same_bikes_in_another_order_keep_the_chosen_part() {
+        let world = World::new();
+        let mut w = world.open();
+        let hooks = w.bikes.clone();
+        assert!(hooks.len() > 1);
+        w.hotspot = 1;
+        let mut g = world.wallet.get("Ann").unwrap().clone();
+        g.bikes.reverse();
+        w.sync_bikes(&g);
+        assert_eq!((w.bikes.as_slice(), w.hotspot), (hooks.as_slice(), 1));
     }
 
     #[test]

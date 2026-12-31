@@ -216,6 +216,8 @@ pub struct StreamShared {
     pub block_requests: Vec<usize>,
     /// … and those fetched and checked, or why not.
     pub blocks_arrived: Vec<(usize, Result<Vec<u8>, String>)>,
+    /// The ride ended for another in the same page: the tasks end.
+    pub ended: bool,
 }
 
 /// A user-signed package waiting for the user (spec §4.7 *User keys*).

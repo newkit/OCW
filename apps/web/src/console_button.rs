@@ -36,6 +36,8 @@ pub struct LogRow {
     pub left_handed: bool,
     pub covered: bool,
     pub devices: Option<[f32; 4]>,
+    /// The same for the page's *Where I am* button (`web/ocw-here.js`).
+    pub here: Option<[f32; 4]>,
 }
 
 impl LogRow {
@@ -79,6 +81,7 @@ impl LogRow {
             left_handed,
             covered: false,
             devices: None,
+            here: None,
         }
     }
 
@@ -94,6 +97,7 @@ impl LogRow {
             text: self.text * s,
             scale: self.scale * s,
             devices: self.devices.map(|b| b.map(|v| v * s)),
+            here: self.here.map(|b| b.map(|v| v * s)),
             ..self
         }
     }
@@ -107,6 +111,10 @@ pub trait PageLog {
     fn set_shown(&mut self, on: bool);
     /// The page has a Devices button for the row.
     fn devices(&self) -> bool;
+    /// The page has a *Where I am* button for the row.
+    fn here(&self) -> bool {
+        false
+    }
     /// Where the button row is now (`None`: not drawn). Called every
     /// frame: the page also learns from it that the app answers.
     fn reserve(&mut self, row: Option<LogRow>);
@@ -117,6 +125,7 @@ pub trait PageLog {
 pub fn sync(button: &mut ConsoleButton, log: &mut impl PageLog, row: Option<LogRow>) {
     button.available = log.present();
     button.devices = button.available && log.devices();
+    button.here = button.available && log.here();
     if !button.available {
         button.request = false;
         return;
@@ -139,11 +148,15 @@ pub fn row_now(
 ) -> Option<LogRow> {
     let at = |key| buttons.iter().find(|(b, _)| *b == key).map(|(_, r)| *r);
     let r = &at(CornerButton::Console)?;
+    let slot = |key| {
+        at(key)
+            .filter(|_| touch.console != Some(true))
+            .map(|d| [d.min.x, d.min.y, d.max.x, d.max.y])
+    };
     Some(LogRow {
         covered: touch.menu_open,
-        devices: at(CornerButton::Devices)
-            .filter(|_| touch.console != Some(true))
-            .map(|d| [d.min.x, d.min.y, d.max.x, d.max.y]),
+        devices: slot(CornerButton::Devices),
+        here: slot(CornerButton::Here),
         ..LogRow::of(*r, ui, boxes, scale, touch.left_handed)
     })
 }
@@ -168,11 +181,12 @@ impl<'a> JsLog<'a> {
         Self { log, window, told }
     }
 
-    /// The page's Devices button takes the row (`index.html`).
-    fn devices_row(&self) -> Option<js_sys::Function> {
+    /// What takes the row for a button of the page: `ocwDevicesRow`
+    /// (`index.html`), `ocwHereRow` (`ocw-here.js`).
+    fn row_for(&self, name: &str) -> Option<js_sys::Function> {
         use wasm_bindgen::JsCast;
         let w = self.window.as_ref()?;
-        let f = js_sys::Reflect::get(w, &"ocwDevicesRow".into()).ok()?;
+        let f = js_sys::Reflect::get(w, &name.into()).ok()?;
         f.dyn_into().ok()
     }
 
@@ -198,7 +212,10 @@ impl PageLog for JsLog<'_> {
         self.call(if on { "show" } else { "hide" });
     }
     fn devices(&self) -> bool {
-        self.devices_row().is_some()
+        self.row_for("ocwDevicesRow").is_some()
+    }
+    fn here(&self) -> bool {
+        self.row_for("ocwHereRow").is_some()
     }
     fn reserve(&mut self, row: Option<LogRow>) {
         use wasm_bindgen::JsCast;
@@ -210,8 +227,10 @@ impl PageLog for JsLog<'_> {
         let json: wasm_bindgen::JsValue = serde_json::to_string(&row)
             .unwrap_or_else(|_| "null".into())
             .into();
-        if let Some(f) = self.devices_row() {
-            let _ = f.call1(&wasm_bindgen::JsValue::NULL, &json);
+        for name in ["ocwDevicesRow", "ocwHereRow"] {
+            if let Some(f) = self.row_for(name) {
+                let _ = f.call1(&wasm_bindgen::JsValue::NULL, &json);
+            }
         }
         let Some(log) = self.log.as_ref() else { return };
         if let Ok(f) = js_sys::Reflect::get(log, &"reserve".into())
@@ -305,6 +324,9 @@ mod tests {
         fn devices(&self) -> bool {
             self.devices
         }
+        fn here(&self) -> bool {
+            self.devices
+        }
         fn reserve(&mut self, row: Option<LogRow>) {
             self.row = row;
         }
@@ -364,7 +386,7 @@ mod tests {
             ..default()
         };
         sync(&mut b, &mut log, None);
-        assert!(b.devices);
+        assert!(b.devices && b.here);
         log.devices = false;
         sync(&mut b, &mut log, None);
         assert!(!b.devices);
@@ -374,11 +396,12 @@ mod tests {
         assert!(!b.devices, "no log, no row to stand in");
 
         for left_handed in [false, true] {
-            let at = ocw_render::touch_hud::page_row(
+            let at = ocw_render::touch_hud::page_row_with_location(
                 UI.size() / 0.75,
                 0.75,
                 &[],
                 left_handed,
+                true,
                 true,
                 true,
             );
@@ -405,8 +428,12 @@ mod tests {
             assert_eq!((d[1], d[3]), (r.top, r.bottom));
             assert!((d[2] - d[0] - 48.0).abs() < 0.01);
             assert_eq!(r.scaled(0.5).devices, Some(d.map(|v| v / 2.0)));
+            // *Where I am* is the next again.
+            let h = r.here.expect("a slot");
+            assert!(((h[0] - d[0]).abs() - 56.0).abs() < 0.01 && h[1] == d[1]);
             touch.console = Some(true);
-            assert_eq!(row(&touch, &at).devices, None, "the log is open");
+            let open = row(&touch, &at);
+            assert_eq!((open.devices, open.here), (None, None), "the log is open");
             touch.console = Some(false);
             touch.menu_open = true;
             assert!(row(&touch, &at).covered);

@@ -15,6 +15,7 @@
 #   ocw-room-wait.js (waiting for a ride's room, spec 6.2),
 #   ocw-old-maps.js (links to maps that are gone, spec 4.7.5),
 #   ocw-junction.js (the junction choice is never covered, spec 2.2.1),
+#   ocw-here.js (the location button, spec 3.2.9), ocw-look.js (look around with the phone),
 #   materials/ (the material library's texture set, spec 4.6 *The browser's
 #   texture set*: assets/materials-web/, made by
 #   `scripts/fetch-materials.sh --web`; --preview makes it, the other
@@ -193,7 +194,7 @@ if [ "$app" = workshop ]; then
     printf '{\n  "channel": "dev"\n}\n' > "$out/config.json"
   fi
 else
-cp apps/web/web/index.html apps/web/web/ocw-voice.js apps/web/web/ocw-gpu.js apps/web/web/ocw-log.js apps/web/web/ocw-xr.js apps/web/web/ocw-profile.js apps/web/web/ocw-net-worker.js apps/web/web/ocw-room-wait.js apps/web/web/ocw-old-maps.js apps/web/web/ocw-junction.js artwork/logos/ocw.svg "$out/"
+cp apps/web/web/index.html apps/web/web/ocw-voice.js apps/web/web/ocw-gpu.js apps/web/web/ocw-log.js apps/web/web/ocw-xr.js apps/web/web/ocw-profile.js apps/web/web/ocw-net-worker.js apps/web/web/ocw-room-wait.js apps/web/web/ocw-old-maps.js apps/web/web/ocw-junction.js apps/web/web/ocw-here.js apps/web/web/ocw-look.js artwork/logos/ocw.svg "$out/"
 # Add to Home Screen (spec 3.2.3): the web app manifest and its icons (the
 # Apple touch icon is ocw-256.png).
 cp apps/web/web/manifest.webmanifest artwork/logos/ocw-256.png artwork/logos/ocw-512.png "$out/"

@@ -362,6 +362,74 @@ def main():
         check(f"{gpu}: from the account, no page errors", not errors, errors[:5])
         ctx.close()
 
+    def lost_answer(pg, gpu, issuer_url):
+        """The account books a purchase, but no answer reaches the page: it asks
+        again twice with the same key and gives up, and the garage it fetches
+        then was read before the booking. The same purchase pressed again is
+        booked once; one more, answered before, is another one (spec 14
+        Phase 4, 4O *A lost answer is not paid again*)."""
+        part, bike = "cap.cotton.entry", "starter"
+        line = f"workshop.buy {part} --bike {bike}"
+        keys, stale = [], {}
+
+        def count():
+            return sum(i["part"] == part for i in account(issuer_url)["garage"].get("item", []))
+
+        def purchase(route):
+            if route.request.method != "POST":
+                return route.continue_()
+            keys.append(route.request.headers.get("idempotency-key"))
+            if len(keys) > 3:
+                return route.continue_()
+            if len(keys) == 1:
+                route.fetch()  # booked
+            return route.abort("connectionreset")
+
+        def garage(route):
+            if route.request.method != "GET":
+                return route.continue_()
+            if "answer" not in stale:
+                stale["answer"] = route.fetch()
+            return route.fulfill(response=stale["answer"])
+
+        def settled(n):
+            end = time.time() + 30
+            while time.time() < end and len(keys) < n:
+                pg.wait_for_timeout(250)
+            pg.wait_for_timeout(1500)
+
+        def fetched():
+            """The workshop left and opened again fetches the garage."""
+            console(pg, "workshop close", 2500)
+            console(pg, "workshop open", 2500)
+
+        before, had = account(issuer_url).get("hearts", 0), count()
+        # The garage of before the purchase, kept for the fetch after it.
+        pg.route("**/workshop", garage)
+        fetched()
+        pg.route("**/workshop/purchase", purchase)
+        console(pg, line, 300)
+        settled(3)
+        price = before - account(issuer_url).get("hearts", 0)
+        check(f"{gpu}: a purchase is booked though its answer is lost, and asked for with its key",
+              price > 0 and count() == had + 1 and len(keys) == 3 and keys[0] and len(set(keys)) == 1,
+              f"{price} hearts, {count() - had} booked, keys {keys}")
+        fetched()
+        pg.unroute("**/workshop")
+        console(pg, line, 300)
+        settled(4)
+        left = account(issuer_url).get("hearts", 0)
+        check(f"{gpu}: bought again after the lost answer, it is paid once",
+              len(keys) == 4 and len(set(keys)) == 1 and count() == had + 1 and before - left == price,
+              f"keys {keys}, {count() - had} booked, {before - left} hearts")
+        console(pg, line, 300)
+        settled(5)
+        left = account(issuer_url).get("hearts", 0)
+        check(f"{gpu}: once more on purpose is another purchase",
+              len(keys) == 5 and keys[4] != keys[0] and count() == had + 2 and before - left == 2 * price,
+              f"keys {keys}, {count() - had} booked, {before - left} hearts")
+        pg.unroute("**/workshop/purchase")
+
     def signed_in_at(browser, gpu, issuer_url):
         look = LOOKS[gpu]
         ctx, pg, errors, _ = session(browser, gpu, "signed in", "")
@@ -396,6 +464,7 @@ def main():
               f"hearts {acc.get('hearts')} → {acc2.get('hearts')}; page {s2.get('wallet')}")
         check(f"{gpu}: signed in, the jersey reached the account",
               look["jersey"].lower() in json.dumps(acc2.get("rider") or {}).lower(), str(acc2.get("rider"))[:300])
+        lost_answer(pg, gpu, issuer_url)
         local = pg.evaluate("() => localStorage.getItem('ocw-workshop') || ''")
         check(f"{gpu}: signed in, nothing booked in the page's local wallet",
               offers.get("part") not in local, f"{len(local)} bytes")

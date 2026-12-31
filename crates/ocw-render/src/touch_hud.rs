@@ -29,7 +29,7 @@ impl Plugin for TouchHudPlugin {
                 Update,
                 (
                     anchor_buttons,
-                    (update, place_buttons, place_power, place_tip),
+                    (update, place_buttons, (place_tip, place_power).chain()),
                 )
                     .chain(),
             );
@@ -72,8 +72,14 @@ pub struct TouchHud {
     pub console: Option<bool>,
     /// The page has a *Devices* button of its own for the row (the browser
     /// app): its slot after the console button stays free
-    /// ([`devices_slot`]).
+    /// ([`next_slot`]).
     pub devices: bool,
+    /// The page has a *Where I am* button for the row's last slot (spec
+    /// 3.2.9; [`next_slot`]).
+    pub here: bool,
+    /// One finger turns the phone view. The ride's steering and power
+    /// gestures are inactive, but the menu and the corner buttons stay.
+    pub looking: bool,
     /// The button a finger is on (drawn darker).
     pub button_held: Option<CornerButton>,
     /// The faster / slower zones are on (the power is the virtual
@@ -98,7 +104,7 @@ impl TouchHud {
     /// The hints (chevrons, zone marks, tips) are drawn: not hidden, and
     /// not under the open menu.
     pub fn hints(&self) -> bool {
-        self.shown && !self.hidden && !self.menu_open
+        self.shown && !self.hidden && !self.menu_open && !self.looking
     }
 
     /// Hints that name keys (the key help, the exit keys at a junction)
@@ -158,9 +164,13 @@ pub enum CornerButton {
     /// ([`TouchHud::console`], the browser app); [`corner_row`] places it.
     Console,
     /// The page's *Devices* button after it ([`TouchHud::devices`]): only
-    /// its slot is ours ([`devices_slot`]); the button is HTML, drawn and
+    /// its slot is ours ([`next_slot`]); the button is HTML, drawn and
     /// pressed on the page.
     Devices,
+    /// The page's *Where I am* button, the row's last
+    /// ([`TouchHud::here`], spec 3.2.9): as [`Self::Devices`], a slot for a
+    /// button of the page.
+    Here,
 }
 
 impl CornerButton {
@@ -245,8 +255,7 @@ pub fn corner_row(
     ]
 }
 
-/// [`corner_row`] with the page's *Devices* button after the console
-/// button (`devices`, [`devices_slot`]).
+/// [`corner_row`] with the page's Devices button after the console.
 pub fn page_row(
     ui: Vec2,
     ui_scale: f32,
@@ -255,12 +264,29 @@ pub fn page_row(
     console: bool,
     devices: bool,
 ) -> Vec<(CornerButton, Rect)> {
+    page_row_with_location(ui, ui_scale, avoid, left_handed, console, devices, false)
+}
+
+/// [`corner_row`] with the page's own buttons after the console button,
+/// each in the next square ([`next_slot`]): *Devices* (`devices`), *Where
+/// I am* (`here`).
+pub fn page_row_with_location(
+    ui: Vec2,
+    ui_scale: f32,
+    avoid: &[Rect],
+    left_handed: bool,
+    console: bool,
+    devices: bool,
+    here: bool,
+) -> Vec<(CornerButton, Rect)> {
     let mut row = corner_row(ui, ui_scale, avoid, left_handed, console);
-    if devices && let Some((CornerButton::Console, c)) = row.last().copied() {
-        row.push((
-            CornerButton::Devices,
-            devices_slot(c, ui_scale, left_handed),
-        ));
+    for (on, button) in [(devices, CornerButton::Devices), (here, CornerButton::Here)] {
+        if console
+            && on
+            && let Some((_, last)) = row.last().copied()
+        {
+            row.push((button, next_slot(last, ui_scale, left_handed)));
+        }
     }
     row
 }
@@ -297,16 +323,19 @@ fn row_of(ui: Vec2, ui_scale: f32, avoid: &[Rect], n: u8) -> [Rect; 3] {
     })
 }
 
-/// The slot of the page's *Devices* button (UI px): the next square of the
-/// row after the console button, away from the corner. It never decides
-/// where the row stands ([`corner_row`]): what the HUD has there makes room
+/// The Devices button still occupies the next slot after the console.
+pub use next_slot as devices_slot;
+
+/// The slot of a button of the page (UI px): the next square of the row
+/// after `last`, away from the corner. It never decides where the row
+/// stands ([`corner_row`]): what the HUD has there makes room
 /// ([`crate::hud::beside_devices`]). While the page's log is open its
-/// buttons stand there and the Devices button steps aside: a phone's width
+/// buttons stand there and the page's others step aside: a phone's width
 /// has no room for both.
-pub fn devices_slot(console: Rect, ui_scale: f32, left_handed: bool) -> Rect {
+pub fn next_slot(last: Rect, ui_scale: f32, left_handed: bool) -> Rect {
     let step = (CORNER_BUTTON_PX + CORNER_GAP_PX) / ui_scale.max(0.1);
     let by = Vec2::new(if left_handed { -step } else { step }, 0.0);
-    Rect::from_corners(console.min + by, console.max + by)
+    Rect::from_corners(last.min + by, last.max + by)
 }
 
 /// The least the page's log buttons take beside the console button (CSS
@@ -493,6 +522,9 @@ pub struct TouchLayout {
     /// The slot of the page's Devices button after it (while the page has
     /// one).
     pub devices: Option<[f32; 4]>,
+    /// The slot of the page's *Where I am* button, the last (while the page
+    /// has one).
+    pub here: Option<[f32; 4]>,
     /// The bands of the faster / slower zones' marks and feedback (just
     /// inside each zone's line, over the width; while the marks show):
     /// the page keeps its banner out of them.
@@ -542,6 +574,8 @@ struct FlashText;
 /// box's size.
 const TICK_W: f32 = 28.0;
 const TICK_H: f32 = 3.0;
+const ZONE_FONT: f32 = 16.0;
+const FASTER_TOP: f32 = 24.0;
 pub const ZONE_MARK_ALPHA: f32 = 0.35;
 const FLASH_W: f32 = 180.0;
 const FLASH_H: f32 = 40.0;
@@ -745,7 +779,7 @@ fn spawn(mut commands: Commands) {
                     },
                     Text::new(edge.label()),
                     TextFont {
-                        font_size: 16.0.into(),
+                        font_size: ZONE_FONT.into(),
                         ..default()
                     },
                     TextColor(Color::WHITE.with_alpha(ZONE_MARK_ALPHA + 0.2)),
@@ -978,13 +1012,14 @@ fn buttons_now(
     let off = crate::safe_area::ui_offset(window, safe);
     let avoid = boxes.map(|b| top_boxes(b, off, k)).unwrap_or_default();
     (
-        page_row(
+        page_row_with_location(
             layout.ui_px,
             k,
             &avoid,
             hud.left_handed,
             hud.console.is_some(),
             hud.devices,
+            hud.here,
         ),
         avoid,
         off,
@@ -1187,7 +1222,11 @@ pub fn flash_place(ui: Vec2, edge: PowerEdge, band: (f32, f32), x: f32) -> Vec2 
 /// right ticks, or beside the left ticks with `left_handed` (the buttons
 /// are at the top right then).
 pub fn zone_label_side(left_handed: bool) -> (Val, Val) {
-    let inset = px(TICK_W + 8.0);
+    label_side(left_handed, TICK_W + 8.0)
+}
+
+fn label_side(left_handed: bool, inset: f32) -> (Val, Val) {
+    let inset = px(inset);
     if left_handed {
         (inset, Val::Auto)
     } else {
@@ -1195,13 +1234,39 @@ pub fn zone_label_side(left_handed: bool) -> (Val, Val) {
     }
 }
 
+/// The last button and the phone view immediately below it share this
+/// column. Where "faster" would run under either one, keep the arrow
+/// above the tick. The two touch zones and the feedback stay put.
+fn compact_faster(row: &TouchLayout, ui_width: f32, left_handed: bool) -> bool {
+    let (Some([x, y, w, h]), Some(&[left, top, width, height])) =
+        (row.here, row.zone_bands.first())
+    else {
+        return false;
+    };
+    // Both rectangles are in window px, including the safe-area offset.
+    let k = width / ui_width.max(1.0);
+    let line = top + height;
+    let room = if left_handed {
+        x - left
+    } else {
+        left + width - x - w
+    };
+    let label = PowerEdge::Top.label().chars().count() as f32 * ZONE_FONT * crate::navi_unit::EM;
+    let bottom = y + 2.0 * h + CORNER_GAP_PX;
+    y < line && bottom > line - FASTER_TOP * k && room < (TICK_W + 8.0 + label + 2.0) * k
+}
+
 /// Shows and places the faster / slower zones' marks, glow and feedback.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)] // Bevy queries
 fn place_power(
     hud: Res<TouchHud>,
     layout: Res<crate::hud_fit::HudLayout>,
+    row: Res<TouchLayout>,
     mut ticks: Query<(&mut Node, &ZoneTick), (Without<ZoneLabel>, Without<FlashBox>)>,
-    mut labels: Query<(&mut Node, &ZoneLabel), (Without<ZoneTick>, Without<FlashBox>)>,
+    mut labels: Query<
+        (&mut Node, &ZoneLabel, &mut Text),
+        (Without<ZoneTick>, Without<FlashBox>, Without<FlashText>),
+    >,
     mut glows: Query<
         (&mut Node, &EdgeGlow),
         (Without<ZoneTick>, Without<ZoneLabel>, Without<FlashBox>),
@@ -1214,7 +1279,7 @@ fn place_power(
     // On an upright phone the navi (or its slim bar) stands where the
     // lower zone's word is: the word goes to the left.
     let navi = layout.narrow && navi.is_some_and(|n| n.rect.is_some() || n.bar.is_some());
-    if !hud.is_changed() && !layout.is_changed() && *navi_was == navi {
+    if !hud.is_changed() && !layout.is_changed() && !row.is_changed() && *navi_was == navi {
         return;
     }
     *navi_was = navi;
@@ -1231,17 +1296,26 @@ fn place_power(
             n.top = px(line(t.0, band) - TICK_H / 2.0);
         }
     }
-    for (mut n, l) in &mut labels {
+    for (mut n, l, mut text) in &mut labels {
         n.display = show(marks.is_some());
         // At the right edge – at the left with left-handed buttons, which
         // sit at the top right over the faster mark's place.
-        let (left, right) = zone_label_side(hud.left_handed || (navi && l.0 == PowerEdge::Bottom));
+        let short = l.0 == PowerEdge::Top && compact_faster(&row, ui.x, hud.left_handed);
+        let label = if short { l.0.arrow() } else { l.0.label() };
+        if text.0 != label {
+            text.0 = label.into();
+        }
+        let (left, right) = if short {
+            label_side(hud.left_handed, 8.0)
+        } else {
+            zone_label_side(hud.left_handed || (navi && l.0 == PowerEdge::Bottom))
+        };
         n.left = left;
         n.right = right;
         if let Some(band) = marks {
             // Inside its zone: above the top line, below the bottom one.
             n.top = px(match l.0 {
-                PowerEdge::Top => line(l.0, band) - 24.0,
+                PowerEdge::Top => line(l.0, band) - FASTER_TOP,
                 PowerEdge::Bottom => line(l.0, band) + 6.0,
             });
         }
@@ -1321,6 +1395,12 @@ fn place_tip(
     } else {
         Vec::new()
     };
+    let slot = |key| {
+        buttons
+            .and_then(|b| b.iter().find(|(b, _)| *b == key))
+            .filter(|_| !hud.menu_open)
+            .map(|(_, r)| window(*r))
+    };
     out.set_if_neq(TouchLayout {
         banner: place
             .banner
@@ -1330,14 +1410,9 @@ fn place_tip(
         buttons: buttons
             .map(|b| b.iter().take(2).map(|(_, r)| window(*r)).collect())
             .unwrap_or_default(),
-        console: buttons
-            .and_then(|b| b.get(2))
-            .filter(|_| !hud.menu_open)
-            .map(|(_, r)| window(*r)),
-        devices: buttons
-            .and_then(|b| b.get(3))
-            .filter(|_| !hud.menu_open)
-            .map(|(_, r)| window(*r)),
+        console: slot(CornerButton::Console),
+        devices: slot(CornerButton::Devices),
+        here: slot(CornerButton::Here),
         zone_bands: marks
             .map(|band| {
                 let h = ZONE_BAND_H;
@@ -1496,12 +1571,12 @@ mod tests {
         }
     }
 
-    /// The page's Devices button is fourth, the next square after the
-    /// console button (left of it for the left hand), inside the UI area on
+    /// The page's Devices button is fourth and *Where I am* fifth, each the
+    /// next square (to the left for the left hand), inside the UI area on
     /// every phone from 320 px; it never moves the three before it, and
     /// without a console button (the desktop) it has no slot.
     #[test]
-    fn the_devices_slot_is_fourth_in_the_row_and_moves_nothing() {
+    fn the_pages_slots_follow_in_the_row_and_move_nothing() {
         for (w, h) in [
             (320.0, 568.0),
             (390.0, 844.0),
@@ -1515,21 +1590,31 @@ mod tests {
                     let case = format!("{w} x {h} at {size}, left {left}");
                     let avoid = [top_panel(ui, 0.2)];
                     let three = corner_row(ui, k, &avoid, left, true);
-                    let r = page_row(ui, k, &avoid, left, true, true);
+                    let r = page_row_with_location(ui, k, &avoid, left, true, true, true);
+                    assert_eq!(page_row(ui, k, &avoid, left, true, true), r[..4]);
                     assert_eq!(r[..3], three[..], "{case}");
-                    let (b, d) = r[3];
-                    assert_eq!(b, CornerButton::Devices);
-                    assert!((d.width() * k - CORNER_BUTTON_PX).abs() < 0.01, "{case}");
-                    assert_eq!((d.min.y, d.max.y), (r[2].1.min.y, r[2].1.max.y));
-                    let gap = if left {
-                        r[2].1.min.x - d.max.x
-                    } else {
-                        d.min.x - r[2].1.max.x
-                    };
-                    assert!((gap * k - CORNER_GAP_PX).abs() < 0.01, "{case}: {gap}");
-                    assert!(d.min.x >= 0.0 && d.max.x <= ui.x, "{case}: {d:?}");
+                    assert_eq!(
+                        (r[3].0, r[4].0),
+                        (CornerButton::Devices, CornerButton::Here)
+                    );
+                    for i in [3, 4] {
+                        let (before, d) = (r[i - 1].1, r[i].1);
+                        assert!((d.width() * k - CORNER_BUTTON_PX).abs() < 0.01, "{case}");
+                        assert_eq!((d.min.y, d.max.y), (before.min.y, before.max.y));
+                        let gap = if left {
+                            before.min.x - d.max.x
+                        } else {
+                            d.min.x - before.max.x
+                        };
+                        assert!((gap * k - CORNER_GAP_PX).abs() < 0.01, "{case}: {gap}");
+                        assert!(d.min.x >= 0.0 && d.max.x <= ui.x, "{case}: {d:?}");
+                    }
+                    // Without the Devices button (a browser without
+                    // Bluetooth panel) it takes that slot.
+                    let only = page_row_with_location(ui, k, &avoid, left, true, false, true);
+                    assert_eq!((only.len(), only[3]), (4, (CornerButton::Here, r[3].1)));
                 }
-                let none = page_row(ui, k, &[], false, false, true);
+                let none = page_row_with_location(ui, k, &[], false, false, true, true);
                 assert_eq!(none.len(), 2, "no page, no slot");
             }
         }

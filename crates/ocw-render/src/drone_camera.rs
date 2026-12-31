@@ -150,6 +150,8 @@ pub(crate) fn drone_camera(
     }
     let drone = match *mode {
         DroneCamera::Off => None,
+        // (The phone's look around has the camera.)
+        _ if view.look_around.is_some() => None,
         _ => drone_of(&view),
     };
     let Some(d) = drone else {
