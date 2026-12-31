@@ -92,16 +92,31 @@ def make_sites(build, top):
     rides.insert(0, {"title": "Ride together", "text": "Everyone on the test server.", "query": "together=1"})
     rides.append({"title": "Made-up valley: free ride", "text": "A real map.", "query": "world=made-up&free=1"})
     shutil.copytree(build, os.path.join(top, "dev"), copy_function=os.link, ignore=shutil.ignore_patterns("worlds"))
+    # A debug build skips Safari's release step. Give the preview fixture
+    # its own copy so it passes the same check as the real site without
+    # touching the developer's module or the dev fixture's hard link.
+    xr_wasm = "ocw_web_webxr_bg.wasm"
+    sizes = os.path.join(build, "sizes.txt")
+    dev = False
+    if os.path.isfile(sizes):
+        with open(sizes) as f:
+            dev = f.readline().split()[:2] == ["profile:", "dev"]
     for name in ("xr", "none"):
         d = os.path.join(top, name)
-        shutil.copytree(build, d, copy_function=os.link, ignore=shutil.ignore_patterns("worlds", "config.json"))
+        ignore = ["worlds", "config.json"]
+        if name == "xr" and dev:
+            ignore.append(xr_wasm)
+        shutil.copytree(build, d, copy_function=os.link, ignore=shutil.ignore_patterns(*ignore))
         config = site.page_config([], None, "test-web-vr-box", rides)
         # No request leaves the machine: no sign-in, no brand font, a server
         # of this test's own.
         config.update(signin="", brand_font="", server="https://localhost:1/join.json")
         if name == "xr":
-            if not site.xr_site(build, [], d, "test-web-vr-box", {"version": "0", "commit": "", "commit_full": "",
-                                                               "url": ""}):
+            if dev and os.path.isfile(os.path.join(build, xr_wasm)):
+                module = shutil.copyfile(os.path.join(build, xr_wasm), os.path.join(d, xr_wasm))
+                subprocess.run([sys.executable, "-I", os.path.join(HERE, "wasm_simd_calls.py"), module], check=True)
+            if not site.xr_site(d, [], d, "test-web-vr-box", {"version": "0", "commit": "", "commit_full": "",
+                                                            "url": ""}):
                 sys.exit("no WebXR module for xr/")
             path = os.path.join(d, "xr", "config.json")
             with open(path) as f:
