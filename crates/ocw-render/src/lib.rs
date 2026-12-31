@@ -688,6 +688,7 @@ impl Plugin for OcwRenderPlugins {
         // Q12), used by the far, terrain, road, house, water and
         // see-through materials: registered before any of them.
         bevy::shader::load_shader_library!(app, "lod_blend.wesl");
+        bevy::shader::load_shader_library!(app, "ground_noise.wesl");
         maps_library::add(app);
         bevy::shader::load_shader_library!(app, "structure.wesl");
         bevy::shader::load_shader_library!(app, "joinery.wesl");
