@@ -920,3 +920,209 @@ fn new_heights_are_equal_across_a_street() {
         assert!(most < 0.15, "{most:.3}");
     }
 }
+
+fn paired_tunnels(separation: f64, step: f64) -> RoadGraph {
+    let mut g = empty();
+    for (a, b, z, y) in [
+        (0.0, 100.0, 0.0, 100.0),
+        (100.0, 0.0, separation, 100.0 + step),
+    ] {
+        let i = road(
+            &mut g,
+            vec![[a, z], [b, z]],
+            [None, None],
+            RoadClass::Trunk,
+            7.5,
+            |_| y,
+        );
+        g.edges[i].name = Some("Test tunnel".into());
+        g.edges[i].tunnel = true;
+        g.edges[i].oneway = Oneway::Forward;
+    }
+    g
+}
+
+#[test]
+fn opposing_tunnel_lanes_with_shared_pavement_receive_levels_but_never_ground() {
+    for reversed in [false, true] {
+        let mut g = paired_tunnels(5.0, 1.7);
+        if reversed {
+            let e = &mut g.edges[1];
+            e.points.reverse();
+            std::mem::swap(&mut e.from, &mut e.to);
+            e.oneway = Oneway::Backward;
+        }
+        let mut ps = pairs(&g, |_| -1, &Walls::default());
+        assert_eq!(ps.len(), 1);
+        assert_eq!(ps[0].verdict(), Verdict::Level);
+        assert_eq!(
+            mark_level_ground(&g, &mut ps, &|_| panic!("terrain above the tunnel")),
+            0
+        );
+        let rows = levels(&ps);
+        assert!(rows.len() > 25);
+        assert!(rows.iter().all(|l| !l.over));
+        solve(&mut g, &rows);
+        assert!(worst(&g) < STEP_M, "{}", worst(&g));
+        for e in &g.edges {
+            assert!(e.profile.iter().all(|&y| (100.0..=101.7).contains(&y)));
+        }
+    }
+}
+
+#[test]
+fn nearby_tunnels_stay_apart_without_a_full_opposing_carriageway() {
+    let original = paired_tunnels(5.0, 1.7);
+    let unchanged = |g: &RoadGraph| {
+        let ps = pairs(g, |_| -1, &Walls::default());
+        assert_eq!(ps.len(), 1);
+        assert!(levels(&ps).is_empty());
+    };
+    unchanged(&paired_tunnels(7.7, 1.7));
+    unchanged(&paired_tunnels(7.2, 1.7));
+    unchanged(&paired_tunnels(5.0, 2.1));
+    let mut g = original.clone();
+    g.edges[0].oneway = Oneway::Backward;
+    unchanged(&g);
+    g.edges[0].oneway = Oneway::No;
+    unchanged(&g);
+    let mut g = original.clone();
+    g.edges[0].tunnel = false;
+    unchanged(&g);
+    g.edges[0].bridge = true;
+    unchanged(&g);
+    let mut g = original.clone();
+    g.edges[0].points[0][0] = -20.0;
+    unchanged(&g);
+    let mut g = original.clone();
+    g.edges[0].points[0][1] = 9.0;
+    unchanged(&g);
+    let mut g = original.clone();
+    g.edges[0].points.insert(1, [50.0, -8.0]);
+    unchanged(&g);
+    let mut g = original.clone();
+    g.edges[1].class = RoadClass::Primary;
+    unchanged(&g);
+    assert!(levels(&pairs(&original, |e| -(e as i8), &Walls::default())).is_empty());
+    let wall = Walls::new([(WallKind::Wall, vec![[40.0, 2.0], [60.0, 2.0]])]);
+    assert!(levels(&pairs(&original, |_| -1, &wall)).is_empty());
+}
+
+fn paired_with_points(points: Vec<P2>) -> RoadGraph {
+    let mut g = empty();
+    for (points, y) in [(points, 100.0), (vec![[100.0, 5.0], [0.0, 5.0]], 101.7)] {
+        let i = road(&mut g, points, [None, None], RoadClass::Trunk, 7.5, |_| y);
+        g.edges[i].name = Some("Test tunnel".into());
+        g.edges[i].tunnel = true;
+        g.edges[i].oneway = Oneway::Forward;
+    }
+    g
+}
+
+#[test]
+fn tunnel_portals_must_line_up_in_both_directions() {
+    // Collinear extensions have no overlap with the other carriageway.
+    // Portal centres are just 7.07 m apart, less than the detection radius.
+    for extra in [5.0, 0.6] {
+        let mut g = paired_with_points(vec![[-extra, 0.0], [100.0 + extra, 0.0]]);
+        for _ in 0..2 {
+            let ps = pairs(&g, |_| -1, &Walls::default());
+            assert_eq!(ps.len(), 1);
+            // The one-metre sampling tolerance admits a small portal offset.
+            assert_eq!(
+                ps[0].verdict() == Verdict::Level,
+                extra < TOUCH_M,
+                "{extra}"
+            );
+            g.edges.reverse();
+        }
+    }
+}
+
+#[test]
+fn a_tunnel_detour_cannot_be_hidden_by_the_shorter_lane() {
+    let mut g = paired_with_points(vec![
+        [0.0, 0.0],
+        [49.6, 0.0],
+        [49.6, -22.0],
+        [50.4, -22.0],
+        [50.4, 0.0],
+        [100.0, 0.0],
+    ]);
+    for _ in 0..2 {
+        let ps = pairs(&g, |_| -1, &Walls::default());
+        assert_eq!(ps.len(), 1);
+        assert!(levels(&ps).is_empty());
+        g.edges.reverse();
+    }
+}
+
+#[test]
+fn independently_named_tunnels_remain_independent() {
+    let mut g = paired_tunnels(5.0, 1.7);
+    for name in [None, Some("  ".into())] {
+        g.edges[0].name = name.clone();
+        g.edges[1].name = name;
+        assert!(levels(&pairs(&g, |_| -1, &Walls::default())).is_empty());
+    }
+    g.edges[0].name = Some("North tube".into());
+    g.edges[1].name = Some("South tube".into());
+    let ps = pairs(&g, |_| -1, &Walls::default());
+    assert_eq!(ps.len(), 1);
+    assert!(levels(&ps).is_empty());
+}
+
+#[test]
+fn an_offset_portal_must_not_get_an_extra_sample_of_tolerance() {
+    for (extra, level) in [(1.2, true), (1.5, false), (1.7, false)] {
+        let mut g = paired_with_points(vec![[-extra, 0.0], [100.0 + extra, 0.0]]);
+        for _ in 0..2 {
+            let ps = pairs(&g, |_| -1, &Walls::default());
+            assert_eq!(ps.len(), 1);
+            assert_eq!(ps[0].verdict() == Verdict::Level, level, "offset {extra}");
+            g.edges.reverse();
+        }
+    }
+}
+
+#[test]
+fn short_tunnel_bends_cannot_hide_between_two_metre_marks() {
+    for (z, apex) in [(0.0, -0.1), (3.98, 4.03)] {
+        let mut g = paired_with_points(vec![
+            [0.0, z],
+            [49.3, z],
+            [49.5, apex],
+            [49.7, z],
+            [100.0, z],
+        ]);
+        for _ in 0..2 {
+            let ps = pairs(&g, |_| -1, &Walls::default());
+            assert_eq!(ps.len(), 1);
+            assert_eq!(
+                ps[0].verdict(),
+                Verdict::Real(Real::Tunnel),
+                "{z} to {apex}"
+            );
+            g.edges.reverse();
+        }
+    }
+}
+
+#[test]
+fn portal_offsets_are_independent_of_osm_node_order() {
+    // At 102 m, the extra 1.05 m is outside the sampling tolerance.
+    // The true extensions are still within the limit at both portals.
+    let mut g = paired_with_points(vec![[-0.95, 0.0], [101.2, 0.0]]);
+    for _ in 0..2 {
+        for _ in 0..2 {
+            let ps = pairs(&g, |_| -1, &Walls::default());
+            assert_eq!(ps.len(), 1);
+            assert_eq!(ps[0].verdict(), Verdict::Level);
+            g.edges.reverse();
+        }
+        let e = &mut g.edges[0];
+        e.points.reverse();
+        std::mem::swap(&mut e.from, &mut e.to);
+        e.oneway = e.oneway.reversed();
+    }
+}

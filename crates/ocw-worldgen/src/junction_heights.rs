@@ -15,8 +15,8 @@
 //! touching roads is levelled jointly.
 //!
 //! Not levelled (the height difference is real):
-//! - a bridge, a tunnel or another OSM `layer` (as the place grouping
-//!   keeps them apart, [`crate::road_places`]);
+//! - a bridge, a tunnel or another OSM `layer`, except for opposing
+//!   lanes sharing a tunnel deck from portal to portal ([`same_tunnel_deck`])
 //! - an OSM line between the two roads where they touch: `barrier=
 //!   retaining_wall | wall`, `man_made=embankment | dyke`, `natural=cliff`
 //!   (the lines the cliff count measured);
@@ -42,7 +42,10 @@
 //! (`world-builder junction-steps`), which evaluates the same pairs on a
 //! finished package.
 
+mod carriageways;
 mod reground;
+pub use carriageways::SharedPortals;
+pub(crate) use carriageways::alongside;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -84,6 +87,9 @@ pub const ROW_STEP_M: f64 = 2.5;
 pub const LEVEL_TOL_M: f64 = 0.02;
 /// Samples along the minor road (m).
 const SAMPLE_M: f64 = 1.0;
+// An outer station may just miss the other lane's cross section.
+// Bound the actual offset at the portal as well as that sampling gap.
+const PORTAL_OFFSET_M: f64 = TOUCH_M + 0.5 * SAMPLE_M;
 /// Grid cell (m).
 const CELL_M: f64 = 16.0;
 /// A wall between the two roads runs within this angle of the road.
@@ -427,6 +433,91 @@ fn abreast_of_end(p: P2, dir: P2, ha: f64, pb: &[P2], sb: f64, cum: &[f64], hb: 
     lo <= hi
 }
 
+/// Two mapped carriageways can occupy the same tunnel. Require an
+/// overlapping deck running alongside its counterpart from portal to
+/// portal. Touching only at a fork or crossing is not enough.
+fn same_tunnel_deck(g: &RoadGraph, cum: &[Vec<f64>], p: &Pair, walls: &Walls) -> bool {
+    use ocw_world::graph::{Oneway, RoadClass};
+    let (a, b) = (&g.edges[p.minor], &g.edges[p.major]);
+    if !a.tunnel
+        || !b.tunnel
+        || p.shared
+        || a.class != b.class
+        || a.name != b.name
+        || a.name.as_ref().is_none_or(|name| name.trim().is_empty())
+        || !matches!(
+            a.class,
+            RoadClass::Trunk | RoadClass::Primary | RoadClass::Secondary | RoadClass::Tertiary
+        )
+        || a.oneway == Oneway::No
+        || b.oneway == Oneway::No
+        || p.max_dh() > MAX_STEP_M
+    {
+        return false;
+    }
+
+    let (ca, cb) = (&cum[p.minor], &cum[p.major]);
+    let length = *ca.last().unwrap();
+    let width = (a.width_m + b.width_m) * 0.5;
+    // Cover the full length with no gaps. A sample at the very end
+    // can fall just beyond the other portal's cross section.
+    if length < 3.0 * width
+        || p.samples
+            .first()
+            .is_none_or(|s| s.s_minor > PORTAL_OFFSET_M)
+        || length - p.samples.last().unwrap().s_minor > PORTAL_OFFSET_M
+        || p.samples
+            .windows(2)
+            .any(|w| w[1].s_minor - w[0].s_minor > SAMPLE_M + 1e-6)
+    {
+        return false;
+    }
+
+    // Opposing traffic can be drawn with either order of the OSM nodes.
+    let reverse = a.oneway == b.oneway;
+    let length_b = *cb.last().unwrap();
+    let (from, to) = if reverse {
+        (length_b, 0.0)
+    } else {
+        (0.0, length_b)
+    };
+    if !alongside(
+        g,
+        cum,
+        [(p.minor, 0.0, length), (p.major, from, to)],
+        width + TOUCH_M,
+    ) {
+        return false;
+    }
+
+    let mut side = 0.0;
+    let mut overlap = 0;
+    let mut deep = 0;
+    let alignment = 15_f64.to_radians().cos();
+    for s in &p.samples {
+        let (_, da) = pos_dir(&a.points, ca, s.s_minor);
+        let (q, db) = pos_dir(&b.points, cb, s.s_major);
+        let dot = da[0] * db[0] + da[1] * db[1];
+        let opposed = if reverse { -dot } else { dot };
+        let offset = sub(q, s.at);
+        let lateral = cross(da, offset);
+        if opposed < alignment
+            || lateral.abs() < TOUCH_M
+            || lateral * side < 0.0
+            || walls.between(s.at, q, da).is_some()
+        {
+            return false;
+        }
+        side = lateral;
+        let depth = width - offset[0].hypot(offset[1]);
+        overlap += usize::from(depth > 0.0);
+        deep += usize::from(depth >= 2.0 * TOUCH_M);
+    }
+    // Require real overlap along at least half the tunnel and a full
+    // road width's worth of deep contact, beyond shoulder uncertainty.
+    2 * overlap >= p.samples.len() && deep as f64 * SAMPLE_M >= width
+}
+
 /// Every pair of roads of `g` whose bands touch (as the place grouping
 /// samples them; plain way splits are one road), with their touching
 /// samples and whether their difference is real. `layer(e)` is an edge's
@@ -445,10 +536,11 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
     let half = |e: usize| g.edges[e].width_m / 2.0;
     let maxhalf = (0..ne).map(half).fold(0.0, f64::max);
     let deg: Vec<usize> = g.adjacency().iter().map(Vec::len).collect();
-    // Ways crossing without a junction: one dips under the other.
+    // Crossings do not share a deck. The planner classifies two
+    // tunnels on the same layer as Tunnel, even when they cross.
     let unjoined: std::collections::HashSet<(usize, usize)> = crossings(g, &layer)
         .iter()
-        .filter(|c| c.separation == Separation::Untagged)
+        .filter(|c| matches!(c.separation, Separation::Untagged | Separation::Tunnel))
         .map(|c| (c.edges[0].0, c.edges[1].0))
         .collect();
     let mut grid: HashMap<(i64, i64), Vec<(u32, u32)>> = HashMap::new();
@@ -468,8 +560,8 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
         let la = *cum[a].last().unwrap_or(&0.0);
         let n = (la / SAMPLE_M).ceil().max(1.0) as usize;
         let mut out: BTreeMap<usize, Pair> = BTreeMap::new();
-        // Partners that are no pair: plain way splits, or the other one
-        // is the minor road.
+        // Usually only the minor road samples the other. Check tunnel
+        // lanes in both directions so an excursion in either one counts.
         let mut skip: HashMap<usize, Option<Vec<P2>>> = HashMap::new();
         let mut near: Vec<(usize, f64, f64)> = Vec::new();
         for k in 0..=n {
@@ -496,10 +588,12 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
                     continue;
                 }
                 let shared = skip.entry(b).or_insert_with(|| {
-                    if minor_of(g, a, b) != a {
+                    let eb = &g.edges[b];
+                    if minor_of(g, a, b) != a
+                        && !(ea.tunnel && eb.tunnel && !ea.bridge && !eb.bridge)
+                    {
                         return None;
                     }
-                    let eb = &g.edges[b];
                     let mut at = Vec::new();
                     let mut plain = false;
                     for va in [ea.from, ea.to] {
@@ -566,7 +660,35 @@ pub fn pairs(g: &RoadGraph, layer: impl Fn(usize) -> i8 + Sync, walls: &Walls) -
         }
         out.into_values().collect()
     });
+    // Retain a single set of rows. The larger edge index breaks ties in
+    // minor_of, so deciding from only that edge makes the result depend
+    // on which carriageway happened to be stored first.
     let mut all: Vec<Pair> = found.into_iter().flatten().collect();
+    let mut lanes = std::collections::HashSet::new();
+    for p in &all {
+        let (a, b) = (p.minor, p.major);
+        if p.real == Some(Real::Tunnel)
+            && g.edges[a].tunnel
+            && g.edges[b].tunnel
+            && layer(a) == layer(b)
+            && !unjoined.contains(&(a.min(b), a.max(b)))
+            && same_tunnel_deck(g, &cum, p, walls)
+        {
+            lanes.insert((a, b));
+        }
+    }
+    all.retain_mut(|p| {
+        if p.real == Some(Real::Tunnel) {
+            let (a, b) = (p.minor, p.major);
+            if minor_of(g, a, b) != a {
+                return false;
+            }
+            if lanes.contains(&(a, b)) && lanes.contains(&(b, a)) {
+                p.real = None;
+            }
+        }
+        true
+    });
     all.sort_by_key(|p| (p.minor, p.major));
     all
 }
@@ -584,6 +706,11 @@ fn mark_level_ground(
         .iter_mut()
         .filter(|p| p.real.is_none() && p.max_dh() > LOOSE_STEP_M)
     {
+        // The DEM here is the ground above the tunnel. Never use it
+        // to widen the movement bounds or reset the profiles inside.
+        if g.edges[p.minor].tunnel || g.edges[p.major].tunnel {
+            continue;
+        }
         let major = &g.edges[p.major];
         let cum = cum_of(&major.points);
         p.level_ground = p.samples.iter().filter(|s| s.dh.abs() > STEP_M).all(|s| {
