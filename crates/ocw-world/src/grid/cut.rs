@@ -22,7 +22,8 @@
 //! today ([`WorldPackage::cut`]) and its strip edges (`RDGE`); per block
 //! the graph block, the junction rules and mini-roundabouts of its
 //! vertices, the routes that start in it, the places and landmarks in it,
-//! the traffic rules and tunnel sections of the edges that start in it,
+//! the traffic rules of the edges that start in it, the tunnel sections
+//! and road layers of its own edges (by piece on an 8 km grid),
 //! and – kept whole for now with the block where most of them lie – the
 //! bus network (its lines run across blocks and number their stops) and
 //! the aerodromes (runways number theirs). Package constants (projection,
@@ -880,31 +881,56 @@ pub fn cut_package_on(
             })
         });
         p.aero = pkg.aero.clone().filter(|_| aero_block == Some(block));
-        p.look.tunnels = pkg
-            .look
-            .tunnels
-            .as_ref()
-            .map(|t| crate::tunnels::TunnelSections {
-                edges: t
-                    .edges
-                    .iter()
-                    .filter(|(id, _)| id_block(EdgeId(**id)).unwrap_or(block) == block)
-                    .map(|(k, v)| (*k, v.clone()))
-                    .collect(),
-            });
-        p.look.road_layers = pkg
-            .look
-            .road_layers
-            .as_ref()
-            .map(|l| crate::road_layers::RoadLayers {
-                edges: l
-                    .edges
-                    .iter()
-                    .filter(|(id, _)| id_block(EdgeId(**id)).unwrap_or(block) == block)
-                    .map(|(k, v)| (*k, *v))
-                    .collect(),
-            })
-            .filter(|l| !l.is_empty());
+        if let Some(cut) = &keyed {
+            let k = info.keyed.as_ref().expect("a keyed block");
+            p.look.tunnels = pkg
+                .look
+                .tunnels
+                .as_ref()
+                .map(|t| cut.tunnel_sections(t, &by_id, &bg.graph, k));
+            p.look.road_layers = pkg
+                .look
+                .road_layers
+                .as_ref()
+                .map(|l| crate::road_layers::RoadLayers {
+                    edges: bg
+                        .graph
+                        .edges
+                        .iter()
+                        .zip(&k.pieces)
+                        .filter_map(|(e, (id, _, _))| l.edges.get(id).map(|&layer| (e.id.0, layer)))
+                        .collect(),
+                })
+                .filter(|l| !l.is_empty());
+        } else {
+            // Earlier readers reassemble the original edge before using
+            // this data. Its original id and distances remain correct.
+            p.look.tunnels = pkg
+                .look
+                .tunnels
+                .as_ref()
+                .map(|t| crate::tunnels::TunnelSections {
+                    edges: t
+                        .edges
+                        .iter()
+                        .filter(|(id, _)| id_block(EdgeId(**id)).unwrap_or(block) == block)
+                        .map(|(k, v)| (*k, v.clone()))
+                        .collect(),
+                });
+            p.look.road_layers = pkg
+                .look
+                .road_layers
+                .as_ref()
+                .map(|l| crate::road_layers::RoadLayers {
+                    edges: l
+                        .edges
+                        .iter()
+                        .filter(|(id, _)| id_block(EdgeId(**id)).unwrap_or(block) == block)
+                        .map(|(k, v)| (*k, *v))
+                        .collect(),
+                })
+                .filter(|l| !l.is_empty());
+        }
         // The orthophotos go with each tile ([`super::files`]).
         p.look.ortho = None;
         if !details {

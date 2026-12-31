@@ -41,6 +41,7 @@ use crate::graph::{Edge, EdgeId, RoadGraph, VertexId, fnv1a};
 use crate::graph_route::{GraphRoute, RouteStep};
 use crate::junction::section::{JunctionIndex, MiniRoundabouts, StoredRule};
 use crate::package::Bytes;
+use crate::tunnels::{Section, TunnelSections};
 
 /// The flag bit of every hashed vertex key (W2: a key made from a
 /// position never equals an OSM node id).
@@ -259,6 +260,49 @@ pub struct KeyedCut {
     pub edges_cut: usize,
 }
 
+/// TUNL stores distances as f32, while the block cut uses f64. A boundary
+/// which rounds to the cut belongs exactly there. Otherwise a tiny extra
+/// section can grow a full tunnel collar on the other side of the cut.
+fn piece_sections(sections: &[Section], start: f64, end: f64, len: f64) -> Option<Vec<Section>> {
+    let local = |s: f64| {
+        if s <= start {
+            0.0
+        } else if s >= end {
+            len
+        } else if s as f32 == start as f32 {
+            0.0
+        } else if s as f32 == end as f32 {
+            len
+        } else {
+            s - start
+        }
+    };
+    // A key tells the renderer that the road surface is already drawn.
+    // If a regional build only sampled part of this piece, leave the
+    // whole piece to the terrain fallback instead of suppressing its floor.
+    let mut out = Vec::new();
+    let mut covered = 0.0_f64;
+    for s in sections {
+        if !s.from.is_finite() || !s.to.is_finite() {
+            return None;
+        }
+        let (from, to) = (local(s.from), local(s.to));
+        if to as f32 <= from as f32 {
+            continue;
+        }
+        if from as f32 != covered as f32 {
+            return None;
+        }
+        out.push(Section {
+            from: covered,
+            to,
+            kind: s.kind,
+        });
+        covered = to;
+    }
+    (!out.is_empty() && covered as f32 == len as f32).then_some(out)
+}
+
 impl KeyedCut {
     /// The id the zone's edge `e` has in the blocks near its vertex
     /// `near` (the piece at that end; else its first piece).
@@ -270,6 +314,39 @@ impl KeyedCut {
             _ => 0,
         };
         ps.get(at).map(|id| id.0)
+    }
+
+    /// A keyed block keeps its road pieces when the rider loads the next
+    /// block. Store the tunnel sections under the id the rider looks up,
+    /// measuring both ends from the start of that piece.
+    pub(super) fn tunnel_sections(
+        &self,
+        source: &TunnelSections,
+        by_id: &BTreeMap<EdgeId, usize>,
+        local: &RoadGraph,
+        info: &KeyedInfo,
+    ) -> TunnelSections {
+        let mut out = TunnelSections::default();
+        for (edge, &(id, k, n)) in local.edges.iter().zip(&info.pieces) {
+            let Some(sections) = source.edges.get(&id) else {
+                continue;
+            };
+            if n == 1 {
+                out.edges.insert(edge.id.0, sections.clone());
+                continue;
+            }
+            let starts = &self.starts[by_id[&EdgeId(id)]];
+            let start = starts[usize::from(k)];
+            let len = edge.length_m();
+            let end = starts
+                .get(usize::from(k) + 1)
+                .copied()
+                .unwrap_or(start + len);
+            if let Some(clipped) = piece_sections(sections, start, end, len) {
+                out.edges.insert(edge.id.0, clipped);
+            }
+        }
+        out
     }
 
     /// `r` on the cut graph: each step along an edge cut here becomes the
