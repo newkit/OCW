@@ -7,15 +7,18 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ocw_account_api::offline;
+use ocw_account_api::once::{NO_ANSWER, Sent};
+use ocw_account_api::workshop::ActionAnswer;
 use ocw_auth::Provider;
 use ocw_auth::client::Session;
 use ocw_client::account::{AccountInfo, AccountState};
 
 use super::flow::{AuthClient, BROWSER_TIMEOUT, FlowError, now_s};
 use super::store::TokenStore;
-use super::workshop::{ActAnswer, RETRY_S, WorkshopShared, WorkshopSync};
+use super::workshop::{ActAnswer, NotDone, RETRY_S, WorkshopShared, WorkshopSync};
 
 /// Opens a URL in the browser.
 pub type OpenUrl = fn(&str) -> Result<(), String>;
@@ -37,6 +40,8 @@ pub enum Command {
     WorkshopSync,
     /// A workshop action; its answer lands in [`Shared::workshop`].
     WorkshopAct {
+        /// The account that presented this offer to the rider.
+        account: String,
         id: u64,
         action: ocw_account_api::workshop::Action,
     },
@@ -113,6 +118,8 @@ impl Worker {
             generation: 0,
             rider_put: None,
             providers_tried: None,
+            acts: Default::default(),
+            act_due: None,
         };
         let code = cfg.signin_code;
         if code.is_some() {
@@ -151,6 +158,10 @@ struct Thread {
     /// When the server's providers were last asked for (Unix s; `None`:
     /// never).
     providers_tried: Option<i64>,
+    /// The workshop's actions in the order pressed: the first is on its way
+    /// (4T: its answer lost, it goes out again at `act_due`).
+    acts: std::collections::VecDeque<Sent>,
+    act_due: Option<Instant>,
 }
 
 fn idempotency_key() -> String {
@@ -339,6 +350,10 @@ impl Thread {
     }
 
     fn keep(&mut self, s: Session) {
+        let other = |o: &Session| o.account_id != s.account_id;
+        if self.session.as_ref().is_some_and(other) {
+            self.drop_acts();
+        }
         match self.store.save(&s) {
             Ok(_) => {}
             Err(e) => self.say(format!("account: the sign-in is not kept ({e})")),
@@ -346,9 +361,16 @@ impl Thread {
         self.session = Some(s);
     }
 
+    /// Another account, or none: nothing of this one is sent any more.
+    fn drop_acts(&mut self) {
+        self.acts.clear();
+        self.act_due = None;
+    }
+
     fn forget(&mut self, why: Option<String>) {
         self.session = None;
         self.ws = None;
+        self.drop_acts();
         self.rider_put = None;
         {
             let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -409,8 +431,15 @@ impl Thread {
             self.rider_round();
         }
         loop {
-            match rx.recv_timeout(Duration::from_secs(5)) {
+            let wait = self.act_due.map_or(Duration::from_secs(5), |t| {
+                t.saturating_duration_since(Instant::now())
+            });
+            match rx.recv_timeout(wait) {
                 Ok(cmd) => self.handle(cmd),
+                Err(RecvTimeoutError::Timeout) if self.act_due.is_some() => {
+                    self.act_due = None;
+                    self.send_acts();
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     self.learn_providers();
                     self.refresh_if_due(false);
@@ -554,24 +583,31 @@ impl Thread {
                 self.refresh_if_due(false);
                 self.workshop_round();
             }
-            Command::WorkshopAct { id, action } => {
-                self.refresh_if_due(false);
-                let now = now_s();
-                let key = idempotency_key();
-                let result = match self.workshop() {
-                    Some((w, c, s)) => w.act(c, s, &action, &key, now),
-                    None => Err("sign in first".into()),
+            Command::WorkshopAct {
+                id,
+                action,
+                account,
+            } => {
+                // A sign-in command may already be ahead of this press.
+                let sent = match self.workshop() {
+                    Some((w, ..)) if w.account == account => {
+                        w.once.send(id, action, idempotency_key())
+                    }
+                    Some(_) => {
+                        self.answer(id, Err("account changed".into()));
+                        return;
+                    }
+                    None => {
+                        self.answer(id, Err("sign in first".into()));
+                        return;
+                    }
                 };
-                if let Err(e) = &result {
-                    self.say(format!("account: {e}"));
+                self.acts.push_back(sent);
+                // (One after the other: behind one that waits for its
+                // answer it goes out later.)
+                if self.act_due.is_none() {
+                    self.send_acts();
                 }
-                self.shared
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .workshop
-                    .answers
-                    .push(ActAnswer { id, result });
-                self.publish_workshop();
             }
             Command::PutRider(doc) => {
                 self.refresh_if_due(false);
@@ -608,6 +644,60 @@ impl Thread {
         }
     }
 
+    fn answer(&mut self, id: u64, result: Result<ActionAnswer, String>) {
+        if let Err(e) = &result {
+            self.say(format!("account: {e}"));
+        }
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .workshop
+            .answers
+            .push(ActAnswer { id, result });
+        self.publish_workshop();
+    }
+
+    /// Sends the workshop's actions, until one's answer gets lost: that one
+    /// goes out again with its own key ([`ocw_account_api::once`]).
+    fn send_acts(&mut self) {
+        while let Some(mut sent) = self.acts.pop_front() {
+            self.refresh_if_due(false);
+            let now = now_s();
+            let Some((w, c, s)) = self.workshop() else {
+                self.answer(sent.id, Err("sign in first".into()));
+                continue;
+            };
+            let allowed = offline::allowed(&sent.action, w.online || sent.lost > 0);
+            let result = match allowed {
+                Err(e) => Err(e),
+                Ok(()) => match w.act(c, s, &sent, now) {
+                    Ok(a) => Ok(a),
+                    Err(NotDone::Refused(e)) => Err(e),
+                    Err(NotDone::Lost(e)) => {
+                        tracing::debug!(%e, "a workshop action without an answer");
+                        let garage = w.synced.as_ref().map(|s| &s.state.garage);
+                        if let Some(wait) = w.once.lost(&mut sent, garage) {
+                            self.acts.push_front(sent);
+                            self.act_due = Some(Instant::now() + Duration::from_secs_f64(wait));
+                            return;
+                        }
+                        // The garage says it, as soon as it can be read.
+                        w.online = false;
+                        self.answer(sent.id, Err(NO_ANSWER.into()));
+                        self.workshop_round();
+                        continue;
+                    }
+                },
+            };
+            // (An answer given before may be older than the garage.)
+            let old = sent.replayed() && result.is_ok();
+            self.answer(sent.id, result);
+            if old {
+                self.workshop_round();
+            }
+        }
+    }
+
     /// The account page's one-time sign-in code (spec 9.2): the new session
     /// replaces the kept one, which is ended at the backend; a refused code
     /// ends the kept one too (a start from the account page never goes on
@@ -635,6 +725,7 @@ impl Thread {
                     self.say("account: the sign-in code's account replaces the kept one");
                 }
                 self.ws = None;
+                self.drop_acts();
                 self.rider_put = None;
                 {
                     let mut sh = self.shared.lock().unwrap_or_else(|e| e.into_inner());

@@ -9,9 +9,10 @@
 
 use std::path::{Path, PathBuf};
 
-use ocw_account_api::offline::{self, OfflineQueue, Synced, UploadError, UploadReport};
+use ocw_account_api::offline::{OfflineQueue, Synced, UploadError, UploadReport};
+use ocw_account_api::once::{Once, Sent};
 use ocw_account_api::rides::RideSummary;
-use ocw_account_api::workshop::{Action, ActionAnswer, WorkshopState};
+use ocw_account_api::workshop::{ActionAnswer, WorkshopState};
 use ocw_auth::client::Session;
 
 use super::flow::{ApiError, AuthClient};
@@ -46,6 +47,17 @@ pub struct WorkshopSync {
     pub queue: OfflineQueue,
     pub online: bool,
     pub last_try: i64,
+    /// The keys of the actions nobody answered (4T).
+    pub once: Once,
+}
+
+/// An action's answer that is none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotDone {
+    /// Nobody knows: no answer, or none that says it.
+    Lost(String),
+    /// The backend's sentence.
+    Refused(String),
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
@@ -102,6 +114,7 @@ impl WorkshopSync {
                 queue,
                 online: false,
                 last_try: i64::MIN / 2,
+                once: Once::default(),
             },
             warnings,
         )
@@ -137,6 +150,7 @@ impl WorkshopSync {
         match c.workshop(s) {
             Ok(state) => {
                 self.online = true;
+                self.once.synced(&state.garage);
                 self.keep(state, now);
                 Ok(())
             }
@@ -147,18 +161,17 @@ impl WorkshopSync {
         }
     }
 
-    /// Sends an action (offline: refused, the workshop is read-only).
+    /// Sends an action, or sends it again with its key.
     pub fn act(
         &mut self,
         c: &AuthClient,
         s: &Session,
-        action: &Action,
-        key: &str,
+        sent: &Sent,
         now: i64,
-    ) -> Result<ActionAnswer, String> {
-        offline::allowed(action, self.online)?;
-        match c.workshop_act(s, action, key) {
+    ) -> Result<ActionAnswer, NotDone> {
+        match c.workshop_act(s, &sent.action, &sent.key) {
             Ok(a) => {
+                self.once.answered(sent);
                 self.online = true;
                 if let Some(syn) = &mut self.synced {
                     syn.state.garage = a.garage.clone();
@@ -168,13 +181,15 @@ impl WorkshopSync {
                 }
                 Ok(a)
             }
-            Err(ApiError::Offline(e)) => {
-                self.online = false;
-                Err(format!(
-                    "the account server does not answer ({e}): the workshop is read-only until it does"
-                ))
+            Err(ApiError::Offline(e)) => Err(NotDone::Lost(e)),
+            // This session could expire after the first booking.
+            Err(ApiError::SignedOut) if sent.replayed() => {
+                Err(NotDone::Lost(ApiError::SignedOut.to_string()))
             }
-            Err(e) => Err(e.to_string()),
+            Err(e) => {
+                self.once.answered(sent);
+                Err(NotDone::Refused(e.to_string()))
+            }
         }
     }
 
@@ -219,7 +234,7 @@ impl WorkshopSync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ocw_account_api::workshop::Garage;
+    use ocw_account_api::workshop::{Action, Garage};
 
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ocw-ws-{name}-{}", std::process::id()));
@@ -336,11 +351,13 @@ mod tests {
             bike: "road-1".into(),
             part: "wheels.road-alloy.mid".into(),
         };
-        assert!(
-            w.act(&down, &s, &buy, "k1", now)
-                .unwrap_err()
-                .contains("offline")
-        );
+        let refused = ocw_account_api::offline::allowed(&buy, w.online);
+        assert!(refused.unwrap_err().contains("offline"));
+        let sent = w.once.send(1, buy, "k1".into());
+        assert!(matches!(
+            w.act(&down, &s, &sent, now),
+            Err(NotDone::Lost(_))
+        ));
         assert_eq!(w.synced.as_ref().unwrap().state.hearts, start);
         // A restart while offline keeps the queue.
         drop(w);

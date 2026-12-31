@@ -250,7 +250,6 @@ fn signed_in_a_purchase_and_a_kit_change_reach_the_account() {
         "{out}: {sent:?}"
     );
     // The jersey: the account's rider goes up after its delay.
-    // The stub answered "offline": the backend is back.
     resync(&mut app);
     run(&mut app, "kit.design --jersey #2E7D32");
     let mut put = None;
@@ -324,7 +323,6 @@ fn signed_in_pressing_on_never_pays_twice() {
     frames(&mut app, 60);
     resync(&mut app);
     frames(&mut app, 3);
-    ws.lock().held = Some(Vec::new());
     let picker = |app: &App| -> PickerView {
         let view = app.world().resource::<WorkshopView>();
         view.picker.clone().expect("the glasses' tiles")
@@ -372,10 +370,6 @@ fn signed_in_pressing_on_never_pays_twice() {
     tap(&mut app, KeyCode::Enter);
     assert_eq!(bought(), 1, "paid twice before the answer");
     // The account answers: bought, once.
-    let id = {
-        let mut i = ws.lock();
-        i.held.take().expect("held")[0]
-    };
     let answer = ocw_account_api::workshop::ActionAnswer {
         message: "Bought the glasses".into(),
         hearts: 3560,
@@ -386,11 +380,164 @@ fn signed_in_pressing_on_never_pays_twice() {
         refund: 0,
         fitted: vec![],
     };
-    ws.lock().answered(id, Ok(answer), 6);
+    let key = ws.lock().keys.last().unwrap().clone();
+    ws.lock().acted("acc-ada", &key, Ok(answer), 6);
     frames(&mut app, 3);
     assert!(!buys(&app), "a question from before the answer is open");
     // Answered: the shop is open again.
     assert!(ask(&mut app), "nothing to buy after the answer");
+}
+
+/// Clicks through the wheels' tiles to the first button starting with
+/// `button` (to buy: the entry-level wheels') and presses it; `false`:
+/// there is none.
+fn press(app: &mut App, button: &str) -> bool {
+    use ocw_render::workshop::{WorkshopPointer, WorkshopPointerEvent, WorkshopView};
+    let picker = |app: &App| app.world().resource::<WorkshopView>().picker.clone();
+    if picker(app).is_none() {
+        tap(app, KeyCode::Enter);
+        frames(app, 45);
+    }
+    let click = |app: &mut App, e| {
+        app.world_mut().resource_mut::<WorkshopPointer>().0.push(e);
+        frames(app, 3);
+    };
+    let p = picker(app).expect("the wheels' tiles");
+    if p.dialog.is_some() {
+        tap(app, KeyCode::Escape);
+    }
+    let cat = ocw_assets::shipped::catalogue();
+    let entry = &cat.get("wheels.road-alloy.entry").unwrap().name;
+    for row in 0..p.rows.len() {
+        click(app, WorkshopPointerEvent::RowClick(row));
+        let Some(d) = picker(app).and_then(|p| p.dialog) else {
+            continue;
+        };
+        if let Some(i) = d.buttons.iter().position(|b| b.starts_with(button))
+            && (button != "Buy" || d.title.contains(entry.as_str()))
+        {
+            click(app, WorkshopPointerEvent::Button(i));
+            return true;
+        }
+        tap(app, KeyCode::Escape);
+    }
+    false
+}
+
+/// Signed in at the road bike's wheels: an entry-level pair on the wall
+/// besides the bike's own, the front wheel damaged. The account's state.
+fn at_the_wheels() -> (App, WebWorkshop, AccountWorkshop) {
+    let mut app = app_on(&PageStorage::memory(), Open::Workshop);
+    frames(&mut app, 60);
+    sign_in(&mut app, "acc-ada", "Ada Rider");
+    frames(&mut app, 3);
+    let ws = app.world().resource::<WebWorkshop>().clone();
+    // No rider goes up in between (natively it "fails").
+    ws.lock().rider_busy = true;
+    let mut garage = AccountGarage::starter("Ada Rider");
+    let road = garage.bikes.iter_mut().find(|b| b.profile == "road");
+    let road = road.unwrap();
+    road.condition.insert("front_wheel".into(), 600);
+    garage.active = road.id.clone();
+    garage.items.push(ocw_account_api::workshop::Item {
+        id: 1,
+        part: "wheels.road-alloy.entry".into(),
+        paid: 40,
+        bought: "2026-12-01".into(),
+        ridden_m: 0.0,
+        with: None,
+    });
+    garage.next_item = 2;
+    let state = AccountWorkshop {
+        account: "acc-ada".into(),
+        hearts: 3600,
+        garage,
+        ledger: vec![],
+        at: 5,
+    };
+    ws.lock().synced_ok(state.clone(), 5);
+    frames(&mut app, 3);
+    run(&mut app, "workshop station 3");
+    frames(&mut app, 60);
+    let slots = ocw_assets::bikes::HOTSPOT_SLOTS;
+    let wheels = slots.iter().position(|s| *s == "wheels").unwrap();
+    let hotspot = |app: &App| {
+        let s = app.world().resource::<WorkshopState>();
+        s.scene.as_ref().expect("open").hotspot
+    };
+    for _ in slots {
+        if hotspot(&app) == wheels {
+            break;
+        }
+        tap(&mut app, KeyCode::KeyE);
+    }
+    assert_eq!(hotspot(&app), wheels);
+    (app, ws, state)
+}
+
+/// Regression (signed in, paid twice): no answer to a purchase, a sale or a
+/// repair. The page asks again with the same key; it gives up, the garage
+/// fetched then does not show it, and the same button is the same request.
+/// Answered or refused, the button is another one.
+#[test]
+fn signed_in_a_lost_answer_never_pays_twice() {
+    for button in ["Buy", "Sell", "Repair"] {
+        let (mut app, ws, before) = at_the_wheels();
+        assert!(press(&mut app, button), "nothing to press: {button}");
+        for _ in 0..600 {
+            app.update();
+            if !ws.lock().acting {
+                continue;
+            }
+            let key = ws.lock().keys.last().unwrap().clone();
+            ws.lock()
+                .acted("acc-ada", &key, Err((true, "down".into())), 6);
+        }
+        assert_eq!(ws.lock().keys.len(), 3, "{button}: asked again twice");
+        let log = app.world().resource::<ConsoleState>().log().join("\n");
+        assert!(log.contains("No answer from your account"), "{log}");
+        // Read-only until the garage is there; it does not show it yet.
+        press(&mut app, button);
+        assert_eq!(ws.lock().keys.len(), 3, "{button}: sent while offline");
+        ws.lock().synced_ok(before.clone(), 7);
+        frames(&mut app, 3);
+        assert!(press(&mut app, button));
+        let (keys, sent) = {
+            let i = ws.lock();
+            (i.keys.clone(), i.sent.clone())
+        };
+        assert_eq!(keys.len(), 4, "{button}");
+        assert!(keys.iter().all(|k| *k == keys[0]), "{button}: {keys:?}");
+        assert!(sent.iter().all(|a| *a == sent[0]), "{button}: {sent:?}");
+        // Refused: the next one is new; so is the one after an answer
+        // (another pair, the next damage).
+        let key = ws.lock().keys.last().unwrap().clone();
+        ws.lock()
+            .acted("acc-ada", &key, Err((false, "closed".into())), 8);
+        frames(&mut app, 3);
+        assert!(press(&mut app, button));
+        let answer = ocw_account_api::workshop::ActionAnswer {
+            message: "Done".into(),
+            hearts: 3500,
+            garage: before.garage.clone(),
+            item: None,
+            bike: None,
+            paid: 100,
+            refund: 0,
+            fitted: vec![],
+        };
+        let key = ws.lock().keys.last().unwrap().clone();
+        ws.lock().acted("acc-ada", &key, Ok(answer), 9);
+        frames(&mut app, 3);
+        assert_eq!(state_of(&app)["wallet"]["balance"], 3500, "{button}");
+        assert!(press(&mut app, button));
+        let keys = ws.lock().keys.clone();
+        assert_eq!(keys.len(), 6, "{button}");
+        assert!(
+            keys[4] != keys[0] && keys[5] != keys[4] && keys[5] != keys[0],
+            "{button}: {keys:?}"
+        );
+    }
 }
 
 /// The menu (Esc, or the scene left): the workshop app's own pages; the

@@ -77,7 +77,9 @@ impl AuthClient {
             device_client_id: ocw_auth::CLIENT_KIOSK.to_owned(),
             agent: ureq::Agent::config_builder()
                 .http_status_as_error(false)
-                .timeout_global(Some(Duration::from_secs(20)))
+                .timeout_global(Some(Duration::from_secs(
+                    ocw_account_api::once::ANSWER_S.into(),
+                )))
                 .build()
                 .into(),
             discovery: None,
@@ -393,7 +395,7 @@ pub enum PutRider {
 /// Why a workshop or rides call got no answer (spec 14 Phase 4, 4O).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiError {
-    /// No connection, a timeout, the backend down (5xx, 429): offline.
+    /// No connection, a timeout, the backend down (5xx, 408, 429): offline.
     Offline(String),
     /// The backend refused (4xx): the sentence for the rider.
     Refused(String),
@@ -419,7 +421,7 @@ impl AuthClient {
         match status {
             200 => serde_json::from_str(&body).map_err(|e| ApiError::Offline(e.to_string())),
             401 => Err(ApiError::SignedOut),
-            s if s >= 500 || s == 429 => Err(ApiError::Offline(error_text(s, &body))),
+            s if s >= 500 || matches!(s, 408 | 429) => Err(ApiError::Offline(error_text(s, &body))),
             s => Err(ApiError::Refused(error_text(s, &body))),
         }
     }
