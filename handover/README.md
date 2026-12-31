@@ -22,7 +22,7 @@ The macOS builds use ad hoc signatures without notarisation. Simulated sensor an
 
 ## Release status
 
-31 December 2026, 21:26 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Downloaded every asset again from public GitHub URLs and verified the bytes against SHA256SUMS. The latest tag was advanced to the same commit without force.
+31 December 2026, 21:42 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Downloaded every asset again from public GitHub URLs and verified the bytes against SHA256SUMS. The latest tag was advanced to the same commit without force.
 
 [OCW files](https://ocw-files.newk.it/releases/v0.2.18/) lists v0.2.18 as latest. The server verified eight hashes. The [home page](https://ocw.newk.it/) now links to this version on GitHub and the mirror. The home page and the ride page have separate deployment steps. Downloaded SHA256SUMS and the eight mirrored files independently and verified all hashes, sizes and URLs. The release notes link to the mirror. [PR #43](https://github.com/newkit/OCW/pull/43) updates the README download link in a single line.
 
@@ -42,4 +42,4 @@ The [latest test commit](https://github.com/newkit/OCW/commit/d27a28ed3520d5db62
 
 ## Handoff
 
-The [README PR #43](https://github.com/newkit/OCW/pull/43) changes only the download link. Its [CI run](https://github.com/newkit/OCW/actions/runs/53033052362) passed all five applicable jobs. The [test PR checks](https://github.com/newkit/OCW/actions/runs/53035671578) have one Linux job in progress. Both PRs are open for review. Keep the release pinned to the original tag. The public ride site was still on 0.2.17 at last check. Confirm the new version and repeat room-image checks there after its coordinated rollout.
+Both follow-up runs passed all five applicable GitHub jobs. The macOS application job is skipped on these PR builds. See [#42 test checks](https://github.com/newkit/OCW/actions/runs/53035671578) and [#43 README checks](https://github.com/newkit/OCW/actions/runs/53033052362). The release itself already passed all six checks on main. Both PRs are open for review. Keep the release pinned to the original tag. The public ride site was still on 0.2.17 at last check. Confirm the new version and repeat room-image checks there after its coordinated rollout.
