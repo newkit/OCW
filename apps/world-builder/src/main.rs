@@ -2942,12 +2942,9 @@ fn prepared_graph(
     clean: Option<&ocw_worldgen::bridges::WaterTest>,
     log: bool,
     mut patching: Option<&mut Patching>,
-) -> (
-    ocw_world::graph::RoadGraph,
-    ocw_worldgen::build::BuildStats,
-    Vec<ocw_worldgen::bridges::Span>,
-) {
+) -> Profiled {
     use ocw_worldgen::clean;
+    let mut portals = ocw_worldgen::junction_heights::SharedPortals::default();
     let (mut graph, stats) = stage("build graph", || {
         let out = build_road_graph_with(osm, region, |g| {
             if let Some(p) = patching.as_deref_mut() {
@@ -3168,6 +3165,7 @@ fn prepared_graph(
                     out.left_over_half,
                 );
             }
+            portals = jh::SharedPortals::from_pairs(&graph, &out.pairs);
             out.stats
         } else {
             stage(ss::STAGE, || {
@@ -3235,7 +3233,13 @@ fn prepared_graph(
         if log {
             stage("check: heights solved", quality_cmd::heights_solved);
         }
-        return (graph, stats, spans);
+        return Profiled {
+            graph,
+            stats,
+            spans,
+            portals,
+            context: None,
+        };
     }
     if let Some(water) = clean {
         let (tied, mouths, curves) = stage("tie ends, junction mouths, vertical curves", || {
@@ -3297,11 +3301,18 @@ fn prepared_graph(
         stage("patch: road heights", || p.on_profiles(&mut graph, proj));
         check("patch: road heights", &graph);
     }
-    (graph, stats, spans)
+    Profiled {
+        graph,
+        stats,
+        spans,
+        portals,
+        context: None,
+    }
 }
 
 /// A road graph and its cleaning results ([`profiled_graph`]).
 struct Profiled {
+    portals: ocw_worldgen::junction_heights::SharedPortals,
     graph: ocw_world::graph::RoadGraph,
     stats: ocw_worldgen::build::BuildStats,
     spans: Vec<ocw_worldgen::bridges::Span>,
@@ -3340,7 +3351,13 @@ fn profiled_graph(
     mut patching: Option<&mut Patching>,
 ) -> Profiled {
     let proj = region.projection();
-    let (mut graph, stats, spans) = stage("region graph", || {
+    let Profiled {
+        mut graph,
+        stats,
+        spans,
+        portals,
+        ..
+    } = stage("region graph", || {
         prepared_graph(
             osm,
             dem,
@@ -3352,7 +3369,7 @@ fn profiled_graph(
         )
     });
     let context = context.map(|c| {
-        let (g, _, cspans) = stage("context graph", || {
+        let Profiled { graph: g, spans: cspans, .. } = stage("context graph", || {
             prepared_graph(osm, dem, &c, &proj, clean, false, patching)
         });
         let kept = stage("transfer profiles", || {
@@ -3376,6 +3393,7 @@ fn profiled_graph(
         graph,
         stats,
         spans,
+        portals,
         context,
     }
 }
@@ -4068,6 +4086,7 @@ struct FromRoads {
 /// of a region (spec 4.7.3 Q7 (C)).
 fn junctions_of(
     graph: &ocw_world::graph::RoadGraph,
+    portals: &ocw_worldgen::junction_heights::SharedPortals,
     clean: bool,
     dress: &[Option<ocw_world::RoadDress>],
     report: &mut Vec<String>,
@@ -4077,7 +4096,13 @@ fn junctions_of(
     }));
     let (places, lines) = stage("places (JNCT layout 6)", || {
         let side = ocw_worldgen::road_places::side_dress(graph, dress);
-        ocw_worldgen::road_places::places_of_graph(graph, index.clone(), &side)
+        ocw_worldgen::road_places::places_with_portals(
+            graph,
+            index.clone(),
+            &side,
+            Some(ocw_world::junction::PASS_BLOCK_M),
+            portals,
+        )
     });
     report.extend(lines);
     if places.is_empty() {
@@ -4227,6 +4252,7 @@ fn solved_roads(
         graph,
         stats,
         spans,
+        portals,
         ..
     } = profiled;
     let dress = stage("road dress (edges)", || {
@@ -4235,7 +4261,7 @@ fn solved_roads(
         ocw_worldgen::dress::edge_dresses(&graph, &ways, &sidewalks).0
     });
     let mut report = Vec::new();
-    let index = junctions_of(&graph, clean, &dress, &mut report);
+    let index = junctions_of(&graph, &portals, clean, &dress, &mut report);
     let zone = package_time_zone(time_zone, region.origin()).unwrap_or_else(|e| {
         eprintln!("--time-zone: {e}");
         std::process::exit(2);
@@ -4467,6 +4493,7 @@ fn package(args: PackageArgs) {
                 graph,
                 stats,
                 spans,
+                portals: Default::default(),
                 context: None,
             }
         }
@@ -4936,7 +4963,13 @@ fn package(args: PackageArgs) {
     // the strips' edges of the package's own tiles (RDGE).
     let index = match &from_roads {
         Some(r) => r.index.clone(),
-        None => Some(junctions_of(graph, clean, &dress.3, &mut area_report)),
+        None => Some(junctions_of(
+            graph,
+            &profiled.portals,
+            clean,
+            &dress.3,
+            &mut area_report,
+        )),
     };
     if let Some(index) = index
         && let Some(j) = stage("junction sections (RDGE)", || {

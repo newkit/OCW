@@ -21,6 +21,173 @@ fn run(g: &RoadGraph) -> Places {
     group(g, &surfaces(g), |_| 0)
 }
 
+fn run_portal(g: &RoadGraph) -> Places {
+    use crate::junction_heights::{Walls, pairs};
+    let ps = pairs(g, |_| 0, &Walls::default());
+    group_with_portals(g, &surfaces(g), |_| 0, &SharedPortals::from_pairs(g, &ps))
+}
+
+fn split_portal() -> RoadGraph {
+    use ocw_world::graph::Oneway;
+    let v = [
+        [-60.0, 0.0],
+        [0.0, 0.0],
+        [100.0, 0.0],
+        [-60.0, 5.0],
+        [0.0, 5.0],
+        [100.0, 5.0],
+    ];
+    let mut g = graph(
+        &v,
+        vec![
+            road(&v, 0, 1, RoadClass::Trunk, 7.5, 10.0),
+            Road::straight(&v, 4, 3, RoadClass::Trunk, 7.5, |s| 10.03 + 0.04 * s),
+            road(&v, 1, 2, RoadClass::Trunk, 7.5, 10.0),
+            road(&v, 5, 4, RoadClass::Trunk, 7.5, 10.03),
+        ],
+    );
+    for (i, e) in g.edges.iter_mut().enumerate() {
+        e.oneway = Oneway::Forward;
+        if i >= 2 {
+            e.tunnel = true;
+            e.name = Some("Test tunnel".into());
+        }
+    }
+    g
+}
+
+#[test]
+fn short_parallel_departure_from_a_common_portal_keeps_its_ledge() {
+    let mut g = split_portal();
+    for _ in 0..2 {
+        let p = run_portal(&g);
+        assert!(p.places.is_empty(), "{:?}", p.places);
+        assert!(
+            p.apart
+                .iter()
+                .any(|a| a.why == Why::Height && a.a == 0 && a.b == Some(1))
+        );
+        g.edges.swap(0, 1);
+        g.edges.swap(2, 3);
+    }
+}
+
+#[test]
+fn a_portal_does_not_remove_other_meetings() {
+    use ocw_world::graph::Oneway;
+    let present = |g: &RoadGraph| {
+        assert!(run_portal(g).places.iter().any(|p| {
+            [0, 1]
+                .iter()
+                .all(|e| p.members.iter().any(|m| m.edge == *e))
+        }));
+    };
+    let mut g = split_portal();
+    g.edges[3].name = Some("Another tunnel".into());
+    present(&g);
+    let mut g = split_portal();
+    g.edges[3].tunnel = false;
+    present(&g);
+    let mut g = split_portal();
+    g.edges[1].oneway = Oneway::No;
+    present(&g);
+    let mut g = split_portal();
+    g.edges[1].oneway = Oneway::Backward;
+    g.edges[3].oneway = Oneway::Backward;
+    present(&g);
+    let mut g = split_portal();
+    g.edges[1].profile.fill(10.03);
+    present(&g);
+    let mut g = split_portal();
+    g.edges[3].profile.fill(11.0);
+    present(&g);
+    let mut g = split_portal();
+    g.edges[1].points.insert(1, [-4.0, -1.0]);
+    present(&g);
+    let mut g = split_portal();
+    let mut third = g.edges[0].clone();
+    third.id = ocw_world::graph::EdgeId(90);
+    third.points[0] = [-60.0, -32.0];
+    third.from = g.edges[1].to;
+    g.edges.push(third);
+    present(&g);
+}
+
+#[test]
+fn separate_tunnels_cannot_cancel_an_approach_place() {
+    let mut g = split_portal();
+    g.vertices[5] = [100.0, 55.0];
+    g.edges[3].points[0] = g.vertices[5];
+    assert_eq!(run_portal(&g).places.len(), 1);
+}
+
+#[test]
+fn oblique_close_approach_is_independent_of_edge_order() {
+    let mut g = split_portal();
+    g.vertices[3..6].copy_from_slice(&[[-60.6, 13.05], [-0.6, 1.05], [100.0, 1.05]]);
+    for e in &mut g.edges {
+        e.points = vec![g.vertices[e.from.0 as usize], g.vertices[e.to.0 as usize]];
+    }
+    let count = run_portal(&g).places.len();
+    g.edges.swap(0, 1);
+    assert_eq!(run_portal(&g).places.len(), count);
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn a_mapped_wall_between_tunnels_preserves_the_place() {
+    use crate::junction_heights::{WallKind, Walls, pairs};
+    let g = split_portal();
+    let walls = Walls::new([(WallKind::Wall, vec![[40.0, 2.0], [60.0, 2.0]])]);
+    let ps = pairs(&g, |_| 0, &walls);
+    let p = group_with_portals(
+        &g,
+        &surfaces(&g),
+        |_| 0,
+        &SharedPortals::from_pairs(&g, &ps),
+    );
+    assert_eq!(p.places.len(), 1);
+    // Without a height plan, fall back to ordinary grouping.
+    assert_eq!(run(&g).places.len(), 1);
+}
+
+#[test]
+fn shared_portals_follow_their_vertices_through_block_cuts() {
+    use crate::junction_heights::{Walls, pairs};
+    use crate::road_blocks::{Lines, cut_at_lines};
+
+    for line in [50.0, -25.0, -4.0] {
+        let mut g = split_portal();
+        let ps = pairs(&g, |_| 0, &Walls::default());
+        let portals = SharedPortals::from_pairs(&g, &ps);
+        assert!(!portals.is_empty());
+        cut_at_lines(
+            &mut g,
+            &Lines {
+                zone: None,
+                e0: -line,
+                n0: 4000.0,
+                block_m: 8000.0,
+            },
+        );
+        assert_eq!(g.edges.len(), 6);
+        let plain = run(&g);
+        assert!(!plain.places.is_empty(), "{line}");
+        let measured = group_with_portals(&g, &surfaces(&g), |_| 0, &portals);
+        if line == -4.0 {
+            // A boundary inside the contact creates more than two arms.
+            // That is not a single pair of independent strips.
+            assert_eq!(measured.places, plain.places);
+        } else {
+            assert!(
+                measured.places.is_empty(),
+                "cut at {line} m left {:?}",
+                measured.places
+            );
+        }
+    }
+}
+
 /// Two one-way carriageways side by side (their bands 1 m apart) are one
 /// place, both edges inner (no strip of their own).
 #[test]

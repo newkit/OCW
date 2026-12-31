@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use ocw_world::graph::RoadGraph;
 use ocw_world::junction::plan::PlannedSurface;
 
+use crate::junction_heights::SharedPortals;
 use crate::par;
 
 type P2 = [f64; 2];
@@ -538,6 +539,15 @@ pub fn group(
     surfaces: &[PlannedSurface],
     layer: impl Fn(usize) -> i8 + Sync,
 ) -> Places {
+    group_with_portals(g, surfaces, layer, &SharedPortals::default())
+}
+
+fn group_with_portals(
+    g: &RoadGraph,
+    surfaces: &[PlannedSurface],
+    layer: impl Fn(usize) -> i8 + Sync,
+    portals: &SharedPortals,
+) -> Places {
     let ne = g.edges.len();
     let ns = surfaces.len();
     let nv = g.vertices.len();
@@ -834,11 +844,6 @@ pub fn group(
             }
         }
     }
-    let mut apart_list: Vec<Apart> = apart_map
-        .into_iter()
-        .filter(|(k, _)| !linked.contains(k))
-        .map(|(_, v)| v)
-        .collect();
 
     let base = ns + nv;
     // Stretches (from, to) that left their place for its other level.
@@ -872,10 +877,27 @@ pub fn group(
     let done: Vec<(Vec<Place>, Vec<Apart>)> =
         par::map(&comps, par::threads(), |c| env.settle(c.clone()));
     let mut out = Places::default();
-    for (p, a) in done {
-        out.places.extend(p);
-        apart_list.extend(a);
+    for (places, cuts) in done {
+        for p in places {
+            if !portals.is_empty()
+                && let Some(pair) = portal::separate(&cx, &adj, &p, portals, &touches)
+                && apart_map.get(&pair).is_some_and(|a| a.why == Why::Height)
+            {
+                // Both roads touch only here. Keep the existing sample
+                // explaining their height separation in the report.
+                linked.remove(&pair);
+            } else {
+                out.places.push(p);
+            }
+        }
+        out.apart.extend(cuts);
     }
+    let mut apart_list: Vec<Apart> = apart_map
+        .into_iter()
+        .filter(|(k, _)| !linked.contains(k))
+        .map(|(_, v)| v)
+        .collect();
+    apart_list.append(&mut out.apart);
     out.apart = apart_list;
     out.long_mouths = out.places.iter().map(|p| p.long_mouths).sum();
     out.levels = away.iter().map(Vec::len).sum();
@@ -1187,6 +1209,7 @@ fn centroid(p: &[P2]) -> P2 {
 }
 
 mod outline;
+mod portal;
 mod solve;
 mod stretch;
 
@@ -1282,6 +1305,18 @@ pub fn places_of_graph_in_blocks(
     dress: &[SideDress],
     block_m: Option<f64>,
 ) -> (Vec<ocw_world::junction::place::StoredPlace>, Vec<String>) {
+    places_with_portals(g, index, dress, block_m, &SharedPortals::default())
+}
+
+/// As [`places_of_graph_in_blocks`], with the common tunnel portals
+/// identified by the height plan of this graph.
+pub fn places_with_portals(
+    g: &RoadGraph,
+    index: std::sync::Arc<ocw_world::junction::section::JunctionIndex>,
+    dress: &[SideDress],
+    block_m: Option<f64>,
+    portals: &SharedPortals,
+) -> (Vec<ocw_world::junction::place::StoredPlace>, Vec<String>) {
     let t = std::time::Instant::now();
     let mut js = ocw_world::junction::JunctionSet::with_index(g, Some(index));
     let plan = match block_m {
@@ -1290,7 +1325,7 @@ pub fn places_of_graph_in_blocks(
     };
     let t_plan = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
-    let p = group(g, &plan.surfaces, |_| 0);
+    let p = group_with_portals(g, &plan.surfaces, |_| 0, portals);
     let t_group = t.elapsed().as_secs_f64();
     let t = std::time::Instant::now();
     let outlines = outline_all(g, &plan.surfaces, &p.places, &|e| dress[e]);

@@ -31,6 +31,8 @@ use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, RwLock};
 
 use super::*;
+mod tunnel_window;
+use tunnel_window::{Pass, Window};
 
 /// The committed heights.
 pub(super) struct Solved {
@@ -49,7 +51,8 @@ enum Var {
 }
 
 /// The blocks and the inputs by edge, shared by every block.
-pub(super) struct Layout {
+pub(super) struct Layout<'a> {
+    pass: Pass<'a>,
     minx: f64,
     minz: f64,
     bm: f64,
@@ -115,10 +118,11 @@ impl State {
             let edge = &g.edges[e];
             let n = m.n(e);
             let ends = [edge.from.0 as usize, edge.to.0 as usize].map(|v| st.vertex[v]);
-            let whole = row.len() == n
+            let whole = n >= 2
+                && row.len() == n
                 && row[1..n.saturating_sub(1)].iter().all(|h| !h.is_nan())
                 && ends.iter().all(Option::is_some);
-            if whole && n >= 2 {
+            if whole {
                 let mut p = row;
                 p[0] = ends[0].expect("held");
                 p[n - 1] = ends[1].expect("held");
@@ -135,6 +139,7 @@ impl State {
 /// A block's free nodes: its edges, vertices and surfaces and their
 /// variables.
 pub(super) struct Sel<'b> {
+    pass: Pass<'b>,
     pub(super) key: (i64, i64),
     pub(super) own: std::borrow::Cow<'b, [usize]>,
     free: Vec<usize>,
@@ -148,7 +153,7 @@ pub(super) struct Sel<'b> {
     in_block: Vec<bool>,
 }
 
-pub(super) fn layout(m: &Model<'_>, opt: &Options) -> Layout {
+fn layout<'a>(m: &Model<'_>, opt: &Options, pass: Pass<'a>) -> Layout<'a> {
     let g = m.g;
     let ne = g.edges.len();
     let nv = g.vertices.len();
@@ -209,8 +214,11 @@ pub(super) fn layout(m: &Model<'_>, opt: &Options) -> Layout {
         }
     }
     let mut levels_of: Vec<Vec<usize>> = vec![Vec::new(); ne];
+    let active = |l: &crate::junction_heights::Level| {
+        l.a.0 < ne && l.b.0 < ne && (pass.paired() || !tunnel_window::shared(m, l))
+    };
     for (k, l) in m.levels.iter().enumerate() {
-        if l.a.0 < ne && l.b.0 < ne {
+        if active(l) {
             levels_of[l.a.0].push(k);
             levels_of[l.b.0].push(k);
         }
@@ -225,16 +233,21 @@ pub(super) fn layout(m: &Model<'_>, opt: &Options) -> Layout {
     let mut base_v: Vec<Option<f64>> = vec![None; nv];
     if let Some(base) = m.base {
         let mut taker = vec![0.0f64; ne];
-        for l in m.levels.iter().filter(|l| l.a.0 < ne && l.b.0 < ne) {
+        for l in m.levels.iter().filter(|l| active(l)) {
             let w = class_weight(g.edges[l.a.0].class);
             for e in [l.a.0, l.b.0] {
                 held[e] = true;
                 taker[e] = taker[e].max(w);
             }
-            let edge = &g.edges[l.a.0];
-            for v in [edge.from.0 as usize, edge.to.0 as usize] {
-                for &f in &m.adj[v] {
-                    taker[f] = taker[f].max(w);
+            // The approaches of a paired tunnel share the adjustment.
+            // Neither of its equal-class lanes has priority by edge index.
+            let paired = tunnel_window::shared(m, l);
+            for e in [Some(l.a.0), paired.then_some(l.b.0)].into_iter().flatten() {
+                let edge = &g.edges[e];
+                for v in [edge.from.0 as usize, edge.to.0 as usize] {
+                    for &f in &m.adj[v] {
+                        taker[f] = taker[f].max(w);
+                    }
                 }
             }
         }
@@ -280,6 +293,7 @@ pub(super) fn layout(m: &Model<'_>, opt: &Options) -> Layout {
         keys.sort_by_key(|&k| (colour(k), k));
     }
     Layout {
+        pass,
         minx,
         minz,
         bm,
@@ -404,6 +418,7 @@ fn select<'b>(
         }
     }
     Sel {
+        pass: lay.pass,
         key,
         own,
         free,
@@ -970,7 +985,7 @@ pub(super) fn prepare_sel<'b>(
         prob.a.push(terms.iter().copied());
         prob.l.push(r.lo - c);
         prob.u.push(r.hi - c);
-        kinds.push((r.kind, r.owner));
+        kinds.push((r.kind, sel.pass.report_owner(r)));
         placed.push(at);
     }
     prob.n = (slack_base + n_slack) as usize;
@@ -1141,6 +1156,9 @@ pub(super) fn finish(
     for &e in own {
         for i in 1..m.n(e).saturating_sub(1) {
             let node = m.node(e, i);
+            if sel.pass.pending(node) {
+                continue;
+            }
             if let Var::Free(k) = var(st, &sel, node) {
                 let x = sol.x[k as usize].abs();
                 stats.moved_max_m = stats.moved_max_m.max(x);
@@ -1162,6 +1180,9 @@ pub(super) fn finish(
         }
     }
     for &(v, _) in &v_values {
+        if sel.pass.pending(Node::V(v as u32)) {
+            continue;
+        }
         if let Var::Free(k) = var(st, &sel, Node::V(v as u32)) {
             let x = sol.x[k as usize].abs();
             stats.moved_max_m = stats.moved_max_m.max(x);
@@ -1555,9 +1576,45 @@ pub(super) fn solve_traced(
     start: State,
     stats: &mut Stats,
 ) -> (Solved, Option<Trace>) {
+    let window = Window::new(m, &start);
+    let (mut state, mut trace) = pass(m, opt, start, stats, Pass::Ordinary(&window));
+    if !window.is_empty() {
+        window.reopen(m, &mut state);
+        let (adjusted, extra) = pass(m, opt, state, stats, Pass::Lanes(&window));
+        state = adjusted;
+        if let Some(extra) = extra {
+            if let Some(t) = &mut trace {
+                let base = t.keys.len();
+                t.events
+                    .extend(extra.events.into_iter().map(|(i, start)| (base + i, start)));
+                t.most_at_once = t.most_at_once.max(extra.most_at_once);
+                t.most_bytes = t.most_bytes.max(extra.most_bytes);
+                t.keys.extend(extra.keys);
+                t.bytes.extend(extra.bytes);
+            } else {
+                trace = Some(extra);
+            }
+        }
+    }
+    (
+        Solved {
+            vertex: state.vertex,
+            interior: state.interior,
+        },
+        trace,
+    )
+}
+
+fn pass(
+    m: &Model<'_>,
+    opt: &Options,
+    start: State,
+    stats: &mut Stats,
+    phase: Pass<'_>,
+) -> (State, Option<Trace>) {
     let g = m.g;
     let (ne, nv, np) = (g.edges.len(), g.vertices.len(), m.plan.junctions.len());
-    let mut lay = layout(m, opt);
+    let mut lay = layout(m, opt, phase);
     lay.keys
         .retain(|k| lay.blocks[k].iter().any(|&e| !start.edge_done[e]));
     let nb = lay.keys.len();
@@ -1687,13 +1744,7 @@ pub(super) fn solve_traced(
     for part in outs {
         merge(stats, part.expect("every block solved"));
     }
-    (
-        Solved {
-            vertex: state.vertex,
-            interior: state.interior,
-        },
-        trace,
-    )
+    (state, trace)
 }
 
 #[cfg(test)]
@@ -2029,7 +2080,11 @@ mod tests {
             ..Default::default()
         };
         let m = model(g, &inputs).expect("profiles");
-        let lay = layout(&m, opt);
+        let empty = Window::default();
+        let lay = layout(&m, opt, Pass::Ordinary(&empty));
         f(&m, &lay)
     }
 }
+
+#[cfg(test)]
+mod tunnel_tests;
