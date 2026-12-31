@@ -40,4 +40,23 @@ wc prepare "$c1" >/dev/null 2>&1; rc=$?
 [ $rc != 0 ] && ok "failed checkout: non-zero exit" || bad "failed checkout exits $rc"
 after=$(command cat "$OCW_WIN_CATCHUP/covered.txt" 2>/dev/null | md5sum)
 [ "$before" = "$after" ] && ok "covered.txt unchanged" || bad "covered.txt changed"
+
+# Both files are append-only. A passing run records a merge in both.
+printf '# earlier merges\n\n%s one\n%s two words\n' "$c1" "$c2" >"$OCW_WIN_CATCHUP/pending.txt"
+expected="windows-catchup: 2 merge(s) pending a Windows run"
+[ "$(wc status | sed -n 1p)" = "$expected" ] && ok "empty coverage" || bad "empty coverage"
+printf '# old run\n%s one main=%s rc=0\n' "${c1:0:8}" "$c2" >"$OCW_WIN_CATCHUP/covered.txt"
+expected="windows-catchup: 1 merge(s) pending a Windows run
+  ${c2:0:10} two words"
+[ "$(wc status)" = "$expected" ] && ok "covered prefix omitted" || bad "covered prefix still pending"
+printf '%s two words main=%s rc=0\n' "$c2" "$c2" >>"$OCW_WIN_CATCHUP/covered.txt"
+echo "PASS main $c2" >"$OCW_WIN_CATCHUP/results.log"
+expected="windows-catchup: 0 merge(s) pending a Windows run
+last runs:
+  PASS main $c2"
+[ "$(wc status)" = "$expected" ] && ok "all covered, history kept" || bad "covered count or history"
+diff=000; [ "${c1:7:3}" != "$diff" ] || diff=111
+printf '%s old note\n   %s other merge\n' "${c1:0:9}" "${c1:0:7}${diff}" >"$OCW_WIN_CATCHUP/pending.txt"
+echo "$c1 one main=$c2 rc=0" >"$OCW_WIN_CATCHUP/covered.txt"
+[ "$(wc status | sed -n '2p')" = "  ${c1:0:7}${diff} other merge" ] && ok "abbreviated note, shared prefix" || bad "abbreviated note, shared prefix"
 exit $fail

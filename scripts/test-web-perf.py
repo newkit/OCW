@@ -37,6 +37,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -168,7 +169,22 @@ class WebKitPage:
         self.browser.close()
 
 
-def ride_started(page, timeout=90.0):
+def requests_map(url):
+    query = urllib.parse.urlsplit(url).query
+    return "world" in urllib.parse.parse_qs(query, keep_blank_values=True)
+
+
+def drawn_tiles(page):
+    """The renderer's loaded tiles, the same count the phone memory test reads."""
+    try:
+        heap = json.loads(page.eval("window.ocw && window.ocw.heap ? window.ocw.heap() : '{}'") or "{}")
+    except (ValueError, TypeError):
+        return 0
+    count = heap.get("tiles_meshed") if isinstance(heap, dict) else None
+    return count if type(count) is int and count > 0 else 0
+
+
+def ride_started(page, timeout=90.0, require_map=False):
     """Waits for the ride (the recorder has frames, the cover is gone)."""
     t0 = time.time()
     while time.time() - t0 < timeout:
@@ -178,7 +194,8 @@ def ride_started(page, timeout=90.0):
         except (ValueError, TypeError):
             cover = {}
         if page.eval("!!(window.ocw && window.ocw.frames)") and cover.get("covered") is False:
-            return page.eval("performance.now() / 1000")
+            if not require_map or drawn_tiles(page):
+                return page.eval("performance.now() / 1000")
     return None
 
 
@@ -195,13 +212,19 @@ def frames_now(page):
 def one_run(make_page, url, a, run_dir, target_fps, graph=False):
     page = make_page(url)
     try:
-        start = ride_started(page)
+        world = requests_map(url)
+        start = ride_started(page, require_map=world)
         if start is None:
-            return None, "the ride did not start"
+            return None, "the requested map never appeared" if world else "the ride did not start"
         if graph:
             page.eval("window.ocw.console('perf graph on')")
         page.wait(a.seconds)
         rec = frames_now(page)
+        if world:
+            tiles = drawn_tiles(page)
+            if not tiles:
+                return None, "no map tile drawn at the end of the run"
+            rec.setdefault("meta", {})["tiles_meshed"] = tiles
         raf = json.loads(page.eval("JSON.stringify(window.__raf || [])") or "[]")
         report = None
         shot = None
@@ -226,10 +249,13 @@ def pictures(a, label, url, build, target_fps, make_page, index):
     os.makedirs(pic_dir, exist_ok=True)
     short = argparse.Namespace(**{**vars(a), "seconds": 25.0})
     res, why = one_run(lambda u: make_page(u, build), url, short, pic_dir, target_fps, graph=True)
+    if not res:
+        print(f"{label} graph: {why}")
+        return False
     lines = []
-    if res and res.get("shot"):
+    if res.get("shot"):
         lines.append(f"  - [{label}-{a.scene}-graph/graph.jpg]({label}-{a.scene}-graph/graph.jpg): the browser ({build}) with the performance graph on")
-    if res and res.get("report"):
+    if res.get("report"):
         rep = json.loads(res["report"]["text"])
         path = os.path.join(pic_dir, "report.json")
         with open(path, "w") as f:
@@ -246,6 +272,7 @@ def pictures(a, label, url, build, target_fps, make_page, index):
         print(f"{label}: the report was not downloaded")
     with open(index, "a") as f:
         f.write("".join(x + "\n" for x in lines))
+    return True
 
 
 def main(argv=None):
@@ -259,7 +286,7 @@ def main(argv=None):
     p.add_argument("--gpu-times", action="store_true",
                    help="the GPU's time per pass too (11.4.2 *GPU pass times*; WebGPU, unrounded timestamps; WebGL 2 has none)")
     p.add_argument("--uncapped", action="store_true", help="no frame cap in Chromium (what the GPU has left)")
-    p.add_argument("--query", default="route=hills&bots=4", help="the scene's page options")
+    p.add_argument("--query", default="route=hills&bots=4", help="the scene's page options (world= requires a drawn map)")
     p.add_argument("--scene", default="hills")
     p.add_argument("--dir", default=os.path.join(ROOT, "target/web"))
     p.add_argument("--out", default=os.path.join(ROOT, "test-output/perf", datetime.date.today().isoformat()))
@@ -327,6 +354,7 @@ def main(argv=None):
         url = f"{root}?{a.query}&{opts}" + ("&gputimes=1" if a.gpu_times else "")
         runs = []
         raf_runs = []
+        world = requests_map(url)
         for r in range(1, 0 if a.only_pictures else a.runs + 1):
             # A quiet machine first, as make test-perf (11.4.2 *Baselines and
             # comparison*): a build beside the browser is in its numbers.
@@ -355,14 +383,27 @@ def main(argv=None):
             if gpu:
                 print(f"  {gpu}")
             runs.append(rec)
-            raf_runs.append(raf)
-        if not runs and not a.only_pictures:
+            if raf:
+                raf_runs.append(raf)
+        if not world and not runs and not a.only_pictures:
             results.append((label, "NO RUN"))
             with open(index, "a") as f:
                 f.write(f"- {a.machine} {label} {a.scene}: no run finished\n")
             continue
+        # Losing one of the requested rides would bias the median. Check
+        # the graph run too, before publishing a verdict or a baseline.
+        failed = None
+        if world and not a.only_pictures and (not runs or len(runs) != a.runs):
+            failed = f"only {len(runs)} of {a.runs} runs finished"
+        elif a.only_pictures or not a.no_pictures:
+            if not pictures(a, label, url, build, target_fps, make_page, index):
+                failed = "the graph ride did not start or lost its map"
+        if world and failed:
+            results.append((label, "INCOMPLETE MAP RUN"))
+            with open(index, "a") as f:
+                f.write(f"- {a.machine} {label} {a.scene}: INCOMPLETE MAP RUN ({failed})\n")
+            continue
         if not runs:
-            pictures(a, label, url, build, target_fps, make_page, index)
             results.append((label, "PICTURES"))
             continue
         app = runs[0]["meta"].get("app", build)
@@ -394,13 +435,13 @@ def main(argv=None):
                 print(f"baseline written: {os.path.relpath(bpath, ROOT)} ({len(measured)} runs)")
             else:
                 print(f"{label}: every run was on a busy machine – no baseline written")
-        if not a.no_pictures:
-            pictures(a, label, url, build, target_fps, make_page, index)
         results.append((label, result["status"]))
     httpd.shutdown()
     if pw_ctx:
         pw_ctx.stop()
     print("; ".join(f"{n}: {s}" for n, s in results))
+    if any(s == "INCOMPLETE MAP RUN" for _, s in results):
+        return 1
     return 1 if a.strict and any(s in ("FAIL", "REGRESSION") for _, s in results) else 0
 
 

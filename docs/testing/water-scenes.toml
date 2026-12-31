@@ -27,6 +27,62 @@ at = [
 shot = 11
 
 [[scene]]
+name = "rennbach-joins-over"
+description = "Both ends of a 20 m draped stretch across the 456/457 tile boundary"
+at = [
+    "1=camera.fov 54",
+    "1.1=camera.path key 0 439 297 0 -88",
+    "1.2=camera.path key 0 439 297 0 -88",
+    "3=camera.path play --seconds 600 --ease linear",
+]
+shot = 11
+
+[[scene]]
+name = "rennbach-joins-along"
+description = "Looking along the same stretch from just above the banks"
+at = [
+    "1=camera.fov 42",
+    "1.1=camera.path key -21 420 286 119 -17",
+    "1.2=camera.path key -21 420 286 119 -17",
+    "3=camera.path play --seconds 600 --ease linear",
+]
+shot = 11
+
+[[scene]]
+name = "rennbach-joins-far"
+description = "Shared span at 109 m. Check for a dark rectangle between the two beds"
+cmds = ["view 2 auto off", "hud off", "hud.profile off", "fps off", "traffic ufo off"]
+at = [
+    "1=camera.fov 13.60",
+    "1.1=camera.path key -1.58 522.2 299.296 0 -88",
+    "1.2=camera.path key -1.58 522.2 299.296 0 -88",
+    "3=camera.path play --seconds 600 --ease linear",
+]
+shot = 11
+
+[[scene]]
+name = "rennbach-joins-flight"
+description = "Flight across the two beds and the stream segment shared by the two tiles"
+args = ["--far-view", "off"]
+cmds = ["view 2 auto off", "hud off", "hud.profile off", "fps off", "traffic ufo off"]
+at = [
+    "1=time 2026-06-20 11:00", "1.2=time pause",
+    "1.4=weather clear wind=2 gust=2 dir=247.5 temp=17", "1.6=hud off",
+    "1.95=camera.fov 46",
+    "2=camera.path key -48 434 268 121 -25",
+    "2.08=camera.path key -37 427 276 120 -22",
+    "2.16=camera.path key -26 421 282.5 120 -19",
+    "2.24=camera.path key -15 418 287.8 118 -16",
+    "2.32=camera.path key -4 416.5 293.4 116 -13",
+    "2.40=camera.path key 6 416.3 298.5 109 -15",
+    "2.48=camera.path key 17 418.8 301 104 -20",
+    "2.56=camera.path key 28 422 303 104 -22",
+    "3.5=camera.path play --seconds 6.25 --ease linear",
+]
+warmup = 3.625
+video = 6
+
+[[scene]]
 name = "rennbach-pond"
 description = "The shallow edge of pond 912451858"
 at = [
