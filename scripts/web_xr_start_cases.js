@@ -12,14 +12,19 @@ const source = require("fs").readFileSync(process.argv[2], "utf8");
 const never = () => new Promise(() => {});
 
 // A page with a headset. h: {session, compatible, attrs, space(type), rate,
-// layer(), hidden, frames, endSilent}.
+// layer(), hidden, frames, endSilent, supported, screen}.
 function page(h) {
   h = Object.assign({frames: true}, h);
   let now = 1000, nextTimer = 1;
   const timers = new Map(), log = [], events = [], elements = {};
   const timer = (cb, ms, every) => { timers.set(nextTimer, {cb, at: now + ms, every: every ? ms : 0}); return nextTimer++; };
   const line = (...a) => log.push(a.join(" "));
-  const element = () => ({style: {}, hidden: false, textContent: "", appendChild() {}, disabled: false, value: ""});
+  const element = () => {
+    const classes = new Set();
+    return {style: {}, hidden: false, textContent: "", appendChild() {}, disabled: false, value: "", className: "",
+      setAttribute(k, v) { this[k] = v; },
+      classList: {toggle(k, on) { if (on) classes.add(k); else classes.delete(k); }, contains: (k) => classes.has(k)}};
+  };
   const gl = new Proxy({drawingBufferWidth: 64, drawingBufferHeight: 32}, {get(t, k) {
     if (k in t) return t[k];
     if (k === "getContextAttributes") return () => h.attrs || {xrCompatible: true};
@@ -63,7 +68,8 @@ function page(h) {
   const windowRaf = new Map();
   let nextRaf = 1;
   const win = {document: doc, location: {search: "?xr=1&xrwarm=0"}, isSecureContext: true, XRWebGLLayer,
-    navigator: {userAgent: "OculusBrowser (the test's)", xr: {isSessionSupported: async () => true,
+    ocwScreen: h.screen, addEventListener() {},
+    navigator: {userAgent: "OculusBrowser (the test's)", xr: {isSessionSupported: async () => h.supported !== false,
       requestSession: () => (h.session ? h.session(() => new Session()) : Promise.resolve(new Session()))}},
     requestAnimationFrame: (cb) => { windowRaf.set(nextRaf, cb); return nextRaf++; },
     cancelAnimationFrame: (id) => windowRaf.delete(id),
@@ -120,6 +126,15 @@ async function wellAgain(p) {
 }
 
 const cases = {
+  async "an unsupported headset stops laying out the page after the note"() {
+    let placed = 0;
+    const p = page({supported: false, screen: {placeVr() { placed++; }, placeNote: () => true}});
+    await p.offer(); await p.run(15500);
+    is(p, "the notice was not shown or did not expire", placed > 0 && p.elements["ocw-xr-note"].hidden);
+    const before = placed;
+    await p.run(1500);
+    is(p, "the page keeps moving invisible buttons", placed === before);
+  },
   async "a frame rate that is never answered"() {
     const p = page({rate: never});
     await p.offer(); p.press(); await p.run(20000);
@@ -270,11 +285,56 @@ const cases = {
     is(p, "the flat view did not come back", p.xr.state().state === "ended" && p.said("did not confirm the session's end"));
     await wellAgain(p);
   },
+  async "only a new pairing closes the trainer's box"() {
+    const p = page({});
+    const bridge = {supported: true, code: null, paired: false};
+    p.app.devices = () => JSON.stringify({bridge, rider_power_w: 215});
+    await p.offer();
+    const show = p.elements["ocw-xr-pair-show"], panel = p.elements["ocw-xr-pair"];
+    const closed = () => panel.hidden && show["aria-expanded"] === "false";
+    const line = p.elements["ocw-xr-pair-state"];
+    is(p, "not closed until asked", closed() && show.textContent === "Pair trainer");
+    show.onclick();
+    is(p, "cannot enter the code", !panel.hidden && show["aria-expanded"] === "true");
+    bridge.code = "TEST";
+    await p.run(1000);
+    is(p, "no pairing state", show.textContent === "Pairing …" && !panel.hidden);
+    bridge.paired = true;
+    await p.run(2500);
+    is(p, "closes before the rider can read the power", !panel.hidden && show.textContent.includes("215 W"));
+    await p.run(500);
+    is(p, "still open two seconds after pairing", closed() && show.classList.contains("ok"));
+    show.onclick(); await p.run(4000);
+    is(p, "cannot look at a paired trainer", !panel.hidden);
+    Object.assign(bridge, {paired: false, code: null});
+    await p.run(1000);
+    is(p, "last power or code stays after bridge.stop", show.textContent === "Pair trainer"
+      && !show.classList.contains("ok") && !line.textContent.includes("TEST"));
+    Object.assign(bridge, {paired: true, code: "NEXT"});
+    await p.run(1000);
+    bridge.paired = false;
+    await p.run(2000);
+    bridge.paired = true;
+    await p.run(1000);
+    is(p, "uses the old pairing's timer", !panel.hidden);
+    await p.run(2000);
+    is(p, "does not close for the new trainer", closed());
+  },
+  async "a remembered trainer stays open when asked"() {
+    const p = page({});
+    p.app.devices = () => JSON.stringify({bridge: {supported: true, paired: true, code: "TEST"}});
+    await p.offer();
+    p.elements["ocw-xr-pair-show"].onclick();
+    await p.run(4000);
+    is(p, "an old pairing closed the trainer's box", !p.elements["ocw-xr-pair"].hidden);
+  },
   async "the rider leaves and comes back"() {
     const p = page({});
-    await p.offer(); p.press(); await p.run(2000);
+    await p.offer(); p.elements["ocw-xr-pair-show"].onclick(); p.press(); await p.run(2000);
     is(p, "no ride", riding(p));
     p.press(); await p.run(500);
+    is(p, "the trainer's box opened by itself", p.elements["ocw-xr-pair"].hidden === true
+      && p.elements["ocw-xr-pair-show"]["aria-expanded"] === "false");
     is(p, "leaving looks like a failure", p.xr.state().state === "ended" && !p.xr.state().failed && !p.elements["ocw-xr-note"].textContent);
     await wellAgain(p);
   },

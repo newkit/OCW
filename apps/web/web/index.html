@@ -385,28 +385,44 @@
   <!-- WebXR (14I W1): the immersive session; only the ?xr=1 build uses it. -->
   <script src="ocw-xr.js" crossorigin="anonymous"></script>
   <style>
-    #ocw-xr-enter { position: fixed; left: 50%; bottom: 140px; transform: translateX(-50%);
-      font: 600 20px system-ui, sans-serif; color: #10141a; background: #a3be8c; border: 0;
-      border-radius: 8px; padding: 14px 28px; min-height: 48px; cursor: pointer; z-index: 5; }
-    #ocw-xr-enter:disabled { opacity: 0.6; cursor: progress; }
-    #ocw-xr-enter[hidden], #ocw-xr-note[hidden] { display: none; }
+    /* Enter VR and, beside it, the small button of the sensor bridge
+       (14I): placed under the numbers, clear of the junction choice and
+       of every box of the HUD (window.ocwScreen.placeVr); until then, and
+       in the workshop, at the bottom in the middle. */
+    #ocw-xr-enter, #ocw-xr-pair-show { position: fixed; z-index: 16; box-sizing: border-box; min-height: 48px;
+      border-radius: 8px; white-space: nowrap; cursor: pointer; touch-action: manipulation; }
+    #ocw-xr-enter { left: 50%; bottom: calc(84px + var(--safe-bottom)); transform: translateX(-50%);
+      font: 600 20px system-ui, sans-serif; color: #10141a; background: #a3be8c; border: 0; padding: 0 24px; }
+    #ocw-xr-enter.small { font-size: 16px; padding: 0 14px; min-height: 44px; }
+    #ocw-xr-enter:disabled { background: #7d9170; font-size: 15px; padding: 0 14px; cursor: progress;
+      width: max-content; max-width: calc(100% - 24px - var(--safe-left) - var(--safe-right)); white-space: normal; }
+    #ocw-xr-enter[hidden], #ocw-xr-note[hidden], #ocw-xr-pair-show[hidden] { display: none; }
+    #ocw-xr-pair-show { left: 50%; bottom: calc(140px + var(--safe-bottom)); transform: translateX(-50%);
+      font: 600 15px system-ui, sans-serif; color: #e5e9f0; background: rgba(29, 38, 50, 0.92);
+      border: 1px solid #88c0d0; padding: 0 14px; }
+    #ocw-xr-pair-show.small { font-size: 14px; padding: 0 10px; min-height: 44px; }
+    #ocw-xr-pair-show.ok { color: #a3d9a5; border-color: #a3d9a5; }
+    #ocw-xr-enter:focus-visible, #ocw-xr-pair-show:focus-visible { outline: 3px solid #88c0d0; outline-offset: 2px; }
     #ocw-xr-note { position: fixed; left: 50%; bottom: 140px; transform: translateX(-50%);
       max-width: calc(100% - 32px); box-sizing: border-box; color: #10141a; background: #ebcb8b;
       border-radius: 4px; padding: 6px 12px; font: 14px system-ui, sans-serif; z-index: 5; }
     /* An error (VR stopped, entering failed) sits below Enter VR, which is
        offered again, and above the page log's Show log. */
     #ocw-xr-note.error { background: #bf616a; color: #fff; bottom: 76px; }
-    /* The sensor bridge before Enter VR (14I Q7 (b)). */
-    #ocw-xr-pair { position: fixed; left: 50%; bottom: 210px; transform: translateX(-50%); z-index: 5;
-      width: min(420px, calc(100% - 32px)); box-sizing: border-box; background: #1d2632; color: #e5e9f0;
+    /* The sensor bridge before Enter VR (14I Q7 (b)): opened by its button. */
+    #ocw-xr-pair { position: fixed; left: 50%; bottom: 210px; transform: translateX(-50%); z-index: 17;
+      width: min(420px, calc(100% - 32px)); box-sizing: border-box; overflow-y: auto; background: #1d2632; color: #e5e9f0;
       border: 1px solid #4c566a; border-radius: 8px; padding: 10px 12px; font: 15px system-ui, sans-serif; }
     #ocw-xr-pair[hidden] { display: none; }
+    #ocw-xr-pair header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
     #ocw-xr-pair .row { display: flex; gap: 8px; margin: 6px 0; }
     #ocw-xr-pair input { flex: 1; min-width: 0; min-height: 44px; font: 600 18px ui-monospace, monospace;
       text-transform: uppercase; padding: 0 10px; border-radius: 6px; border: 1px solid #4c566a;
       background: #10141a; color: #e5e9f0; }
     #ocw-xr-pair button { min-height: 44px; padding: 0 18px; font: 600 16px system-ui, sans-serif;
       border: 0; border-radius: 6px; background: #88c0d0; color: #10141a; }
+    #ocw-xr-pair header button { min-width: 44px; padding: 0; margin: -6px -8px -6px 0; background: none; color: #e5e9f0;
+      font-size: 22px; }
     #ocw-xr-pair-state { font-size: 13px; color: #aab4c3; }
     #ocw-xr-pair-state.ok { color: #a3d9a5; } #ocw-xr-pair-state.error { color: #ebcb8b; }
   </style>
@@ -909,12 +925,10 @@
       // buttons; the Devices button): the app's slot above the first-ride tip
       // (portrait), the bottom beside the height profile (landscape), below
       // the first-ride tip, the top.
-      // (`skip`: the element to place itself.)
+      // (`skip`: the element to place itself, or several.)
+      const parse = (f) => { try { return JSON.parse((window.ocw && window.ocw[f] && window.ocw[f]()) || "{}") || {}; } catch (e) { return {}; } };
       const tipBoxes = (skip) => {
-        let hud = {}, st = {}, mp = {};
-        try { hud = JSON.parse((window.ocw && window.ocw.hudLayout && window.ocw.hudLayout()) || "{}"); } catch (e) { hud = {}; }
-        try { st = JSON.parse((window.ocw && window.ocw.steer && window.ocw.steer()) || "{}"); } catch (e) { st = {}; }
-        try { mp = JSON.parse((window.ocw && window.ocw.hudMap && window.ocw.hudMap()) || "{}"); } catch (e) { mp = {}; }
+        const hud = parse("hudLayout"), mp = parse("hudMap"), skipped = [].concat(skip);
         const boxes = [];
         for (const k of ["top_panel", "top_right", "profile", "gps", "touch_tip"]) if (hud[k]) boxes.push(hud[k]);
         if (hud.console_button) boxes.push(hud.console_button);
@@ -931,14 +945,15 @@
         if (mp.shown && mp.rect) boxes.push(mp.rect);
         if (mp.bar) boxes.push(mp.bar);
         if (mp.workout) boxes.push(mp.workout);
-        for (const id of ["ocw-devices-show", "ocw-devices-note", "ocw-devices", "ocw-preview-bar"]) {
+        for (const id of ["ocw-devices-show", "ocw-devices-note", "ocw-devices", "ocw-preview-bar",
+          "ocw-xr-enter", "ocw-xr-pair-show", "ocw-xr-pair"]) {
           const e = document.getElementById(id);
-          if (e && e !== skip && !e.hidden && getComputedStyle(e).display !== "none") {
+          if (e && !skipped.includes(e) && !e.hidden && getComputedStyle(e).display !== "none") {
             const r = e.getBoundingClientRect();
             if (r.width > 0) boxes.push([r.left, r.top, r.width, r.height]);
           }
         }
-        return {hud, boxes};
+        return {hud, boxes, map: mp};
       };
       const hits = (a, b) => a[0] < b[0] + b[2] - 0.5 && b[0] < a[0] + a[2] - 0.5
         && a[1] < b[1] + b[3] - 0.5 && b[1] < a[1] + a[3] - 0.5;
@@ -975,21 +990,18 @@
       // (The marks of the touch zones are short lines at the window's edges:
       // a note at its button may stand between them. It keeps the place of
       // the junction picker free too.)
-      const placeNote = (el, at) => {
-        let menu = {};
-        try { menu = JSON.parse((window.ocw && window.ocw.menu && window.ocw.menu()) || "{}"); } catch (e) { menu = {}; }
-        if (menu.open) return false;
+      const placeNote = (el, at, maxWidth = Infinity) => {
+        if (parse("menu").open) return false;
         const {hud, boxes} = tipBoxes(el);
         for (const k of ["junction_fan", "voice_panel", "voice_box", "credit", "devices_slot"]) if (hud[k]) boxes.push(hud[k]);
         for (const q of ["#ocw-log .bar", "#ocw-log .box", "#ocw-log-offer", "#ocw-gpu-note", "#ocw-screen-tip",
-          "#ocw-back", "#ocw-type-bar", "#ocw-crash", "#ocw-sound-hint", "#ocw-xr-enter", "#ocw-xr-note",
-          "#ocw-xr-pair"]) {
+          "#ocw-back", "#ocw-type-bar", "#ocw-crash", "#ocw-sound-hint", "#ocw-xr-note"]) {
           const e = document.querySelector(q), r = e && e !== el && e.getBoundingClientRect();
           if (r && r.width > 0 && r.height > 0) boxes.push([r.left, r.top, r.width, r.height]);
         }
         const W = innerWidth, H = innerHeight, gap = 6;
         const left = insets.left + 8, right = W - insets.right - 8, bottom = H - insets.bottom - 8;
-        el.style.maxWidth = `${Math.max(0, right - left)}px`;
+        el.style.maxWidth = `${Math.max(0, Math.min(maxWidth, right - left))}px`;
         el.style.whiteSpace = "";
         el.style.left = "0px";
         let {width: w, height: h} = el.getBoundingClientRect();
@@ -1016,7 +1028,7 @@
           ({width: w, height: h} = el.getBoundingClientRect());
           if (right - r - side >= 100 && h < 2 * whole.h && clear(r + side, y(), rest)) return put(r + side, y());
           el.style.whiteSpace = "";
-          el.style.maxWidth = `${Math.max(0, right - left)}px`;
+          el.style.maxWidth = `${Math.max(0, Math.min(maxWidth, right - left))}px`;
           ({w, h} = whole);
         }
         for (const [xs, low] of [[[middle], Math.min(bottom, H / 2)], [[middle, left, right - w], bottom]]) {
@@ -1049,6 +1061,159 @@
         const {hud} = tipBoxes();
         return r.left >= innerWidth / 2 && r.top >= insets.top + 8 && r.right <= innerWidth && r.bottom <= innerHeight
           && !overPicker(r) && ![hud.top_panel, hud.top_right, hud.profile].some((b) => b && hits([r.left, r.top, r.width, r.height], b));
+      };
+      // Enter VR and the bridge's button (ocw-xr.js; spec 14I *Enter VR at
+      // junctions*): one place that never touches the junction choice –
+      // the room where it comes up is kept free all the time –, the
+      // numbers, the navi, the elevation profile or a button of the app. The
+      // first free place from the top, at the left edge, the right one or
+      // in the middle; where the room is short the two stand above each
+      // other, or are smaller. They stay where they are while that place is
+      // free: a button must not run away from the finger.
+      let vrAt = null, vrHome = null, vrSize = "";
+      const rectOf = (e) => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; };
+      const grown = (b, x, y = x) => [b[0] - x, b[1] - y, b[2] + 2 * x, b[3] + 2 * y];
+      const placeVr = (enter, show, panel) => {
+        const both = !show.hidden, parts = both ? [enter, show] : [enter];
+        const free = (e) => { for (const k of ["left", "top", "bottom", "transform", "visibility"]) e.style[k] = ""; };
+        if (enter.hidden || root.dataset.scene === "workshop") {
+          // (No ride HUD there; the style sheet's place.)
+          for (const e of [enter, show, panel]) { free(e); e.classList.remove("small"); }
+          panel.style.width = panel.style.maxHeight = "";
+          vrAt = vrHome = null;
+          return;
+        }
+        const W = innerWidth, H = innerHeight, size = `${W}x${H}`;
+        if (vrSize !== size) { vrSize = size; vrAt = vrHome = null; }
+        const {hud, boxes, map} = tipBoxes([enter, show, panel]);
+        const menu = parse("menu"), consoleState = parse("consoleState"), choice = window.ocwJunction && window.ocwJunction.box;
+        const picker = pickerPlace(hud);
+        // Never touched, in this order of weight.
+        const least = [[picker[0], picker[1] - insets.bottom, picker[2], picker[3] + insets.bottom]];
+        if (choice) least.push([choice[0], choice[1], choice[2] - choice[0], choice[3] - choice[1]]);
+        for (const b of [hud.junction_fan, hud.top_panel]) if (b) least.push(b);
+        // The page can add phone controls and notes outside the HUD row.
+        // Their buttons must still take a tap in the tightest layout.
+        for (const e of document.querySelectorAll("[data-ride-control]:not([hidden])")) {
+          const r = rectOf(e);
+          if (r[2] && r[3] && getComputedStyle(e).visibility === "visible") least.push(r);
+        }
+        // A panel the rider opened keeps priority even on a short screen.
+        // The VR buttons return to their old place as soon as it closes.
+        const overlays = [];
+        for (const q of ["#ocw-log .bar", "#ocw-log .box", "#ocw-back", "#ocw-crash", "#ocw-devices", "#ocw-type-bar"]) {
+          const e = document.querySelector(q), r = e && !e.hidden && rectOf(e);
+          if (r && r[2] > 0 && r[3] > 0 && getComputedStyle(e).visibility === "visible") overlays.push(r);
+        }
+        // The menu the rider opened: its rows with the title and the hint.
+        if (menu.open) {
+          const rows = (menu.rows || []).filter(Boolean);
+          if (rows.length) {
+            const l = Math.min(...rows.map((b) => b[0])), t = Math.min(...rows.map((b) => b[1]));
+            const r = Math.max(...rows.map((b) => b[0] + b[2])), b = Math.max(...rows.map((b) => b[1] + b[3]));
+            overlays.push([l - 20, t - 52, r - l + 40, b - t + 90]);
+          } else overlays.push([0, 0, W, H]);
+        }
+        // The console spans the top (ocw_render::console_ui): log, input
+        // and, during completion, another 80 px for the candidates.
+        if (consoleState.open) overlays.push([0, 0, W, (consoleState.candidates || []).length ? 412 : 332]);
+        least.push(...overlays);
+        const must = [...least];
+        for (const b of [hud.profile, hud.gps, map.shown && map.rect, map.bar, map.workout]) if (b) must.push(b);
+        const hard = [...must, ...hud.buttons || []];
+        for (const k of ["console_button", "devices_slot"]) if (hud[k]) hard.push(hud[k]);
+        const all = [...hard, ...boxes];
+        for (const k of ["voice_panel", "voice_box", "credit"]) if (hud[k]) all.push(hud[k]);
+        const left = insets.left + 12, right = W - insets.right - 12, top = insets.top + 8, bottom = H - insets.bottom - 8;
+        const clear = (x, y, w, h, from, gap) => x >= left - 4.5 && x + w <= right + 4.5 && y >= top - 0.5 && y + h <= bottom + 0.5
+          && !from.some((b) => hits([x - gap, y - gap, w + 2 * gap, h + 2 * gap], b));
+        const GAP = 8;
+        // The two in a row, or above each other.
+        const measure = (small) => {
+          for (const e of parts) e.classList.toggle("small", small);
+          return parts.map((e) => { const r = e.getBoundingClientRect(); return [r.width, r.height]; });
+        };
+        const outer = (sizes, column) => column
+          ? [Math.max(...sizes.map((s) => s[0])), sizes.reduce((n, s) => n + s[1] + GAP, -GAP)]
+          : [sizes.reduce((n, s) => n + s[0] + GAP, -GAP), Math.max(...sizes.map((s) => s[1]))];
+        const put = (at) => {
+          const sizes = measure(at.small);
+          let x = at.x, y = at.y;
+          parts.forEach((e, i) => {
+            Object.assign(e.style, {left: `${Math.round(x)}px`, top: `${Math.round(y)}px`, bottom: "auto", transform: "none", visibility: ""});
+            if (at.column) y += sizes[i][1] + GAP; else x += sizes[i][0] + GAP;
+          });
+          vrAt = at;
+          if (!overlays.length) vrHome = at;
+          placePair();
+        };
+        const stays = (at, from) => {
+          if (!at) return false;
+          const [w, h] = outer(measure(at.small), at.column);
+          return clear(at.x, at.y, w, h, from, 2);
+        };
+        // The first free place for a box `w` x `h`, from `y0` down.
+        const search = (w, h, from, y0 = top) => {
+          for (let y = y0; y + h <= bottom; y += 4) {
+            for (const x of [left, right - w, (left + right - w) / 2]) if (clear(x, y, w, h, from, 6)) return [x, y];
+          }
+          return null;
+        };
+        // A keyboard can shorten the viewport while the code field has focus.
+        // Scroll the panel itself if necessary, with room for at least the
+        // input row. Never put it on top of Enter VR, the numbers or a choice.
+        const hidePair = () => {
+          panel.style.visibility = "hidden";
+          if (panel.contains(document.activeElement)) document.activeElement.blur();
+        };
+        const placePair = () => {
+          if (panel.hidden) return;
+          panel.style.visibility = "";
+          panel.style.bottom = "auto";
+          panel.style.transform = "none";
+          const previous = panel.style.maxHeight, scroll = panel.scrollTop;
+          const own = parts.map(rectOf), end = Math.max(...own.map((r) => r[1] + r[3]));
+          for (const [from, limit] of [[all], [hard], [must], [least], [least, 108], [least, 76], [least, 52]]) {
+            panel.style.maxHeight = limit ? `${limit}px` : "";
+            for (const wide of [420, 300, 230]) {
+              panel.style.width = `${Math.min(wide, right - left)}px`;
+              const [, , w, h] = rectOf(panel), others = [...from, ...own];
+              const at = search(w, h, others, end + 7) || search(w, h, others);
+              if (at) {
+                panel.style.left = `${Math.round(at[0])}px`;
+                panel.style.top = `${Math.round(at[1])}px`;
+                if (limit) {
+                  const field = panel.querySelector("input");
+                  panel.scrollTop = previous === panel.style.maxHeight ? scroll : field.offsetTop - (h - field.offsetHeight) / 2;
+                }
+                return;
+              }
+            }
+          }
+          hidePair();
+        };
+        // A place found around a tip of the first seconds is given up once
+        // the tip is gone: the two go up under the numbers.
+        const tips = !!hud.touch_tip || !tip.hidden;
+        if (vrAt && vrAt.tips && !tips && !overlays.length && panel.hidden) vrAt = vrHome = null;
+        if (!overlays.length && stays(vrHome, all)) return put(vrHome);
+        if (stays(vrAt, all)) return put(vrAt);
+        // The numbers' panel grows and shrinks with its words (a street's
+        // name): a new place keeps off the room beside it.
+        const wider = (from) => from.map((b) => b === hud.top_panel ? grown(b, 60, 0) : b);
+        for (const from of [wider(all), all, hard]) {
+          if (from !== all && stays(vrAt, from)) return put(vrAt);
+          for (const small of H < 480 ? [true] : [false, true]) {
+            const sizes = measure(small);
+            for (const column of both ? [false, true] : [false]) {
+              const at = search(...outer(sizes, column), from);
+              if (at) return put({x: at[0], y: at[1], column, small, tips});
+            }
+          }
+        }
+        // No room while a panel or keyboard is over the ride.
+        for (const e of parts) e.style.visibility = "hidden";
+        hidePair();
       };
       const hideTip = () => { if (!tip.hidden && tipKind === "turn") mark("ocw.tip.turn"); tip.hidden = true; tipKind = ""; };
       const touchFirst = () => !!(window.matchMedia && matchMedia("(pointer: coarse)").matches) && navigator.maxTouchPoints > 0;
@@ -1137,7 +1302,6 @@
         typeBar.hidden = !on;
         if (on) resetField(); else endTyping("");
       };
-      const parse = (f) => { try { return JSON.parse((window.ocw && window.ocw[f] && window.ocw[f]()) || "{}"); } catch (e) { return {}; } };
       // A moment for the app to start typing from the tap that showed the bar.
       let typeGrace = 0;
       // A touch on a text field's row: the bar and its focus now, inside
@@ -1227,7 +1391,9 @@
           controlsHidden = !!steer.controls_hidden;
           root.classList.toggle("ocw-controls-hidden", controlsHidden);
         }
-        if (menu.open || controlsHidden) { if (!tip.hidden) tip.hidden = true; return; }
+        // (Nor while the VR page's box for the trainer's code is open.)
+        const pair = document.getElementById("ocw-xr-pair");
+        if (menu.open || controlsHidden || (pair && !pair.hidden)) { if (!tip.hidden) tip.hidden = true; return; }
         const wantFs = steer.tip && !fsElement() && !standalone() && !seen("ocw.tip.fullscreen");
         if (wantFs && (fsSupported || iosLike)) {
           if (tipKind !== "fullscreen") {
@@ -1265,6 +1431,7 @@
         },
         overlay,
         placeNote,
+        placeVr,
         roomFor,
         overPicker,
         state() {
