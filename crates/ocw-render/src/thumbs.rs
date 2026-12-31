@@ -699,6 +699,16 @@ fn shows_through(clip: &bevy::ui::CalculatedClip, place: Rect) -> bool {
     }
 }
 
+type PictureNode = (
+    &'static mut Picture,
+    &'static mut ImageNode,
+    &'static Children,
+    &'static ComputedNode,
+    &'static UiGlobalTransform,
+    Option<&'static bevy::ui::CalculatedClip>,
+    &'static InheritedVisibility,
+);
+
 /// Asks for the pictures in sight, lets go of those that wait and are not
 /// (any more), and brings a finished one up.
 fn show_pictures(
@@ -707,15 +717,7 @@ fn show_pictures(
     dump: Res<ThumbDump>,
     images: Option<ResMut<Assets<Image>>>,
     mut marks: Query<&mut Visibility>,
-    mut pictures: Query<(
-        &mut Picture,
-        &mut ImageNode,
-        &Children,
-        &ComputedNode,
-        &UiGlobalTransform,
-        Option<&bevy::ui::CalculatedClip>,
-        &InheritedVisibility,
-    )>,
+    mut pictures: Query<PictureNode>,
 ) {
     let Some(mut images) = images else { return };
     let mut seen: Vec<ThumbKey> = dump.0.iter().map(|d| d.1.clone()).collect();
