@@ -425,13 +425,7 @@ impl WebDevices {
         access: Option<Arc<TrainerAccess>>,
     ) -> String {
         let name = handle.name.clone();
-        self.devices.retain(|d| {
-            let again = d.id == id;
-            if again {
-                d.stop();
-            }
-            !again
-        });
+        self.stop_matching(|d| d.id == id);
         // A guarded trainer must never start with a previous target.
         if access.is_none()
             && let Some(cmd) = self.last_command
@@ -519,30 +513,33 @@ impl WebDevices {
         }
     }
 
+    /// Dropping the receiver also drops any final disconnect event. Let
+    /// poll check for another power source, including a replacement's
+    /// first reading, before it clears the old one.
+    fn stop_matching(&mut self, matches: impl Fn(&Device) -> bool) -> usize {
+        let before = self.devices.len();
+        self.devices.retain(|d| {
+            if !matches(d) {
+                return true;
+            }
+            self.lost_power |= d.power_w.is_some();
+            d.stop();
+            false
+        });
+        before - self.devices.len()
+    }
+
     /// The extension or site permission went away. Preserve the remembered
     /// IDs for a future grant, without touching the sensor bridge or USB.
     pub fn retain_browser_devices(&mut self, grants: &[String]) {
-        self.devices.retain(|d| {
-            if d.access.is_some() && !grants.contains(&d.id) {
-                self.lost_power |= d.power_w.is_some();
-                d.stop();
-                return false;
-            }
-            true
-        });
+        self.stop_matching(|d| d.access.is_some() && !grants.contains(&d.id));
     }
 
     /// Stops and forgets devices by id or name (any case), or `all`.
     /// Returns how many were stopped or forgotten.
     pub fn forget(&mut self, which: &str) -> usize {
-        let mut n = 0;
-        self.devices.retain(|d| {
-            let hit = which == "all" || d.id == which || d.name.eq_ignore_ascii_case(which);
-            if hit {
-                d.stop();
-                n += 1;
-            }
-            !hit
+        let n = self.stop_matching(|d| {
+            which == "all" || d.id == which || d.name.eq_ignore_ascii_case(which)
         });
         let forgotten = self.remembered.forget(which);
         self.remembered_changed |= forgotten > 0;
@@ -1167,6 +1164,80 @@ mod tests {
         assert_eq!(d.forget(crate::bridge::BRIDGE_ID), 1);
         assert_eq!(cmds.try_recv(), Ok(DeviceCommand::Shutdown));
         assert!(d.uses_virtual());
+    }
+
+    #[test]
+    fn stopping_the_bridge_resumes_virtual_power_in_the_ride() {
+        use crate::session::{SessionConfig, WebSession};
+
+        let mut ride = WebSession::new(
+            SessionConfig {
+                power_w: 165.0,
+                bots: 0,
+                ..Default::default()
+            },
+            None,
+        );
+        ride.frame(0.25, 0.25);
+        assert_eq!(ride.client.power_w(), 165.0);
+        let (bridge, tx, _cmds) = backend(crate::bridge::BRIDGE_NAME);
+        ride.devices
+            .add(bridge, DeviceKind::Trainer, crate::bridge::BRIDGE_ID.into());
+        tx.send(power(227.0)).unwrap();
+        ride.frame(0.25, 0.5);
+        assert_eq!(ride.client.power_w(), 227.0);
+        assert!(!ride.client.virtual_power());
+
+        assert_eq!(ride.devices.forget(crate::bridge::BRIDGE_ID), 1);
+        ride.frame(0.25, 0.75);
+        assert_eq!(ride.client.power_w(), 165.0);
+        assert!(ride.client.virtual_power());
+    }
+
+    #[test]
+    fn forgetting_a_power_device_only_resets_the_last_source() {
+        let mut d = WebDevices::new(RiderProfile::default(), 200.0);
+        let mut client = joined_client();
+        let (trainer, tx, _cmds) = backend("Trainer");
+        let (meter, mx, _meter_cmds) = backend("Pedals");
+        d.add(trainer, DeviceKind::Trainer, "t".into());
+        d.add(meter, DeviceKind::PowerMeter, "m".into());
+        tx.send(power(150.0)).unwrap();
+        mx.send(power(210.0)).unwrap();
+        d.poll(&mut client);
+        assert_eq!(client.power_w(), 210.0);
+        assert_eq!(d.forget("PEDALS"), 1);
+        assert!(d.poll(&mut client).is_empty());
+        tx.send(power(175.0)).unwrap();
+        assert_eq!(d.poll(&mut client).len(), 1);
+        assert_eq!(client.power_w(), 175.0);
+
+        assert_eq!(d.forget("all"), 1);
+        assert_eq!(d.poll(&mut client).len(), 1);
+        assert_eq!(client.power_w(), 0.0);
+        assert!(d.poll(&mut client).is_empty());
+    }
+
+    #[test]
+    fn replacing_a_power_device_waits_for_the_first_poll_before_resetting() {
+        let mut d = WebDevices::new(RiderProfile::default(), 200.0);
+        let mut client = joined_client();
+        let (first, tx, _cmds) = backend("Trainer");
+        d.add(first, DeviceKind::Trainer, "t".into());
+        tx.send(power(130.0)).unwrap();
+        d.poll(&mut client);
+        let (second, tx, _cmds) = backend("Trainer");
+        d.add(second, DeviceKind::Trainer, "t".into());
+        tx.send(power(180.0)).unwrap();
+        assert_eq!(d.poll(&mut client).len(), 1);
+        assert_eq!(client.power_w(), 180.0);
+
+        assert!(client.set_key_power(50.0).is_some());
+        let (pending, _tx, _cmds) = backend("Trainer");
+        d.add(pending, DeviceKind::Trainer, "t".into());
+        assert_eq!(d.poll(&mut client).len(), 1);
+        assert_eq!(client.device_power_w(), 0.0);
+        assert_eq!(client.power_w(), 50.0);
     }
 
     /// Remembered only once connected (as on the desktop); a failure says
