@@ -87,6 +87,7 @@ ocw-client = [
     "apps/web/web/index.html",
     "assets/areas/**",
     "assets/globe/**",
+    "assets/geomag/**",
     "crates/ocw-sim/test-data/**",
     "scripts/kiosk.env",
     "scripts/ocw-kiosk.sh",

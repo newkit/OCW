@@ -450,6 +450,13 @@ impl FrameServer {
     pub fn server_mut(&mut self) -> &mut GameServer {
         self.stepped.server_mut()
     }
+
+    /// Move only a local rider to a point on the virtual road without
+    /// putting the place in a console command or message (spec 3.2.9).
+    pub fn place_rider(&mut self, rider: crate::RiderId, p: [f64; 2]) -> bool {
+        let server = self.server_mut();
+        server.config.allow_dev_commands && server.session.teleport_to(rider, p[0], p[1])
+    }
 }
 
 #[cfg(test)]

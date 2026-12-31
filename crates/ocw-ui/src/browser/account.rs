@@ -615,6 +615,7 @@ mod net {
 mod net {
     //! The page's side: storage, navigation and `fetch()`.
     use super::*;
+    use ocw_account_api::once::ANSWER_S;
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
@@ -903,6 +904,64 @@ mod net {
         }
     }
 
+    /// Ends a request that gets no answer for [`ANSWER_S`]; the timer goes
+    /// with it.
+    struct Limit {
+        ctl: web_sys::AbortController,
+        window: web_sys::Window,
+        timer: i32,
+        _abort: wasm_bindgen::closure::Closure<dyn FnMut()>,
+    }
+
+    impl Limit {
+        fn new(window: &web_sys::Window) -> Result<Self, wasm_bindgen::JsValue> {
+            let ctl = web_sys::AbortController::new()?;
+            let c = ctl.clone();
+            let abort = wasm_bindgen::closure::Closure::new(move || c.abort());
+            let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                abort.as_ref().unchecked_ref(),
+                (ANSWER_S * 1000) as i32,
+            )?;
+            Ok(Self {
+                ctl,
+                window: window.clone(),
+                timer,
+                _abort: abort,
+            })
+        }
+    }
+
+    impl Drop for Limit {
+        fn drop(&mut self) {
+            self.window.clear_timeout_with_handle(self.timer);
+        }
+    }
+
+    /// `(status, body)`; `Err`: no whole answer within [`ANSWER_S`], or none
+    /// at all.
+    async fn send(
+        w: &web_sys::Window,
+        url: &str,
+        init: &web_sys::RequestInit,
+    ) -> Result<(u16, String), String> {
+        let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
+        let limit = Limit::new(w).map_err(js)?;
+        init.set_signal(Some(&limit.ctl.signal()));
+        let req = web_sys::Request::new_with_str_and_init(url, init).map_err(js)?;
+        let resp: web_sys::Response = JsFuture::from(w.fetch_with_request(&req))
+            .await
+            .map_err(|_| "the account server cannot be reached".to_string())?
+            .dyn_into()
+            .map_err(js)?;
+        let status = resp.status();
+        let text = JsFuture::from(resp.text().map_err(js)?)
+            .await
+            .map_err(js)?
+            .as_string()
+            .unwrap_or_default();
+        Ok((status, text))
+    }
+
     async fn call(
         method: &str,
         url: &str,
@@ -928,19 +987,7 @@ mod net {
         if let Some(b) = body {
             init.set_body(&wasm_bindgen::JsValue::from_str(b));
         }
-        let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js)?;
-        let resp: web_sys::Response = JsFuture::from(w.fetch_with_request(&req))
-            .await
-            .map_err(|_| "the account server cannot be reached".to_string())?
-            .dyn_into()
-            .map_err(js)?;
-        let status = resp.status();
-        let text = JsFuture::from(resp.text().map_err(js)?)
-            .await
-            .map_err(js)?
-            .as_string()
-            .unwrap_or_default();
-        Ok((status, text))
+        send(&w, url, &init).await
     }
 
     /// A JSON call of the account's API (the workshop, spec 14 Phase 4,
@@ -986,19 +1033,7 @@ mod net {
             headers.set("if-match", m).map_err(js)?;
         }
         init.set_headers(&headers);
-        let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(js)?;
-        let resp: web_sys::Response = JsFuture::from(w.fetch_with_request(&req))
-            .await
-            .map_err(|_| "the account server cannot be reached".to_string())?
-            .dyn_into()
-            .map_err(js)?;
-        let status = resp.status();
-        let text = JsFuture::from(resp.text().map_err(js)?)
-            .await
-            .map_err(js)?
-            .as_string()
-            .unwrap_or_default();
-        Ok((status, text))
+        send(&w, url, &init).await
     }
 
     /// A value kept in the page's `localStorage`.

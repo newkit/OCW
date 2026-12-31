@@ -29,6 +29,11 @@ pub struct Session(pub WebSession);
 #[derive(Resource)]
 pub struct Place(pub Zone);
 
+/// The rides this page started after its first (*Where I am* starts one
+/// in the page).
+#[derive(Resource, Default)]
+pub struct RideCount(pub u64);
+
 /// Makes the transport to a remote server (`?server=`, B3): the browser's
 /// WebTransport (`crate::browser`), a fake in the tests. Without it a
 /// remote config rides on the local server.
@@ -127,6 +132,10 @@ pub struct WebSessionPlugin {
 
 impl Plugin for WebSessionPlugin {
     fn build(&self, app: &mut App) {
+        app.insert_resource(crate::here::PageRide::local(self.config.clone()))
+            .init_resource::<RideCount>()
+            .add_plugins(crate::here::WebHerePlugin)
+            .add_plugins(crate::look_around::WebLookAroundPlugin);
         match &self.config.world {
             // A world package (B2): the session starts when its first
             // tiles are there (`crate::world`).
@@ -137,6 +146,8 @@ impl Plugin for WebSessionPlugin {
                 });
             }
             None => {
+                // (A ride there may come: *Where I am*, spec 3.2.9.)
+                crate::world::add_systems(app);
                 let (zone, _) = ocw_client::sky::place_zone(None, None);
                 let transport = MakeTransport::for_config(app.world(), &self.config);
                 if let Some(r) = &self.config.remote {
@@ -1337,8 +1348,22 @@ mod tests {
         let log = run(&mut app, "workshop.buy wheels.road-alloy.mid");
         assert!(log.contains("sent to your account"), "{log}");
         frames(&mut app, 3);
+        // Every answer gets lost: sent again with the same key, then said.
+        for _ in 0..2000 {
+            frames(&mut app, 1);
+            let mut i = ws.lock();
+            if i.acting {
+                let key = i.keys.last().unwrap().clone();
+                i.acted("acc-dora", &key, Err((true, "down".into())), 2);
+            }
+        }
+        let keys = ws.lock().keys.clone();
+        assert!(
+            keys.len() == 3 && keys.iter().all(|k| *k == keys[0]),
+            "{keys:?}"
+        );
         let log = app.world().resource::<ConsoleState>().log().join("\n");
-        assert!(log.contains("needs the browser"), "{log}");
+        assert!(log.contains("No answer from your account"), "{log}");
         assert_eq!(label(&app), "5,000 ♥ · account, offline (read-only)");
     }
 

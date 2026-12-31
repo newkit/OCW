@@ -6686,6 +6686,7 @@ dependencies = [
 name = "ocw-client"
 version = "0.2.18"
 dependencies = [
+ "glam",
  "miniz_oxide 0.8.9",
  "ocw-account-api",
  "ocw-audio",

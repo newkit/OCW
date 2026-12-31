@@ -53,6 +53,7 @@ pub mod hdr_shot;
 pub mod heart;
 pub mod heart_hud;
 pub mod hemisphere;
+pub mod here;
 pub mod house_check;
 pub mod houses;
 pub mod hud;
@@ -70,6 +71,7 @@ pub mod light_grid;
 pub mod light_look;
 pub mod lod;
 pub mod lod_blend;
+pub mod look_around;
 mod maps_library;
 pub mod material_stream;
 pub mod materials;
@@ -292,6 +294,9 @@ pub struct RideView {
     /// God mode's pins (P, spec §14 Phase 13D): kept for the ride, drawn
     /// as glowing beams with their number.
     pub pins: Vec<PinView>,
+    /// The rider's real place (spec 3.2.9 *Where I am*), while its icon is
+    /// on: on this screen only.
+    pub here: Option<here::HereView>,
     /// The proximity cue (spec §14 Phase 12D, an optional aid): someone
     /// close on the left (-1), right (+1) or in front (0).
     pub proximity: Option<i32>,
@@ -310,6 +315,12 @@ pub struct RideView {
     /// A guided camera path being played (spec §14 Phase 13 G5, flyover
     /// videos): the camera is put here instead of following the rider.
     pub guided_camera: Option<GuidedCamera>,
+    /// Looking around with the phone at the rider's real place (spec
+    /// 3.2.9): the camera stands there; the ride goes on.
+    pub look_around: Option<look_around::LookView>,
+    /// The phone view is on but its ground tile has yet to arrive.
+    /// Stream around the marker while keeping the ride camera.
+    pub look_waiting: bool,
     /// The ride photographer (spec §2.11): the person or the drone and
     /// the flash; `None`: nobody there.
     pub photographer: Option<photographer::PhotographerView>,
@@ -509,10 +520,13 @@ impl RideView {
             flight: None,
             unicorns: Vec::new(),
             pins: Vec::new(),
+            here: None,
             proximity_arrow: None,
             hit_warning: None,
             camera_fx: CameraFx::default(),
             guided_camera: None,
+            look_around: None,
+            look_waiting: false,
             photographer: None,
             photographers: Vec::new(),
             strava_s: None,
@@ -746,7 +760,7 @@ impl Plugin for OcwRenderPlugins {
             building_material::BuildingMaterialPlugin,
             // Rider and bike materials (spec §14 Phase 8 T6).
             gear::GearMaterialPlugin,
-            inspect_hud::InspectHudPlugin,
+            (inspect_hud::InspectHudPlugin, here::HerePlugin),
             // Ragdoll falls with Avian (spec §14 Phase 12C, Q5).
             ragdoll::RagdollPlugin,
             // The workshop scene (spec §14 Phase 4, 4A).

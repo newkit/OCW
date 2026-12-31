@@ -723,21 +723,57 @@ pub fn start_world(app: &mut App, mut world: Option<WorldOptions>) {
                 take_brand_font,
             ),
         );
-    let Some(opts) = world else { return };
-    let Some(shared) = app
-        .world()
+    // The globe's and *Where I am*'s roads also on a page without a world.
+    let opts = world.clone().unwrap_or_else(|| WorldOptions::new(""));
+    let now_unix_s = (js_sys::Date::now() / 1000.0) as i64;
+    let user = user_roots(app.world());
+    // Change world's globe: the roads of the graph blocks under its view
+    // close in (spec 3.2.1), checked as this ride's and kept in its store.
+    app.insert_resource(ocw_ui::globe_roads::GlobeBlockFetch(Box::new(
+        GlobeBlocksWeb {
+            params: ocw_worldstore::stream::grid::IndexParams {
+                trust: ocw_worldstore::userkeys::with_user_keys(opts.trust_store(), &user),
+                now_unix_s,
+                policy: opts.list_trust().policy,
+            },
+            source: Arc::new(Default::default()),
+            use_cache: opts.use_cache,
+        },
+    )));
+    if let Some(opts) = world {
+        drive_world(app.world_mut(), &opts);
+    }
+}
+
+/// The user keys this browser trusts (spec §4.7 *User keys*).
+fn user_roots(world: &World) -> Vec<ocw_world::manifest::RootKey> {
+    let mut keys = world
+        .get_resource::<ocw_ui::trust::TrustedKeys>()
+        .map(|k| k.roots())
+        .unwrap_or_default();
+    keys.extend(ocw_worldstore::userkeys::once_roots());
+    keys
+}
+
+/// The address without a load (nothing of the page's history changes).
+pub fn replace_query(query: &str) {
+    let Some(w) = web_sys::window() else { return };
+    let path = w.location().pathname().unwrap_or_default();
+    if let Ok(h) = w.history() {
+        let _ = h.replace_state_with_url(&JsValue::NULL, "", Some(&format!("{path}{query}")));
+    }
+}
+
+/// Starts the driver task of the [`WorldStream`] there is.
+pub fn drive_world(world: &mut World, opts: &WorldOptions) {
+    let Some((shared, remote)) = world
         .get_resource::<WorldStream>()
-        .map(|s| s.shared.clone())
+        .map(|s| (s.shared.clone(), s.session.remote.is_some()))
     else {
         return;
     };
     let now_unix_s = (js_sys::Date::now() / 1000.0) as i64;
-    // The user keys this browser trusts (spec §4.7 *User keys*).
-    let user = app
-        .world()
-        .get_resource::<ocw_ui::trust::TrustedKeys>()
-        .map(|k| k.roots())
-        .unwrap_or_default();
+    let user = user_roots(world);
     let config = match opts.stream_config_with(now_unix_s, &user) {
         Ok(c) => c,
         Err(e) => {
@@ -747,24 +783,7 @@ pub fn start_world(app: &mut App, mut world: Option<WorldOptions>) {
             return;
         }
     };
-    let remote = app
-        .world()
-        .get_resource::<WorldStream>()
-        .is_some_and(|s| s.session.remote.is_some());
     let roads = opts.roads_to_open(remote);
-    // Change world's globe: the roads of the graph blocks under its view
-    // close in (spec 3.2.1), checked as this ride's and kept in its store.
-    app.insert_resource(ocw_ui::globe_roads::GlobeBlockFetch(Box::new(
-        GlobeBlocksWeb {
-            params: ocw_worldstore::stream::grid::IndexParams {
-                trust: config.trust.clone(),
-                now_unix_s,
-                policy: config.policy,
-            },
-            source: Arc::new(Default::default()),
-            use_cache: opts.use_cache,
-        },
-    )));
     wasm_bindgen_futures::spawn_local(drive(shared, config, opts.use_cache, roads));
 }
 
@@ -927,7 +946,7 @@ async fn fetch_blocks(shared: Arc<Mutex<StreamShared>>, store: Option<Later>) {
     loop {
         let next = {
             let mut s = shared.lock().expect("not poisoned");
-            if s.progress.stage == Stage::Failed {
+            if s.ended || s.progress.stage == Stage::Failed {
                 return;
             }
             let zone = s.lean_zone.clone();
@@ -968,6 +987,10 @@ async fn run<F: RangeFetch, S: ChunkStore>(
 ) {
     let mut idle = 0u32;
     loop {
+        // Another ride began in this page.
+        if shared.lock().expect("not poisoned").ended {
+            return;
+        }
         let busy = d.step(&shared).await;
         if busy {
             idle = 0;

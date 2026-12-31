@@ -50,7 +50,7 @@ use ocw_render::RideView;
 use ocw_render::camera::CameraOrbit;
 use ocw_render::menu::InputContext;
 use ocw_render::safe_area::SafeArea;
-use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, page_row};
+use ocw_render::touch_hud::{CornerButton, PowerEdge, TouchHud, page_row_with_location};
 
 use crate::settings::UserSettings;
 
@@ -123,6 +123,9 @@ pub struct ConsoleButton {
     /// never reach the app; one that lands in the slot all the same does
     /// not steer.
     pub devices: bool,
+    /// The page has a *Where I am* button for the slot after it (HTML too:
+    /// the browser gives the location only to a click on the page).
+    pub here: bool,
 }
 
 /// The ride's touch state (shared by both apps).
@@ -230,8 +233,8 @@ fn button_rects(
     let avoid = boxes
         .map(|b| ocw_render::touch_hud::top_boxes(b, ui_off, k))
         .unwrap_or_default();
-    let (console, devices) = (page.available, page.devices);
-    page_row(ui_size / k, k, &avoid, left_handed, console, devices)
+    let (console, devices, here) = (page.available, page.devices, page.here);
+    page_row_with_location(ui_size / k, k, &avoid, left_handed, console, devices, here)
         .into_iter()
         .map(|(b, r)| {
             let (min, max) = (r.min * k + ui_off, r.max * k + ui_off);
@@ -358,6 +361,61 @@ fn cursor(world: &mut World) -> Option<Pos> {
     q.single(world).ok()?.cursor_position().map(pos)
 }
 
+/// One finger's way over the picture for the look-around view; whether the
+/// view is on. A finger that began on something with a tap of its own is
+/// not taken, and with a second one down nothing turns.
+fn look_drag(
+    world: &mut World,
+    events: &[TouchEvent],
+    taken: &[Rect],
+    accepts_input: bool,
+) -> bool {
+    let Some(mut d) = world.get_resource_mut::<crate::look_around::LookDrag>() else {
+        return false;
+    };
+    if !d.on {
+        return false;
+    }
+    if !accepts_input {
+        // A gesture in a menu belongs to the menu, even if the finger
+        // stays on the screen after it closes.
+        d.finger = None;
+        d.moved = Vec2::ZERO;
+        return true;
+    }
+    for e in events {
+        match *e {
+            TouchEvent::Start { id, pos } if d.finger.is_none() => {
+                if !taken.iter().any(|r| r.contains(pos)) {
+                    d.finger = Some((id, Vec2::new(pos.x, pos.y)));
+                }
+            }
+            TouchEvent::Move { id, pos } => {
+                if let Some((f, from)) = d.finger
+                    && f == id
+                {
+                    let to = Vec2::new(pos.x, pos.y);
+                    d.finger = Some((id, to));
+                    d.moved += to - from;
+                }
+            }
+            TouchEvent::End { id, .. } | TouchEvent::Cancel { id } => {
+                if d.finger.is_some_and(|(f, _)| f == id) {
+                    d.finger = None;
+                }
+            }
+            TouchEvent::Start { .. } => {}
+        }
+    }
+    let fingers = (events.iter())
+        .filter(|e| matches!(e, TouchEvent::Move { .. }))
+        .count();
+    if fingers > 1 {
+        d.moved = Vec2::ZERO;
+    }
+    true
+}
+
 /// The frame's touch steering (see the module docs).
 pub(crate) fn touch_steer(world: &mut World) {
     let now = crate::now(world);
@@ -410,9 +468,9 @@ pub(crate) fn touch_steer(world: &mut World) {
         bottom: safe.bottom,
         left: safe.left,
     };
-    let junction = world
-        .get_resource::<RideView>()
-        .and_then(|v| v.junction.clone());
+    let view = world.get_resource::<RideView>();
+    let junction = view.and_then(|v| v.junction.clone());
+    let pin = view.is_some_and(|v| v.here.is_some());
     // Right of the elevation profile where it would cover it, as drawn
     // (`ocw_render::junction::fan_box`).
     let profile = world
@@ -480,12 +538,19 @@ pub(crate) fn touch_steer(world: &mut World) {
         .map(|[x, y, w, h]| Rect::new(x, y, x + w, y + h))
         .filter(off_the_fan);
     zones.excluded.extend(navi);
+    // Looking around with the phone (spec 3.2.9): a finger on the
+    // picture turns it; it neither steers nor changes the power. The fan,
+    // the buttons and the navi keep their taps.
+    let blocked = world.get_resource::<TouchBlocked>().is_some_and(|b| b.0);
+    let looking = look_drag(world, &events, &zones.excluded, ride_input && !blocked);
+    if looking {
+        zones.excluded.push(Rect::new(0.0, 0.0, size.x, size.y));
+    }
     // The faster / slower zones (the top and bottom quarter of the safe
     // area) while the power is the virtual trainer's and the page shows
     // nothing over the ride; steering keeps the half between them.
     let virtual_power = crate::client(world).is_some_and(|c| c.virtual_device());
-    let blocked = world.get_resource::<TouchBlocked>().is_some_and(|b| b.0);
-    let power_zones = (active && virtual_power && !blocked).then(|| PowerZones {
+    let power_zones = (active && virtual_power && !blocked && !looking).then(|| PowerZones {
         width: size.x,
         height: size.y,
         insets: zones.insets,
@@ -573,7 +638,7 @@ pub(crate) fn touch_steer(world: &mut World) {
                 }
             }
             // (Pressed on the page.)
-            CornerButton::Devices => {}
+            CornerButton::Devices | CornerButton::Here => {}
             CornerButton::Hide => {
                 hidden = !hidden;
                 let word = if hidden { "hidden" } else { "shown" };
@@ -665,7 +730,9 @@ pub(crate) fn touch_steer(world: &mut World) {
     } else if frame.pinch_at.is_none() {
         touch.map_pinch = 0.0;
     }
-    if on_map.is_none() && (frame.camera_drag != (0.0, 0.0) || frame.camera_zoom != 0.0) {
+    // (The ride's camera is not on the screen while looking around.)
+    if !looking && on_map.is_none() && (frame.camera_drag != (0.0, 0.0) || frame.camera_zoom != 0.0)
+    {
         world.resource_mut::<CameraOrbit>().apply(
             Vec2::new(frame.camera_drag.0, frame.camera_drag.1),
             frame.camera_zoom as f32,
@@ -677,6 +744,7 @@ pub(crate) fn touch_steer(world: &mut World) {
     }
     // A two-finger double tap resets the camera (spec 3.2.6 Q4).
     if frame.camera_reset
+        && !looking
         && let Some(mut input) = world.get_resource_mut::<ocw_render::camera::CameraInput>()
     {
         input.0.reset = true;
@@ -761,10 +829,20 @@ pub(crate) fn touch_steer(world: &mut World) {
     touch.toast = touch.toast.filter(|until| now < *until && hidden);
     let share = |y: f32| ((y - ui_off.y) / ui_size.y.max(1.0)).clamp(0.0, 1.0);
     let power_band = power_zones.as_ref().map(|z| z.band());
+    // Keep the first-ride hint for later if a location note or question
+    // would cover its middle (in particular on a phone turned sideways).
+    let show_tip = shown
+        && !looking
+        && !pin
+        && !tip_seen
+        && !steered
+        && world
+            .get_resource::<crate::here::HereIcon>()
+            .is_none_or(|i| i.here.note().is_none() && i.here.question().is_none());
     let tip = if power_zones.is_some() {
-        TIP_POWER.to_string()
+        TIP_POWER
     } else {
-        TIP.to_string()
+        TIP
     };
     let hud = TouchHud {
         shown,
@@ -775,7 +853,7 @@ pub(crate) fn touch_steer(world: &mut World) {
         right_held: frame.right_held && !frame.left_held,
         flash_left: flash == Some(Side::Left),
         flash_right: flash == Some(Side::Right),
-        tip: (shown && !tip_seen && !steered).then_some(tip),
+        tip: show_tip.then(|| tip.to_string()),
         // Shares of the HUD's (the safe area's) height.
         zone_top: share(zones.top()),
         zone_bottom: share(zones.bottom()),
@@ -786,6 +864,8 @@ pub(crate) fn touch_steer(world: &mut World) {
             c.available.then_some(c.open)
         },
         devices: page_buttons.available && page_buttons.devices,
+        here: page_buttons.available && page_buttons.here,
+        looking,
         button_held: touch.button_fingers.last().map(|(_, b)| *b),
         power: power_band.map(|(a, b)| (share(a), share(b))),
         power_held: power.held.map(edge),
@@ -1196,6 +1276,89 @@ mod tests {
         let json = state_json(app.world());
         assert!(json.contains("\"autodrive\": true"), "{json}");
         assert!(json.contains("\"tip_seen\": true"), "{json}");
+    }
+
+    /// Looking around with the phone (spec 3.2.9): a finger turns the
+    /// picture and neither steers nor changes the power nor moves the
+    /// ride's camera; one that begins on the navi or a button does not.
+    #[test]
+    fn a_finger_turns_the_look_around_view_and_does_not_steer() {
+        let mut app = app_with(|app| {
+            app.insert_resource(crate::look_around::LookDrag {
+                on: true,
+                ..Default::default()
+            });
+        });
+        app.world_mut()
+            .resource_mut::<Ride>()
+            .client
+            .set_virtual_device(true);
+        app.update();
+        let (l0, orbit) = (line(&app), *app.world().resource::<CameraOrbit>());
+        let moved = |app: &App| app.world().resource::<crate::look_around::LookDrag>().moved;
+        touch(&mut app, 1, TouchPhase::Started, 1000.0, 650.0);
+        app.update();
+        touch(&mut app, 1, TouchPhase::Moved, 900.0, 640.0);
+        app.update();
+        assert_eq!(moved(&app), Vec2::new(-100.0, -10.0));
+        let hud = app.world().resource::<TouchHud>();
+        assert!(hud.buttons, "the menu stays available");
+        assert!(!hud.hints() && hud.tip.is_none() && hud.power.is_none());
+        // A second finger: nothing turns, and the ride's camera stays.
+        touch(&mut app, 2, TouchPhase::Started, 300.0, 400.0);
+        app.update();
+        touch(&mut app, 2, TouchPhase::Moved, 500.0, 400.0);
+        touch(&mut app, 1, TouchPhase::Moved, 700.0, 640.0);
+        app.update();
+        assert_eq!(moved(&app), Vec2::ZERO);
+        touch(&mut app, 1, TouchPhase::Ended, 700.0, 640.0);
+        touch(&mut app, 2, TouchPhase::Ended, 500.0, 400.0);
+        app.update();
+        hold(&mut app, 3, 1000.0, 500.0, 1);
+        assert_eq!(line(&app), l0);
+        assert_eq!(*app.world().resource::<CameraOrbit>(), orbit);
+        assert_eq!(take(&mut app), ThrottleKeys::default());
+        // The view off: the same tap steers again.
+        app.world_mut()
+            .resource_mut::<crate::look_around::LookDrag>()
+            .on = false;
+        app.update();
+        hold(&mut app, 4, 1000.0, 400.0, 1);
+        assert!((line(&app) - l0 - TAP_LINE_STEP_M).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_menu_or_page_panel_ends_a_finger_correction() {
+        for menu in [true, false] {
+            let mut app = app_with(|app| {
+                app.insert_resource(crate::look_around::LookDrag {
+                    on: true,
+                    ..Default::default()
+                });
+            });
+            touch(&mut app, 1, TouchPhase::Started, 500.0, 400.0);
+            app.update();
+            assert!(
+                app.world()
+                    .resource::<crate::look_around::LookDrag>()
+                    .finger
+                    .is_some()
+            );
+            if menu {
+                app.insert_resource(InputContext::Menu);
+            } else {
+                app.insert_resource(TouchBlocked(true));
+            }
+            touch(&mut app, 1, TouchPhase::Moved, 450.0, 350.0);
+            app.update();
+            app.insert_resource(InputContext::Ride);
+            app.insert_resource(TouchBlocked(false));
+            touch(&mut app, 1, TouchPhase::Moved, 300.0, 350.0);
+            app.update();
+            let drag = app.world().resource::<crate::look_around::LookDrag>();
+            assert!(drag.finger.is_none());
+            assert_eq!(drag.moved, Vec2::ZERO);
+        }
     }
 
     #[test]

@@ -16,6 +16,9 @@ use crate::world::WorldStream;
 /// The screen now (written by [`step_loading_screen`], read by the page).
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct Loading {
+    /// When this ride began to load (s of the page's clock; 0: with the
+    /// page): *Where I am* starts another ride in the page.
+    pub since_s: f64,
     pub screen: LoadingScreen,
     /// The world's heading, kept for the start under the cover.
     heading: Option<String>,
@@ -85,8 +88,12 @@ pub fn step_loading_screen(
         cover: cover.as_deref(),
     };
     let page_s = clock.map_or_else(|| time.elapsed_secs_f64(), |c| (c.0)());
-    let Loading { screen, heading } = &mut *loading;
-    let next = LoadingScreen::at(&stage, heading, page_s);
+    let Loading {
+        screen,
+        heading,
+        since_s,
+    } = &mut *loading;
+    let next = LoadingScreen::at(&stage, heading, page_s - *since_s);
     if *screen != next {
         *screen = next;
     }

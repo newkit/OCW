@@ -470,7 +470,7 @@ fn record_frame(world: &mut World) {
         match world.get_resource::<ocw_render::RideView>() {
             Some(v) => (
                 v.riders.len().min(u16::MAX as usize) as u16,
-                ocw_render::flight_world::stream_focus(v).map(|f| f.centre),
+                ocw_render::flight_world::travel_focus(v).map(|f| f.centre),
                 v.sky.as_ref().map(|s| s.sky.instant),
                 v.weather
                     .as_ref()
