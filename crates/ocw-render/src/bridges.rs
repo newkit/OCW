@@ -325,6 +325,7 @@ pub fn settled_deck(
     if !moved {
         return None;
     }
+    evened(&pts, &mut out);
     // The railings stop where a junction surface or a place lies on the
     // deck under them: settled under it, the deck would stand them on
     // the road (the builder's cut, `ocw_world::bridge_clip`, saw such a
@@ -333,7 +334,7 @@ pub fn settled_deck(
     let len = b.length_m();
     let off = half - ocw_world::bridges::PARAPET_T_M / 2.0;
     let reach = ocw_world::bridges::PARAPET_T_M / 2.0 + RAIL_CLEAR_M;
-    let blocked = |side: usize, along: f32| {
+    let blocked = |side: usize, along: f32, (off, reach): (f32, f32)| {
         let sign = if side == 0 { -1.0 } else { 1.0 };
         let p = b.side_point(along, sign * off);
         let q = b.side_point(along, sign * (off + 1.0));
@@ -353,7 +354,7 @@ pub fn settled_deck(
             let n = ((to - from) / RAIL_STEP_M).ceil().max(1.0) as usize;
             for k in 0..=n {
                 let a = (from + (to - from) * k as f32 / n as f32).min(len);
-                let free = !blocked(side, a);
+                let free = !blocked(side, a, (off, reach));
                 cut |= !free;
                 match (start, free) {
                     (None, true) => start = Some(a),
@@ -373,11 +374,76 @@ pub fn settled_deck(
             }
         }
     }
+    // The barriers in the strips beside other ways too.
+    let mut sides = b.sides.clone();
+    sides.barriers = (b.sides.barriers.iter())
+        .flat_map(|r| {
+            let (half, _) = ocw_world::bridges::railing_half_and_inset(r.railing);
+            let reach = half + ocw_world::bridge_clip::strips::STRIP_CLEAR_M as f32;
+            r.parts(
+                RAIL_STEP_M,
+                ocw_world::bridge_clip::strips::STUB_M,
+                |[a, off]| !blocked(usize::from(r.side), a, (off, reach)),
+            )
+        })
+        .collect();
+    if cut {
+        // No stubs of what was cut here (at an end where the bridge goes on
+        // on the next one, a shorter piece is part of a longer railing).
+        let joined = [0usize, 1].map(|k| {
+            let end = b.points[if k == 0 { 0 } else { b.points.len() - 1 }];
+            b.abutment_foot_y[k] > end[1]
+        });
+        for (side, runs) in rails.iter_mut().enumerate() {
+            let before = b.rail_runs(side);
+            let (old, new) = std::mem::take(runs)
+                .into_iter()
+                .partition(|r| before.contains(r));
+            *runs = old;
+            runs.extend(ocw_world::bridge_clip::strips::without_stubs(
+                new, len, joined,
+            ));
+            runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        }
+    }
     Some(Bridge {
         points: out,
+        sides,
         rails: if cut { Some(rails) } else { b.rails.clone() },
         ..b.clone()
     })
+}
+
+/// How far along a deck its settling is evened out (m), and at most how much
+/// lower than need be a point goes for it (m).
+const EVEN_M: f32 = 1.0;
+const EVEN_DOWN_M: f32 = 0.2;
+
+/// Evens out how far the points of a deck went down (`from` → `to`): beside
+/// a bend a point's probes reach onto the lower leg of a steep path, and that
+/// one point went down alone – the railings and the deck's edge waved
+/// (footbridges near Steg, 2026-12-29). Never higher than it was.
+fn evened(from: &[[f32; 3]], to: &mut [[f32; 3]]) {
+    let mut along = vec![0.0f32; from.len()];
+    for i in 1..from.len() {
+        let (a, b) = (from[i - 1], from[i]);
+        along[i] = along[i - 1] + (b[0] - a[0]).hypot(b[2] - a[2]);
+    }
+    let down: Vec<f32> = from.iter().zip(&*to).map(|(a, b)| b[1] - a[1]).collect();
+    // The lowest within reach, then the mean of those: at every point one
+    // that is no higher than its own.
+    let near = |i: usize, v: &[f32]| -> Vec<f32> {
+        let reach = |k: &usize| (along[*k] - along[i]).abs() <= EVEN_M + 1e-3;
+        (0..v.len()).filter(reach).map(|k| v[k]).collect()
+    };
+    let low: Vec<f32> = (0..down.len())
+        .map(|i| near(i, &down).into_iter().fold(f32::INFINITY, f32::min))
+        .collect();
+    for (i, p) in to.iter_mut().enumerate() {
+        let v = near(i, &low);
+        let mean = v.iter().sum::<f32>() / v.len() as f32;
+        p[1] = from[i][1] + mean.max(down[i] - EVEN_DOWN_M).min(down[i]);
+    }
 }
 
 /// `b` with a thinner deck where a way passing under it would lack its
@@ -556,6 +622,7 @@ mod tests {
             }],
             arches: vec![],
             rails: None,
+            sides: Default::default(),
         }
     }
 
@@ -735,6 +802,73 @@ mod tests {
             let want = deck_y + crate::ROAD_SURFACE_LIFT_M - DECK_UNDER_SURFACE_M;
             assert!((top - want).abs() < 1e-3, "{p:?}: top {top}, want {want}");
         }
+    }
+
+    /// One point of a deck that has to go down takes the ones round it with
+    /// it: no wave in the railing (footbridges near Steg, 2026-12-29).
+    #[test]
+    fn a_deck_settles_without_a_wave() {
+        let from: Vec<[f32; 3]> = (0..41).map(|k| [0.5 * k as f32, 10.0, 0.0]).collect();
+        let mut to = from.clone();
+        to[20][1] -= 0.15;
+        let hard = to.clone();
+        evened(&from, &mut to);
+        let bend = |v: &[[f32; 3]]| {
+            let all = v
+                .windows(3)
+                .map(|w| (w[0][1] - 2.0 * w[1][1] + w[2][1]).abs());
+            all.fold(0.0, f32::max)
+        };
+        assert!(to.iter().zip(&hard).all(|(a, b)| a[1] <= b[1] + 1e-5));
+        assert!(bend(&to) < 0.25 * bend(&hard), "{}", bend(&to));
+        assert_eq!((to[0], to[40]), (from[0], from[40]));
+        // A deck that goes down as a whole stays as it was, and a deep place
+        // pulls nothing down by more than a hand's breadth.
+        let mut all: Vec<[f32; 3]> = from.iter().map(|p| [p[0], 9.2, p[2]]).collect();
+        evened(&from, &mut all);
+        assert!(all.iter().all(|p| (p[1] - 9.2).abs() < 1e-5));
+        let mut deep = from.clone();
+        deep[20][1] = 9.1;
+        evened(&from, &mut deep);
+        assert!((deep[19][1] - 10.0).abs() < EVEN_DOWN_M + 1e-4);
+    }
+
+    /// A square on a deck cuts the barrier in the strip beside another way
+    /// as it cuts the railings, and neither leaves a stub.
+    #[test]
+    fn a_surface_on_a_deck_cuts_the_barrier_beside_another_way() {
+        use ocw_world::bridges::{BridgeSides, StripBarrier};
+        let strip = |to: f32| Bridge {
+            sides: BridgeSides {
+                barriers: vec![StripBarrier {
+                    side: 1,
+                    railing: Railing::Rail,
+                    pts: vec![[0.0, 3.2], [to, 3.2]],
+                }],
+                reach: Default::default(),
+            },
+            ..bridge(BridgeMaterial::Concrete)
+        };
+        // A surface over the whole deck's width from 18 to 30 m.
+        let mut surfaces = crate::carriageways::Carriageways::default();
+        let row = |x: f32| [-5.0, 5.0].map(|z| bevy::math::Vec3::new(x, 10.0, z));
+        surfaces.add_edges(&[row(18.0), row(24.0), row(30.0)], 0);
+        let s = settled_deck(&strip(40.0), &surfaces, &[]).expect("settled");
+        let runs = |side: usize| -> Vec<[f32; 2]> {
+            let b = s.barriers(side);
+            b.iter().map(|r| [r.from_m(), r.to_m()]).collect()
+        };
+        for side in 0..2 {
+            let [a, b] = runs(side)[..] else {
+                panic!("{side}: {:?}", runs(side));
+            };
+            assert!(a[0] == 0.0 && (17.0..18.01).contains(&a[1]), "{a:?}");
+            assert!((29.99..31.0).contains(&b[0]) && b[1] == 40.0, "{b:?}");
+        }
+        assert_eq!(s.barriers(1)[0].railing, Railing::Rail);
+        // What is left of a barrier ending 1.5 m behind it is none.
+        let s = settled_deck(&strip(31.7), &surfaces, &[]).expect("settled");
+        assert_eq!(s.barriers(1).len(), 1);
     }
 
     const PAINT: [f32; 3] = [0.1, 0.2, 0.15];

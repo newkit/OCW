@@ -11,11 +11,13 @@
 //! The state lives behind a mutex so the `fetch()` futures can answer into
 //! it; [`Inner`] is plain Rust and tested natively.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use crate::workshop::{ActAnswer, WorkshopHost, WorkshopUpdate};
 use bevy::prelude::*;
 use ocw_account_api::offline::{self, OfflineQueue, Synced};
+use ocw_account_api::once::{NO_ANSWER, Once, Sent};
 use ocw_account_api::rider::RiderDoc;
 use ocw_account_api::rides::{RideAnswer, RideSummary};
 use ocw_account_api::workshop::{Action, ActionAnswer, WorkshopState};
@@ -48,6 +50,8 @@ pub struct Inner {
     pub generation: u64,
     /// A `GET /workshop` is on its way.
     pub syncing: bool,
+    /// A signed-in session, even after returning to the same account.
+    epoch: u64,
     /// When the last sync was tried (page time, s).
     pub last_try_s: f64,
     /// Ride summaries waiting for the backend (kept in `localStorage`).
@@ -62,12 +66,25 @@ pub struct Inner {
     pub rider_busy: bool,
     /// A rider not sent yet (offline).
     pub rider_put: Option<RiderDoc>,
+    /// The workshop's actions in the order pressed: the first is on its way
+    /// or waits to go out again (4T).
+    pub acts: VecDeque<Sent>,
+    /// The first of them is on its way.
+    pub acting: bool,
+    /// Its answer got lost: it goes out again in so many seconds, …
+    pub act_in: Option<f64>,
+    /// … then (the page's clock).
+    act_due_s: f64,
+    /// The keys of the actions nobody answered.
+    once: Once,
+    /// An answer may be older than the garage: read it again.
+    resync: bool,
     /// Natively (the tests): the actions the page would have sent.
     #[doc(hidden)]
     pub sent: Vec<Action>,
-    /// Natively: `Some` holds the answers back; the ids sent meanwhile.
+    /// Their keys.
     #[doc(hidden)]
-    pub held: Option<Vec<u64>>,
+    pub keys: Vec<String>,
 }
 
 impl Inner {
@@ -81,6 +98,7 @@ impl Inner {
             said: warnings,
             last_try_s: f64::NEG_INFINITY,
             generation: self.generation + 1,
+            epoch: self.epoch + 1,
             ..Self::default()
         };
     }
@@ -89,6 +107,7 @@ impl Inner {
     pub fn close(&mut self) {
         *self = Self {
             generation: self.generation + 1,
+            epoch: self.epoch + 1,
             ..Self::default()
         };
     }
@@ -103,9 +122,11 @@ impl Inner {
             synced_at: now_unix_s,
         };
         let json = s.to_json();
+        self.once.synced(&s.state.garage);
         self.synced = Some(s);
         self.online = true;
         self.syncing = false;
+        self.resync = false;
         self.generation += 1;
         Some(json)
     }
@@ -113,10 +134,80 @@ impl Inner {
     /// A call got no answer (`offline`) or was refused.
     pub fn failed(&mut self, offline: bool) {
         self.syncing = false;
+        self.resync = false;
         if offline {
             self.online = false;
         }
         self.generation += 1;
+    }
+
+    /// An action for the account: behind those before it, with its key.
+    pub fn press(&mut self, id: u64, action: Action, fresh_key: String) {
+        self.acts.push_back(self.once.send(id, action, fresh_key));
+    }
+
+    /// The action to send now, if one is due.
+    pub fn next_act(&mut self, now_s: f64) -> Option<Sent> {
+        if let Some(wait) = self.act_in.take() {
+            self.act_due_s = now_s + wait;
+        }
+        if self.acting || self.syncing || self.resync || self.uploading || now_s < self.act_due_s {
+            return None;
+        }
+        while let Some(s) = self.acts.front() {
+            // (One sent before goes out again whatever a sync said.)
+            if let Err(e) = offline::allowed(&s.action, self.online || s.lost > 0) {
+                let id = s.id;
+                self.acts.pop_front();
+                self.answered(id, Err((false, e)), 0);
+                continue;
+            }
+            self.acting = true;
+            return self.acts.front().cloned();
+        }
+        None
+    }
+
+    /// What became of the action sent for `account`: answered, refused
+    /// (`Err((false, why))`) or lost – then it goes out again with the same
+    /// key ([`ocw_account_api::once`]). The cache's new text.
+    pub fn acted(
+        &mut self,
+        account: &str,
+        key: &str,
+        result: Result<ActionAnswer, (bool, String)>,
+        now_unix_s: i64,
+    ) -> Option<String> {
+        // The rider can sign out and back into the same account while a
+        // request is on its way. A late reply cannot settle the next press.
+        if self.account.as_deref() != Some(account)
+            || !self.acting
+            || self.acts.front().is_none_or(|a| a.key != key)
+        {
+            return None;
+        }
+        self.acting = false;
+        let mut sent = self.acts.pop_front()?;
+        let result = match result {
+            Err((true, why)) => {
+                debug!("a workshop action without an answer: {why}");
+                let garage = self.synced.as_ref().map(|s| &s.state.garage);
+                if let Some(wait) = self.once.lost(&mut sent, garage) {
+                    self.acts.push_front(sent);
+                    self.act_in = Some(wait);
+                    return None;
+                }
+                // The garage says it, as soon as it can be read.
+                self.last_try_s = f64::NEG_INFINITY;
+                Err((true, NO_ANSWER.into()))
+            }
+            r => {
+                self.once.answered(&sent);
+                self.resync |= sent.replayed() && r.is_ok();
+                r
+            }
+        };
+        self.answered(sent.id, result, now_unix_s)
     }
 
     /// An action's answer: the garage and balance it left (the cache's
@@ -191,7 +282,7 @@ impl Inner {
 
     /// The next ride to upload (online, none on its way).
     pub fn next_ride(&mut self) -> Option<RideSummary> {
-        if !self.online || self.uploading {
+        if !self.online || self.uploading || self.syncing || !self.acts.is_empty() {
             return None;
         }
         let s = self.queue.pending.first().cloned()?;
@@ -249,12 +340,26 @@ impl Inner {
         }
     }
 
-    /// Whether a sync is due: none yet, or offline and a minute passed.
+    /// A garage read and an action must not race. Each can replace both
+    /// garage and balance. Repeated reads in the same frame are one read.
+    fn start_sync(&mut self, now_s: f64) -> Option<u64> {
+        if !self.sync_due(now_s) {
+            return None;
+        }
+        self.syncing = true;
+        self.last_try_s = now_s;
+        Some(self.epoch)
+    }
+
+    /// Whether a sync is due: after a replay, when asked, or offline and
+    /// a minute passed.
     pub fn sync_due(&self, now_s: f64) -> bool {
         self.account.is_some()
             && !self.syncing
-            && (self.synced.is_none() || !self.online)
-            && now_s - self.last_try_s >= RETRY_S
+            && !self.acting
+            && !self.uploading
+            && (self.resync
+                || (self.synced.is_none() || !self.online) && now_s - self.last_try_s >= RETRY_S)
     }
 }
 
@@ -286,6 +391,7 @@ fn signed_in(world: &World) -> bool {
     session(world).is_some()
 }
 
+#[cfg(target_arch = "wasm32")]
 fn now_unix_s() -> i64 {
     crate::browser::unix_now_s()
 }
@@ -319,8 +425,8 @@ pub fn host_for(local: bool, requires_account: bool) -> WorkshopHost {
         },
         send_action,
         sync_workshop: |w| {
-            if let (Some(ws), Some(s)) = (w.get_resource::<WebWorkshop>(), session(w)) {
-                sync(ws.clone(), s);
+            if let Some(ws) = w.get_resource::<WebWorkshop>() {
+                ws.lock().resync = true;
             }
         },
         ..WorkshopHost::default()
@@ -332,13 +438,37 @@ fn send_action(world: &World, id: u64, action: Action) -> bool {
     let (Some(ws), Some(s)) = (world.get_resource::<WebWorkshop>(), session(world)) else {
         return false;
     };
-    let online = ws.lock().online;
-    if let Err(e) = offline::allowed(&action, online) {
-        ws.lock().answered(id, Err((false, e)), now_unix_s());
-        return true;
+    {
+        let mut i = ws.lock();
+        if i.account.as_deref() != Some(&s.2) {
+            return false;
+        }
+        i.press(id, action, new_key());
     }
-    act(ws.clone(), s, id, action);
+    send_next(world, ws, &s);
     true
+}
+
+/// Sends the workshop's next action, if one is due.
+fn send_next(world: &World, ws: &WebWorkshop, s: &(String, String, String)) {
+    let next = {
+        let mut i = ws.lock();
+        // (Signed in this very frame: the page has not followed yet.)
+        if i.account.as_deref() != Some(s.2.as_str()) {
+            return;
+        }
+        i.next_act(page_s(world))
+    };
+    if let Some(sent) = next {
+        act(ws.clone(), s.clone(), sent);
+    }
+}
+
+/// The page's clock (s).
+fn page_s(world: &World) -> f64 {
+    world
+        .get_resource::<Time<Real>>()
+        .map_or(0.0, |t| t.elapsed_secs_f64())
 }
 
 /// Follows the sign-in: the account's cache at once, then the backend's;
@@ -347,9 +477,7 @@ pub fn follow(world: &mut World) {
     let Some(ws) = world.get_resource::<WebWorkshop>().cloned() else {
         return;
     };
-    let now = world
-        .get_resource::<Time<Real>>()
-        .map_or(0.0, |t| t.elapsed_secs_f64());
+    let now = page_s(world);
     let s = session(world);
     let mut inner = ws.lock();
     match &s {
@@ -362,18 +490,14 @@ pub fn follow(world: &mut World) {
         _ => {}
     }
     let said = std::mem::take(&mut inner.said);
-    let mut sync_now = false;
-    if s.is_some() && inner.sync_due(now) {
-        inner.syncing = true;
-        inner.last_try_s = now;
-        sync_now = true;
-    }
+    let sync_now = inner.start_sync(now);
     let ride = s.as_ref().and_then(|_| inner.next_ride());
     let rider = s.as_ref().and_then(|_| inner.rider_due());
     drop(inner);
     if let Some(s) = s {
-        if sync_now {
-            sync(ws.clone(), s.clone());
+        send_next(world, &ws, &s);
+        if let Some(epoch) = sync_now {
+            sync(ws.clone(), s.clone(), epoch);
         }
         match rider {
             Some(Some(doc)) => put_rider(ws.clone(), s.clone(), doc),
@@ -505,6 +629,11 @@ fn keep(key: &str, text: &str) {
 }
 
 #[cfg(target_arch = "wasm32")]
+fn new_key() -> String {
+    super::account::random_key()
+}
+
+#[cfg(target_arch = "wasm32")]
 fn ride_suffix() -> String {
     super::account::random_key()[..12].to_string()
 }
@@ -607,18 +736,22 @@ fn upload(ws: WebWorkshop, (issuer, token, account): (String, String, String), r
 }
 
 #[cfg(target_arch = "wasm32")]
-fn sync(ws: WebWorkshop, (issuer, token, account): (String, String, String)) {
+fn sync(ws: WebWorkshop, (issuer, token, account): (String, String, String), epoch: u64) {
     wasm_bindgen_futures::spawn_local(async move {
         let r = super::account::call_json("GET", &format!("{issuer}/workshop"), None, &token, None)
             .await;
         let mut inner = ws.lock();
+        if inner.epoch != epoch {
+            return;
+        }
         match r {
             Ok((200, body)) => match serde_json::from_str::<WorkshopState>(&body) {
-                Ok(state) => {
+                Ok(state) if state.account == account => {
                     if let Some(text) = inner.synced_ok(state, now_unix_s()) {
                         keep(&cache_key(&account), &text);
                     }
                 }
+                Ok(_) => inner.failed(true),
                 Err(e) => {
                     warn!("workshop: {e}");
                     inner.failed(true);
@@ -631,33 +764,34 @@ fn sync(ws: WebWorkshop, (issuer, token, account): (String, String, String)) {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn act(
-    ws: WebWorkshop,
-    (issuer, token, account): (String, String, String),
-    id: u64,
-    action: Action,
-) {
+fn act(ws: WebWorkshop, (issuer, token, account): (String, String, String), sent: Sent) {
     wasm_bindgen_futures::spawn_local(async move {
-        let key = super::account::random_key();
-        let body = serde_json::to_string(&action).unwrap_or_default();
-        let url = format!("{issuer}{}", action.endpoint().path());
-        let r = super::account::call_json("POST", &url, Some(&body), &token, Some(&key)).await;
-        let result = match r {
-            Ok((200, body)) => {
-                serde_json::from_str::<ActionAnswer>(&body).map_err(|e| (true, e.to_string()))
-            }
-            Ok((s, body)) => Err((s >= 500 || s == 429, refusal(s, &body))),
-            Err(_) => Err((
-                true,
-                "the account server does not answer: the workshop is read-only until it does"
-                    .into(),
-            )),
-        };
+        let body = serde_json::to_string(&sent.action).unwrap_or_default();
+        let url = format!("{issuer}{}", sent.action.endpoint().path());
+        let r = super::account::call_json("POST", &url, Some(&body), &token, Some(&sent.key)).await;
+        let result = action_result(&sent, r);
         let mut inner = ws.lock();
-        if let Some(text) = inner.answered(id, result, now_unix_s()) {
+        if let Some(text) = inner.acted(&account, &sent.key, result, now_unix_s()) {
             keep(&cache_key(&account), &text);
         }
     });
+}
+
+/// A 401 on a retry says only that the session expired. The account
+/// could already have booked the first request.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn action_result(
+    sent: &Sent,
+    r: Result<(u16, String), String>,
+) -> Result<ActionAnswer, (bool, String)> {
+    match r {
+        Ok((200, body)) => serde_json::from_str(&body).map_err(|e| (true, e.to_string())),
+        Ok((s, body)) => Err((
+            s >= 500 || matches!(s, 408 | 429) || (s == 401 && sent.replayed()),
+            refusal(s, &body),
+        )),
+        Err(e) => Err((true, e)),
+    }
 }
 
 /// The backend's sentence for a refusal.
@@ -703,23 +837,23 @@ fn upload(ws: WebWorkshop, _: (String, String, String), r: RideSummary) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sync(ws: WebWorkshop, _: (String, String, String)) {
+fn sync(ws: WebWorkshop, _: (String, String, String), _: u64) {
     ws.lock().failed(true);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn act(ws: WebWorkshop, _: (String, String, String), id: u64, action: Action) {
-    let mut inner = ws.lock();
-    inner.sent.push(action);
-    if let Some(held) = &mut inner.held {
-        held.push(id);
-        return;
-    }
-    inner.answered(
-        id,
-        Err((true, "the account server needs the browser".into())),
-        now_unix_s(),
-    );
+fn new_key() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!("native-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// (It stays on its way: a test answers it with [`Inner::acted`].)
+#[cfg(not(target_arch = "wasm32"))]
+fn act(ws: WebWorkshop, _: (String, String, String), sent: Sent) {
+    let mut i = ws.lock();
+    i.sent.push(sent.action);
+    i.keys.push(sent.key);
 }
 
 #[cfg(test)]
@@ -735,6 +869,157 @@ mod tests {
             ledger: vec![],
             at: 5,
         }
+    }
+
+    fn done(hearts: i64) -> ActionAnswer {
+        ActionAnswer {
+            hearts,
+            garage: Garage::starter("Cleo Cadence"),
+            message: "Repaired".into(),
+            fitted: vec![],
+            item: None,
+            bike: None,
+            paid: 20,
+            refund: 0,
+        }
+    }
+
+    #[test]
+    fn an_expired_session_on_the_retry_does_not_settle_the_original_charge() {
+        let mut i = Inner::default();
+        i.open("acc-c", None, None);
+        i.synced_ok(state("acc-c", 100), 0);
+        let action = Action::Sell { item: 1 };
+        i.press(1, action.clone(), "original".into());
+        let first = i.next_act(0.0).unwrap();
+        let expired = |s: &Sent| action_result(s, Ok((401, String::new())));
+        assert!(!expired(&first).unwrap_err().0);
+        i.acted(
+            "acc-c",
+            &first.key,
+            Err((true, "connection lost".into())),
+            1,
+        );
+        for now in [2.0, 7.0] {
+            assert!(i.next_act(now).is_none());
+            let again = i.next_act(now + 4.0).unwrap();
+            assert_eq!(again.key, first.key);
+            assert_eq!(again.action, first.action);
+            i.acted("acc-c", &again.key, expired(&again), 2);
+        }
+        assert_eq!(i.answers[0].result, Err(NO_ANSWER.to_string()));
+        i.synced_ok(state("acc-c", 120), 3);
+        i.press(2, action.clone(), "other".into());
+        let manual = i.next_act(12.0).unwrap();
+        assert_eq!((manual.key.as_str(), manual.action), ("original", action));
+    }
+
+    #[test]
+    fn a_refresh_and_a_charge_never_overwrite_each_other() {
+        let mut i = Inner::default();
+        i.open("acc-c", None, None);
+        let epoch = i.start_sync(1.0).unwrap();
+        i.press(1, Action::Sell { item: 1 }, "sale".into());
+        assert!(i.next_act(1.0).is_none());
+        i.synced_ok(state("acc-c", 100), 1);
+        assert!(i.next_act(2.0).is_some());
+        i.resync = true;
+        assert!(i.start_sync(3.0).is_none());
+        i.acted("acc-c", "sale", Ok(done(120)), 4);
+        i.press(2, Action::Sell { item: 2 }, "second".into());
+        assert!(i.next_act(4.0).is_none());
+        assert_eq!(i.start_sync(4.0), Some(epoch));
+        assert!(i.next_act(5.0).is_none());
+        assert!(i.start_sync(5.0).is_none());
+        i.synced_ok(state("acc-c", 125), 6);
+        assert_eq!(i.next_act(6.0).unwrap().key, "second");
+        i.acted("acc-c", "second", Ok(done(145)), 7);
+        assert_eq!(i.synced.as_ref().unwrap().state.hearts, 145);
+        i.close();
+        i.open("acc-c", None, None);
+        assert_ne!(i.start_sync(7.0).unwrap(), epoch);
+    }
+
+    #[test]
+    fn a_late_reply_after_signing_back_in_does_not_settle_a_new_press() {
+        let mut i = Inner::default();
+        for key in ["old", "new"] {
+            i.open("acc-c", None, None);
+            i.synced_ok(state("acc-c", 100), 1);
+            i.press(1, Action::Sell { item: 1 }, key.into());
+            assert_eq!(i.next_act(0.0).unwrap().key, key);
+            if key == "old" {
+                i.close();
+            }
+        }
+        assert!(i.acted("acc-c", "old", Ok(done(1)), 4).is_none());
+        assert!(i.acting && i.answers.is_empty());
+        assert_eq!(i.synced.as_ref().unwrap().state.hearts, 100);
+        assert!(i.acted("acc-c", "new", Ok(done(120)), 5).is_some());
+        assert_eq!(i.synced.as_ref().unwrap().state.hearts, 120);
+        assert_eq!(i.answers.len(), 1);
+    }
+
+    /// One press, one payment (4T): a lost answer is asked for with the same
+    /// key, first by the page, then by the rider's next press; the actions
+    /// behind it wait; another account never sends them.
+    #[test]
+    fn an_action_whose_answer_got_lost_keeps_its_key() {
+        let lost = || Err((true, "down".to_string()));
+        let mut i = Inner::default();
+        i.open("acc-c", None, None);
+        i.synced_ok(state("acc-c", 100), 1);
+        let repair = Action::Repair {
+            bike: "road".into(),
+            part: None,
+        };
+        i.press(1, repair.clone(), "k1".into());
+        i.press(2, Action::Sell { item: 1 }, "k2".into());
+        assert_eq!(i.next_act(0.0).unwrap().key, "k1");
+        assert!(i.next_act(9.0).is_none(), "one at a time");
+        i.acted("acc-c", "k1", lost(), 2);
+        assert!(i.online && i.answers.is_empty(), "nobody knows yet");
+        assert!(i.next_act(10.0).is_none() && i.next_act(10.9).is_none());
+        assert_eq!(i.next_act(11.1).unwrap().key, "k1", "again, the same");
+        i.acted("acc-c", "k1", lost(), 3);
+        assert!(i.next_act(12.0).is_none());
+        assert_eq!(i.next_act(16.1).unwrap().key, "k1");
+        i.acted("acc-c", "k1", lost(), 4);
+        // Given up: said so, the garage read as soon as possible.
+        assert!(!i.online && i.sync_due(17.0));
+        assert_eq!(i.answers[0].result, Err(NO_ANSWER.to_string()));
+        // The sale behind it is not sent now.
+        assert!(i.next_act(17.0).is_none());
+        assert!(
+            i.answers[1]
+                .result
+                .as_ref()
+                .unwrap_err()
+                .contains("offline")
+        );
+        // A change elsewhere cannot settle this repair.
+        let mut change = state("acc-c", 100);
+        change.garage.rider = "Ada".into();
+        i.synced_ok(change, 5);
+        i.press(3, repair.clone(), "k3".into());
+        assert_eq!(i.next_act(20.0).unwrap().key, "k1");
+        i.acted("acc-c", "k1", Ok(done(80)), 6);
+        assert_eq!(i.synced.as_ref().unwrap().state.hearts, 80);
+        // The reply can be older than another device's changes.
+        assert!(i.sync_due(21.0));
+        i.synced_ok(state("acc-c", 80), 7);
+        // Damaged again another day: a new repair, a new key.
+        i.press(4, repair.clone(), "k4".into());
+        assert_eq!(i.next_act(30.0).unwrap().key, "k4");
+        // Another account signs in: nothing goes out again, a late answer
+        // is not its.
+        i.open("acc-d", None, None);
+        i.synced_ok(state("acc-d", 7), 7);
+        assert!(i.next_act(99.0).is_none());
+        i.press(5, repair, "k5".into());
+        assert_eq!(i.next_act(99.0).unwrap().key, "k5");
+        assert!(i.acted("acc-c", "k4", Ok(done(1)), 8).is_none());
+        assert_eq!(i.synced.as_ref().unwrap().state.hearts, 7);
     }
 
     /// The page's side of Q20 (a): the cache first, the backend's answer

@@ -697,7 +697,7 @@ impl Plugin for MenuPlugin {
 pub(crate) const TITLE_VH: f32 = 6.0;
 pub(crate) const ITEM_VH: f32 = 4.2;
 pub(crate) const TEXT_VH: f32 = 3.2;
-pub(crate) const HINT_VH: f32 = 3.0;
+pub const HINT_VH: f32 = 3.0;
 /// The emphasised lines (a fingerprint: monospaced, larger than the text).
 const EMPHASIS_VH: f32 = 4.0;
 /// The loading strip's bar and the room under the strip.
@@ -876,13 +876,31 @@ fn panel_content_vh(panel_vh: f32, aspect: f32) -> f32 {
 /// The width of the side panel (vh): about a third of a 16:9 window.
 pub const SIDE_PANEL_WIDTH_VH: f32 = 72.0;
 
+/// The width of the side panel (vh of the layout, [`menu_fit`]): in a
+/// narrow window (a phone upright) nothing has room beside it, so it is as
+/// wide as every page and lies at the lower edge, under what it is about.
+fn side_panel_vh(aspect: f32) -> f32 {
+    if aspect > MENU_MIN_ASPECT {
+        SIDE_PANEL_WIDTH_VH
+    } else {
+        PANEL_WIDTH_VH
+    }
+}
+
+/// The content width (vh of the layout) of the side panel in a window of
+/// `aspect`.
+pub fn side_content_width_vh(aspect: f32) -> f32 {
+    let aspect = menu_fit(aspect).0;
+    panel_content_vh(side_panel_vh(aspect), aspect)
+}
+
 /// The width of `view`'s panel (vh): a grid's is wider, the side panel
 /// narrower.
-fn view_panel_vh(view: &MenuView) -> f32 {
+fn view_panel_vh(view: &MenuView, aspect: f32) -> f32 {
     if view.list.is_some() {
         ROOM_LIST_WIDTH_VH
     } else if view.side {
-        SIDE_PANEL_WIDTH_VH
+        side_panel_vh(aspect)
     } else if view.grid.is_some() || view.calendar.is_some() || view.wide {
         GRID_PANEL_WIDTH_VH
     } else {
@@ -892,7 +910,7 @@ fn view_panel_vh(view: &MenuView) -> f32 {
 
 /// The content width of `view`'s panel (a grid's is wider).
 fn view_content_vh(view: &MenuView, aspect: f32) -> f32 {
-    panel_content_vh(view_panel_vh(view), aspect)
+    panel_content_vh(view_panel_vh(view, aspect), aspect)
 }
 
 /// Width of a grid cell (% of the grid's width, its border included).
@@ -1881,7 +1899,7 @@ fn spawn_grid(
             ));
             let (picture, label) = cell_parts(grid, cell);
             let thumb = match (cell.thumb.as_ref(), thumbs.as_mut()) {
-                (Some(k), Some(t)) => Some((k.aspect(), t.image(k, images))),
+                (Some(k), Some(t)) => Some(t.picture(k, images)),
                 _ => None,
             };
             node.with_children(|c| {
@@ -1899,14 +1917,9 @@ fn spawn_grid(
                     height: vh(GRID_ICON_VH),
                     ..default()
                 });
-                if let Some((aspect, img)) = thumb {
-                    // The rendering (square for the character's tiles),
-                    // on a dark ground until it has been drawn.
-                    icon.insert((
-                        ImageNode::new(img),
-                        BackgroundColor(Color::srgb(0.16, 0.16, 0.17)),
-                    ));
-                    let (w, h) = thumb_picture_vh(aspect);
+                if let Some(rendering) = thumb {
+                    icon.insert(rendering);
+                    let (w, h) = thumb_picture_vh(crate::thumbs::THUMB_ASPECT);
                     icon.entry::<Node>().and_modify(move |mut n| {
                         n.width = vh(w);
                         n.height = vh(h);
@@ -2319,9 +2332,16 @@ fn draw_menu(
             n.max_height = max_h;
         }
     }
+    let side = view.side && scale >= 1.0;
+    let low = view.side && !side;
+    // (Scaled about its middle: moved down by the half of what it lost.)
+    let down = percent(if low { 50.0 * (1.0 - scale) } else { 0.0 });
     for mut t in &mut panel_fit {
         if t.scale != Vec2::splat(scale) {
             t.scale = Vec2::splat(scale);
+        }
+        if t.translation.y != down {
+            t.translation.y = down;
         }
     }
     // Rows of a new page appear a frame after they were spawned: style them
@@ -2343,7 +2363,7 @@ fn draw_menu(
     // The side panel (the character editor): docked left, the scene
     // beside it free.
     // World → Regions: docked right, the globe left of it.
-    let justify = if view.side || view.list.is_some() {
+    let justify = if side || view.list.is_some() {
         JustifyContent::FlexStart
     } else if view.dock_right {
         JustifyContent::FlexEnd
@@ -2357,7 +2377,7 @@ fn draw_menu(
     }
     if node.justify_content != justify {
         node.justify_content = justify;
-        node.padding = if view.side || view.list.is_some() {
+        node.padding = if side || view.list.is_some() {
             UiRect::left(vh(LIST_LEFT_VH))
         } else if view.dock_right {
             UiRect::right(vh(DOCK_MARGIN_VH))
@@ -2365,12 +2385,12 @@ fn draw_menu(
             UiRect::ZERO
         };
     }
-    let align = if view.strip.is_some() {
+    let align = if view.strip.is_some() || low {
         AlignItems::FlexEnd
     } else {
         AlignItems::Center
     };
-    let bottom = if view.strip.is_some() {
+    let bottom = if view.strip.is_some() || low {
         vh(STRIP_MARGIN_VH)
     } else {
         Val::ZERO
@@ -2436,7 +2456,7 @@ fn draw_menu(
             }
         }
         if let Ok(mut p) = panel.single_mut() {
-            p.width = vh(view_panel_vh(&view));
+            p.width = vh(view_panel_vh(&view, aspect));
             p.padding = UiRect::axes(
                 vh(if view.list.is_some() {
                     LIST_PANEL_PAD_VH
@@ -3581,6 +3601,65 @@ mod tests {
         assert_eq!((align, bottom), (AlignItems::Center, Val::ZERO));
         assert!(veil > 0.4);
         assert_eq!((title, bar), (Display::Flex, Display::None));
+    }
+
+    /// The panel beside the rider (*Name, height, weight*): at the left of
+    /// a wide window; on an upright phone, where it ran out of the screen,
+    /// as wide as the window and at its lower edge.
+    #[test]
+    fn the_side_panel_stays_in_an_upright_window() {
+        for (w, h, wide) in [
+            (1280, 720, true),
+            (844, 390, true),
+            (390, 844, false),
+            (360, 640, false),
+        ] {
+            let mut app = App::new();
+            app.add_plugins((
+                MinimalPlugins,
+                bevy::asset::AssetPlugin::default(),
+                MenuPlugin,
+            ));
+            app.init_asset::<Image>();
+            app.world_mut().spawn((
+                Window {
+                    resolution: bevy::window::WindowResolution::new(w, h),
+                    ..default()
+                },
+                bevy::window::PrimaryWindow,
+            ));
+            app.update();
+            *app.world_mut().resource_mut::<MenuView>() = MenuView {
+                side: true,
+                ..page(&["Short."], 4)
+            };
+            app.update();
+            app.update();
+            let world = app.world_mut();
+            let root = (world.query_filtered::<&Node, With<MenuRoot>>())
+                .single(world)
+                .unwrap()
+                .clone();
+            let (panel, fit) = (world.query_filtered::<(&Node, &UiTransform), With<MenuPanel>>())
+                .single(world)
+                .unwrap();
+            let (aspect, scale) = menu_fit(w as f32 / h as f32);
+            assert_eq!(fit.scale, Vec2::splat(scale), "{w}x{h}");
+            if wide {
+                assert_eq!(root.justify_content, JustifyContent::FlexStart);
+                assert_eq!(root.align_items, AlignItems::Center);
+                assert_eq!(panel.width, vh(SIDE_PANEL_WIDTH_VH));
+                assert_eq!(fit.translation.y, percent(0.0));
+                continue;
+            }
+            assert_eq!(aspect, MENU_MIN_ASPECT);
+            // In the middle and scaled about it: 94 % of the window's width.
+            assert_eq!(root.justify_content, JustifyContent::Center);
+            assert_eq!(root.padding.left, Val::ZERO);
+            assert_eq!(panel.width, vh(PANEL_WIDTH_VH));
+            assert_eq!(root.align_items, AlignItems::FlexEnd);
+            assert_eq!(fit.translation.y, percent(50.0 * (1.0 - scale)));
+        }
     }
 
     /// A ride's map (spec 14 Phase 7, 7A): beside the chart it takes no

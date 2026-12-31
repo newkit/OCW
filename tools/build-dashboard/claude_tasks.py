@@ -50,6 +50,7 @@ def _tmp_roots() -> list:
 TASK_GLOB = tuple(r + "/claude-*/*/*/tasks" for r in _tmp_roots())
 _FULL_ID = re.compile(r"^a[0-9a-f]{16}$")
 _BRANCH_ID = re.compile(r"(?:^|[-/])agent-(a[0-9a-f]{16})$")
+_WORKFLOW_ID = re.compile(r"wf_[0-9a-f]{8}-[0-9a-f]{3}-[0-9]+")
 
 
 # --------------------------------------------------------------------------
@@ -87,6 +88,15 @@ def normalize_event(e: dict):
         full, task = task, ""
     if full:
         short = full[:8]
+    elif _WORKFLOW_ID.fullmatch(task):  # swapped fields for a workflow reviewer
+        short, task = task, ""
+    else:
+        # The diary's first eight characters lose the reviewer's number.
+        # Use the workflow name for these abbreviations, including on wip/
+        # branches. Keep an explicitly supplied ordinary agent id.
+        name = branch.rpartition("/")[2]
+        if _WORKFLOW_ID.fullmatch(name) and short in ("", name[:8], branch[:8]):
+            short = name
     return {"key": short or branch, "id_short": short, "full_id": full, "task": task, "branch": branch,
             "event": ev, "t": t, "time": e.get("time"), "commits": str(e.get("commits") or ""),
             "note": str(e.get("note") or "")}
@@ -170,6 +180,8 @@ def task_files(pattern=TASK_GLOB) -> dict:
 def find_task_file(files: dict, full_id, id_short: str):
     if full_id and full_id in files:
         return files[full_id]
+    if _WORKFLOW_ID.fullmatch(id_short or ""):
+        return files.get(id_short)  # reviewer 1 must not match reviewer 10
     if id_short and len(id_short) >= 6:
         hits = [k for k in files if k.startswith(id_short)]
         if len(hits) == 1:

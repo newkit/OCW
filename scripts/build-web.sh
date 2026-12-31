@@ -53,6 +53,8 @@
 # environment replaces them, so the flag is added to it. Every release
 # build checks that cargo's module uses SIMD (scripts/wasm_features.py); the
 # page tells a browser without it that it is too old (ocw-gpu.js `simd`).
+# After optimisation, scripts/wasm_simd_calls.py protects the release
+# modules against incorrect SIMD inlining in WebKit (10G).
 #
 # Bevy chooses WebGPU or WebGL 2 when it is compiled (its shaders, limits
 # and bind group layouts differ), so there are two modules: the `webgpu` /
@@ -179,6 +181,11 @@ for gpu in $gpus; do
       --enable-simd ${WEB_KEEP_NAMES:+-g} -o "$out/${name}_bg.wasm" "$out/${name}_bg.wasm"
     echo "$gpu: wasm-opt $opt_passes $(( $(date +%s) - t2 )) s"
   fi
+  # Safari's compiler breaks callers of small SIMD functions (10G *Safari
+  # and small SIMD functions*); after wasm-opt, which removes the tails.
+  if [ "$profile" != dev ]; then
+    python3 -I scripts/wasm_simd_calls.py "$out/${name}_bg.wasm"
+  fi
   echo "$gpu: $(( $(date +%s) - t1 )) s"
   names+=("$name")
 done
@@ -237,6 +244,7 @@ mib() { case $1 in n/a) echo n/a ;; *) awk -v b="$1" 'BEGIN { printf "%.1f MiB",
   echo "profile: $profile${features:+ (features$features)}"
   [ -n "$wasm_opt" ] && echo "wasm-opt: $("$wasm_opt" --version) $opt_passes"
   echo "wasm features: +simd128 (Q10 (a); the page checks SIMD before it loads a module)"
+  [ "$profile" != dev ] && echo "small SIMD functions: padded (WebKit bug 316918, scripts/wasm_simd_calls.py)"
   for i in "${!names[@]}"; do
     name=${names[$i]}
     bin=$out/${name}_bg.wasm

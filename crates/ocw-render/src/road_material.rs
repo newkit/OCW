@@ -15,7 +15,7 @@
 //! overlays – as coverage filtered over each pixel's footprint, so they
 //! stay crisp near and turn into their mean grey far away instead of
 //! shimmering. **Wear:** tyre tracks, repaired patches and transverse
-//! cracks on asphalt, grass between the wheel ruts of tracks, all
+//! cracks on asphalt, grass between the ruts of gravel and dirt tracks, all
 //! deterministic per position. **Damage** (`ocw_world::road_wear`): by the
 //! strip's wear grade (class, surface, OSM `smoothness`) longitudinal and
 //! transverse cracks, sealed cracks, alligator areas, patches, worn paint

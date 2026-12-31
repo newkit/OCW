@@ -141,11 +141,6 @@ impl Plugin for MenuPlugin {
         if !app.is_plugin_added::<crate::join::JoinPlugin>() {
             app.add_plugins(crate::join::JoinPlugin);
         }
-        // Workshop → Character: the side panel's live rider (spec §14
-        // Phase 4, 4N *Visual editor*).
-        if !app.is_plugin_added::<crate::character::CharacterEditorPlugin>() {
-            app.add_plugins(crate::character::CharacterEditorPlugin);
-        }
         // World → Regions (spec 4.7.4 R-2).
         if !app.is_plugin_added::<crate::regions::RegionsPlugin>() {
             app.add_plugins(crate::regions::RegionsPlugin);
@@ -214,6 +209,7 @@ impl Plugin for MenuPlugin {
                                 "hr-scan",
                                 "hr-sensor",
                                 "riders",
+                                "own-rider",
                                 "camera",
                                 "navi",
                                 "echo-test",
@@ -241,6 +237,7 @@ impl Plugin for MenuPlugin {
                     let hr_at = world.get_resource::<DevicesMenu>().and_then(|d| {
                         ocw_client::menu::heart_rate::sensors(&d.0).get(hr_n).copied()
                     });
+                    let over = crate::workshop::panel_open(world);
                     let mut state = world.resource_mut::<MenuState>();
                     let open = state.menu.is_open();
                     let action = match m.get_one::<String>("action").map(String::as_str) {
@@ -272,6 +269,11 @@ impl Plugin for MenuPlugin {
                         // Navi → Riders in this ride (scenes: the Echo
                         // rider's row, spec 7 *Echo bot*).
                         Some("riders") => Action::OpenSub(sub::Page::RiderList),
+                        // The workshop's Rider tab → Name, height, weight:
+                        // Back leads to the workshop again (spec 14 Phase 4,
+                        // 4T).
+                        Some("own-rider") if over => Action::OverWorkshop(sub::Page::OwnRider),
+                        Some("own-rider") => Action::OpenSub(sub::Page::OwnRider),
                         // Settings → Controls → … → Bots (the bots' power
                         // range; scenes, tests).
                         Some("bots") => Action::OpenSub(sub::Page::Bots),
@@ -357,6 +359,8 @@ pub struct MenuState {
     repeat: NavRepeat,
     /// Actions from the console command `menu`, applied next frame.
     queued: Vec<Action>,
+    /// When the menu opened over the workshop ([`Menu::over_workshop`]).
+    over_since: Option<f64>,
 }
 
 impl MenuState {
@@ -460,6 +464,11 @@ pub fn sub_rows(world: &World, page: sub::Page) -> Vec<Row> {
             .get_resource::<RiderList>()
             .map(|l| l.menu_rows())
             .unwrap_or_default()
+    } else if page == sub::Page::OwnRider {
+        let r = crate::rider_commands::own_rider(world);
+        let none = Riders::default();
+        let riders = world.get_resource::<crate::profiles::RiderProfiles>();
+        sub::own_rider_rows(&r, riders.map_or(&none, |p| &p.riders))
     } else if page == sub::Page::Account {
         let empty = AccountMenu::default();
         let info = world.get_resource::<AccountMenu>().unwrap_or(&empty);
@@ -656,6 +665,9 @@ fn page_text(world: &World, page: Page) -> Vec<String> {
     if let Some(t) = crate::room::page_text(world, page) {
         return t;
     }
+    if page == Page::Sub(sub::Page::OwnRider) {
+        return crate::rider_commands::own_note(world).into_iter().collect();
+    }
     // The import's progress, error or report (spec 2.7).
     if page == Page::Sub(sub::Page::GpxPreview) {
         return world
@@ -821,7 +833,15 @@ pub(crate) fn menu_input(world: &mut World) {
     let moved = world
         .get_resource::<AccumulatedMouseMotion>()
         .is_some_and(|m| m.delta != Vec2::ZERO);
-    let pointer_events = std::mem::take(&mut world.resource_mut::<MenuPointer>().0);
+    let mut pointer_events = std::mem::take(&mut world.resource_mut::<MenuPointer>().0);
+    // Twice quickly on the workshop's row is one press: the second one does
+    // not land on the page that came in its place (spec 14 Phase 4, 4T).
+    if (world.resource::<MenuState>().over_since)
+        .is_some_and(|t| now - t < crate::workshop::DOUBLE_PRESS_S)
+    {
+        pressed.confirm = false;
+        pointer_events.retain(|e| matches!(e, MenuPointerEvent::Hover(_)));
+    }
     let calendar_open = matches!(
         world.resource::<MenuState>().menu.page(),
         Some(Page::Sub(sub::Page::Calendar(_)))
@@ -921,13 +941,19 @@ pub(crate) fn menu_input(world: &mut World) {
             console.queue(line);
         }
     }
+    {
+        let mut s = world.resource_mut::<MenuState>();
+        s.over_since = (s.menu.over_workshop()).then(|| s.over_since.unwrap_or(now));
+    }
     let now_open = world.resource::<MenuState>().menu.is_open();
     if now_open != open {
         if !now_open {
             world.resource_mut::<MenuState>().repeat.reset();
         }
         info!("menu {}", if now_open { "opened" } else { "closed" });
-        if let Some(mut c) = crate::client_mut(world) {
+        // (The workshop still there under it has the steering held.)
+        let held = !now_open && crate::workshop::panel_open(world);
+        if !held && let Some(mut c) = crate::client_mut(world) {
             if now_open {
                 c.hold_steering();
             } else {
@@ -1036,16 +1062,6 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                 ocw_client::menu::calendar::status(&c, calendar_info(world), menu.focus())
             }
             (Page::Sub(sub::Page::Bindings), _, _) => crate::bindings::status(world, None),
-            // The focused tile's name under pictures without names (4N).
-            (Page::Sub(sub::Page::CharacterPick(a)), _, _) => {
-                let hooks = world
-                    .get_resource::<MenuHooks>()
-                    .copied()
-                    .unwrap_or_default();
-                let rider = (hooks.riders)(world)
-                    .map_or_else(ocw_client::riders::Rider::default, Riders::active);
-                ocw_client::menu::character::status(a, &rider, menu.focus())
-            }
             _ => String::new(),
         },
         text: menu
@@ -1103,31 +1119,11 @@ pub fn view_of(world: &World, menu: &Menu) -> MenuView {
                 let clear = WeatherMenu::default();
                 Some(ocw_client::menu::weather::grid(weather.unwrap_or(&clear)))
             }
-            // The character editor's tiles (spec §14 Phase 4, 4N).
-            Page::Sub(sub::Page::CharacterPick(a)) => {
-                let hooks = world
-                    .get_resource::<MenuHooks>()
-                    .copied()
-                    .unwrap_or_default();
-                let rider = (hooks.riders)(world)
-                    .map_or_else(ocw_client::riders::Rider::default, Riders::active);
-                // The pictures show the rider's own kit colours and the
-                // kit it wears (spec §14 Phase 4, 4N).
-                let local = world
-                    .get_resource::<RideView>()
-                    .and_then(|v| v.riders.iter().find(|r| r.is_local));
-                let look = local.and_then(|r| r.look).unwrap_or_default();
-                let kit = local
-                    .map(|r| ocw_render::riders::kit_variants(&r.parts))
-                    .unwrap_or_default();
-                Some(ocw_client::menu::character::grid_for(
-                    a, &rider, &look, &kit,
-                ))
-            }
             _ => None,
         },
-        // The character editor: the panel at the side, the rider beside it.
-        side: matches!(page, Page::Sub(p) if ocw_client::menu::character::is_editor_page(p)),
+        // The rider's name, height and weight over the workshop: beside the
+        // rider, like the workshop's panel (4T).
+        side: menu.over_workshop() && page == Page::Sub(sub::Page::OwnRider),
         // The rider list's unicorns and damage dots (13E, 12F); the
         // warning dot on a binding in conflict (M9).
         marks: match (page, rider_list) {
@@ -1322,6 +1318,23 @@ mod tests {
         app
     }
 
+    /// The key hint of *Name, height, weight* beside the rider is one line
+    /// (it broke inside "Esc/B"), on a phone too.
+    #[test]
+    fn the_hint_beside_the_rider_is_one_line() {
+        use ocw_render::menu::{HINT_VH, side_content_width_vh, wrapped_lines};
+        let hint = ocw_client::menu::hint(Page::Sub(sub::Page::OwnRider), 1, 2);
+        for (w, h) in [
+            (1280.0, 720.0),
+            (1024.0, 768.0),
+            (844.0, 390.0),
+            (390.0, 844.0),
+        ] {
+            let room = side_content_width_vh(w / h);
+            assert_eq!(wrapped_lines(&hint, room, HINT_VH), 1, "{w} x {h}: {hint}");
+        }
+    }
+
     fn tap(app: &mut App, key: KeyCode) {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -1335,38 +1348,6 @@ mod tests {
 
     fn view(app: &App) -> MenuView {
         app.world().resource::<MenuView>().clone()
-    }
-
-    /// Workshop → Character (spec §14 Phase 4, 4N N10): the same pages and
-    /// rows in both apps (one model, B6), each change a `character` line.
-    #[test]
-    fn the_character_pages_are_the_same_in_both_apps() {
-        let desktop = app(Platform::Desktop);
-        let browser = app(Platform::Browser);
-        let workshop = sub_rows(browser.world(), sub::Page::Workshop);
-        // Its Character row opens the dressing room in both apps (4C
-        // *Dressing room*, v7.96: one place for the rider's look).
-        for world in [desktop.world(), browser.world()] {
-            assert!(
-                sub_rows(world, sub::Page::Workshop)
-                    .iter()
-                    .any(|r| r.confirm == Some(sub::Activate::Run(sub::DRESSING_ROOM_LINE.into()))),
-                "the Workshop page's Character row opens the dressing room"
-            );
-        }
-        let _ = workshop;
-        for page in std::iter::once(sub::Page::Character).chain(ocw_client::menu::character::PAGES)
-        {
-            let d = sub_rows(desktop.world(), page);
-            let b = sub_rows(browser.world(), page);
-            assert!(!d.is_empty(), "{page:?}");
-            assert_eq!(d, b, "{page:?}");
-            for r in &d {
-                for line in [&r.left, &r.right].into_iter().flatten() {
-                    assert!(line.starts_with("character "), "{page:?}: {line}");
-                }
-            }
-        }
     }
 
     /// Settings → Devices: the rows from the app's devices (spec 3.2.1

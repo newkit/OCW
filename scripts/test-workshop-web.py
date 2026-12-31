@@ -9,11 +9,13 @@ twice, muted and on loopback only:
   straight into the workshop with a made-up local rider; a second rider
   with another bike and look is added and chosen, the frame painted; the
   workshop, the garage wall, the dressing room and the jersey designer
-  are photographed; the small pictures, the rider and the bike are really
-  drawn and no shader failed; a part and a kit item are bought and the
-  jersey redesigned, a pair of cycling glasses bought – then the page is
-  loaded again and must show the same rider, balance, parts, kit and
-  jersey (the browser's storage);
+  are photographed; the way through the tabs, the list, a page and *Room*
+  goes by real clicks, on an upright phone and one on its side by real
+  taps (4T); the small pictures, the rider and the bike are
+  really drawn and no shader failed; a part and a kit item are bought and the jersey
+  redesigned, a pair of cycling glasses bought – then the page is loaded
+  again and must show the same rider, balance, parts, kit and jersey (the
+  browser's storage);
 - **signed in** at the fake accounts server (`crates/ocw-test-issuer`,
   started here with `cargo run -p ocw-test-issuer --example serve`;
   `auth=<issuer>`): `account signin google` goes through the issuer's
@@ -184,52 +186,186 @@ def main():
         shots.append(f)
         rows.append((os.path.basename(f), f"{caption} ({'WebGPU' if gpu == 'webgpu' else 'WebGL 2'})"))
 
-    # The open list's panel lies on the right, 40 % of the window wide.
-    panel = (0.58 * w, 0, 0.42 * w, h)
+    def finished_pictures(s):
+        pictures = s.get("pictures") or {}
+        return (pictures.get("cached", 0) > 0 and pictures.get("rendering") == 0
+                and pictures.get("queued") == 0 and bool(scene_check.cards(s.get("targets"))))
 
-    def gray(pg):
-        g = shot_check.decode_gray(pg.screenshot(type="jpeg", quality=92))
-        if not g:
-            raise RuntimeError("no decoder for the pictures here (Pillow or ffmpeg)")
-        return g
+    def check_pictures(pg, label):
+        s = wait(pg, finished_pictures, 120)
+        if finished_pictures(s):
+            # Wait out the 0.12 s fade, then measure the finished frame.
+            pg.wait_for_timeout(250)
+            s = state(pg)
+            gray = shot_check.decode_gray(pg.screenshot(type="jpeg", quality=92))
+        else:
+            gray = None
+        if not gray or not finished_pictures(s):
+            empty = ["unfinished", s.get("pictures")]
+        elif not scene_check.cards(s["targets"], gray[:2]):
+            empty = ["no card in sight"]
+        else:
+            empty = scene_check.empty_cards(gray, s["targets"])
+        check(label, not empty, empty)
+        return s.get("pictures") or {}
 
-    def pictures_drawn(pg, gpu, what):
-        """Every small picture of the open list shows something."""
-        end, empty = time.time() + 60, ["no picture"]
-        while time.time() < end:
-            t = state(pg).get("targets")
-            if scene_check.cards(t, panel):
-                empty = scene_check.empty_cards(gray(pg), t, panel)
-                if not empty:
-                    break
-            pg.wait_for_timeout(1000)
-        check(f"{gpu}: every small picture of the {what} shows something", not empty, empty)
+    def drawn(pg, gpu, look):
+        """The scene is really there: the small pictures, the rider and the
+        bike (scripts/workshop_scene_check.py)."""
+        def gray():
+            g = shot_check.decode_gray(pg.screenshot(type="jpeg", quality=92))
+            if not g:
+                raise RuntimeError("no decoder for the pictures here (Pillow or ffmpeg)")
+            return g
+        # Beside the panel (its right edge at 643 of 720 px height).
+        left = 660 * h / 720
+        free = (left, 60, w - left - 20, h - 80)
+        for page, lines_of in (("jersey", lambda c: f"kit.design --jersey {c} --pattern {look['kit']}"),
+                               ("frame", lambda c: f"workshop.paint {c}")):
+            console(pg, f"workshop.page {page}", 3000)
+            console(pg, lines_of("#FFFFFF"), 2500)
+            a_ = gray()
+            console(pg, lines_of("#101010"), 2500)
+            share = scene_check.changed(a_, gray(), free)
+            what = "rider" if page == "jersey" else "bike"
+            check(f"{gpu}: the {what} is drawn (another colour changes the picture)", share > 0.01,
+                  f"{share:.2%} of the free part")
+            console(pg, lines_of(look["jersey"] if page == "jersey" else look["paint"]), 2500)
+            check_pictures(pg, f"{gpu}: every small picture of the page {page} shows something")
+            shot(pg, gpu, f"page-{page}", f"The page {page} with the {what} beside it: {look['rider']}")
 
-    def scene_drawn(pg, gpu, what, line, own, free, least):
-        """The rider or the bike is really there: another colour (`line` with
-        it) changes at least the share `least` of the picture's part `free`;
-        `own` is the look's colour, put back."""
-        console(pg, line.format("#FFFFFF"), 2500)
-        white = gray(pg)
-        console(pg, line.format("#101010"), 2500)
-        share = scene_check.changed(white, gray(pg), free)
-        check(f"{gpu}: the {what} is drawn (another colour changes the picture)", share > least,
-              f"{share:.2%} of the free part")
-        console(pg, line.format(own), 2500)
+    def walk(pg, gpu, press, how):
+        """The tabs, a row's page and back, *Room* and back, by real presses
+        in the middle of what is on the screen (4T)."""
+        def go(name, pred, what):
+            t = (wait(pg, lambda s: name in (s.get("targets") or {}), 15).get("targets") or {}).get(name)
+            if t:
+                box = pg.locator("canvas").first.bounding_box()
+                press(box["x"] + t[0] + t[2] / 2, box["y"] + t[1] + t[3] / 2)
+            s = wait(pg, pred, 15)
+            ok = bool(t) and bool(s) and bool(pred(s))
+            check(f"{gpu} {how}: {what}", ok, f"{name} {t} → {s.get('view')} {(s.get('page') or {}).get('title')}")
+            pg.wait_for_timeout(1200)
+        title = lambda s: (s.get("page") or {}).get("title")
+        tab = lambda s: (s.get("page") or {}).get("tab")
+        go("tab:1", lambda s: tab(s) == "Clothes" and not title(s), "the tab Clothes")
+        go("row:1", lambda s: bool(title(s)), "a row opens its page")
+        go("back", lambda s: not title(s) and tab(s) == "Clothes", "Back is the list")
+        go("tab:2", lambda s: tab(s) == "Rider", "the tab Rider")
+        items = lambda s: (s.get("menu") or {}).get("items") or []
+        go("row:0", lambda s: [i.split(":")[0] for i in items(s)[:3]] == ["Name", "Height", "Weight"], "the rider's own page")
+        s = console(pg, "menu back", 1500)
+        check(f"{gpu} {how}: Back from it is the tab Rider",
+              not s["menu"]["open"] and tab(s) == "Rider" and not title(s), f"{s['menu']} {s.get('page')}")
+        go("tab:0", lambda s: tab(s) == "Bike", "the tab Bike")
+        go("room", lambda s: s.get("view") == "Overview", "Room")
+        go("back", lambda s: tab(s) == "Bike" and not title(s), "Back from the room is the list")
+
+    def twice(pg, gpu, how):
+        """Double taps (about 200 ms) on rows: the page opens, and the second
+        tap changes nothing on the rider."""
+        box = pg.locator("canvas").first.bounding_box()
+        tapped = 0
+        for tab, rows_ in (("clothes", (1, 2, 4)), ("rider", (0, 1, 2))):
+            for i in rows_:
+                before = console(pg, f"workshop.page {tab}", 1500)
+                targets = before.get("targets") or {}
+                t, foot = targets.get(f"row:{i}"), targets.get("ride")
+                if not t or (foot and t[1] + t[3] > foot[1]):
+                    continue  # below the list's foot on a phone on its side
+                tapped += 1
+                x, y = box["x"] + t[0] + t[2] / 2, box["y"] + t[1] + t[3] / 2
+                pg.touchscreen.tap(x, y)
+                pg.wait_for_timeout(150)
+                pg.touchscreen.tap(x, y)
+                pg.wait_for_timeout(1500)
+                s = state(pg)
+                opened = bool((s.get("page") or {}).get("title")) or s["menu"]["open"]
+                same = s["rider"] == before["rider"]
+                check(f"{gpu} {how}: a double tap on {tab} row {i} opens its page and changes nothing",
+                      opened and same, f"opened {opened}, unchanged {same}, {(s.get('page') or {}).get('title')}")
+                if s["menu"]["open"]:
+                    console(pg, "menu back", 800)
+        check(f"{gpu} {how}: rows were double-tapped", tapped >= 4, tapped)
+
+    def flip(pg, gpu):
+        """Leave choices before their cameras have finished (4T stage 5).
+        The last page still loads and a phone keeps its budget on either GPU."""
+        # A time trial bike has only one cockpit, so there is no Handlebar
+        # page. Still visit seven different pages before returning to Wheels.
+        bike = LOOKS[gpu]["bike"]
+        fourth = ("helmet", "Helmet & cap") if bike == "tt" else ("handlebar", "Handlebar")
+        pages = (("hair", "Hair"), ("wheels", "Wheels & tyres"), ("glasses", "Glasses"), fourth,
+                 ("saddle", "Saddle & pedals"), ("jersey", "Jersey"), ("gears", "Gears"), ("wheels", "Wheels & tyres"))
+        visits, kept = [], []
+        for page, _ in pages:
+            pg.evaluate("""async page => {
+                window.ocw.console("workshop.page " + page);
+                for (let i = 0; i < 3; ++i) await new Promise(r => requestAnimationFrame(r));
+            }""", page)
+            s = state(pg)
+            visits.append((s.get("page") or {}).get("title"))
+            kept.append((s.get("pictures") or {}).get("cached", 0))
+        check(f"{gpu} phone: seven choices visited quickly, back to wheels",
+              visits == [title for _, title in pages], visits)
+        rows = [name for name, _ in (s.get("page") or {}).get("list", [])]
+        check(f"{gpu} phone: Handlebar is on the road bike's list only ({bike})",
+              "Wheels & tyres" in rows and ("Handlebar" in rows) == (bike == "road"), rows)
+        pictures = check_pictures(pg, f"{gpu} phone: all wheels and tyres drawn after paging")
+        kept.append(pictures.get("cached", 0))
+        check(f"{gpu} phone: up to 48 pictures", pictures.get("limit") == 48 and 0 < max(kept) <= 48,
+              {"kept": kept, "limit": pictures.get("limit")})
+
+    def phone(browser, gpu, pw_, ph_, name):
+        """The same way on a phone's screen, by taps."""
+        look = LOOKS[gpu]
+        ctx = browser.new_context(viewport={"width": pw_, "height": ph_}, is_mobile=True, has_touch=True)
+        pg = ctx.new_page()
+        errors = []
+        pg.on("console", lambda m: lines.append(f"[{gpu} {name}] {m.type}: {m.text}"))
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(f"{root}?gpu={gpu}&auth=off")
+        wait(pg, lambda s: s.get("open") and s.get("view"))
+        console(pg, f'riders.add "{look["rider"]}" --bike {look["bike"]} --kit {look["kit"]}')
+        console(pg, f'riders.select "{look["rider"]}"', 1500)
+        console(pg, f"character --body {look['body']} --face {look['face']}")
+        console(pg, f"kit.design --jersey {look['jersey']} --pattern {look['kit']}")
+        console(pg, f"workshop.paint {look['paint']}", 1500)
+        console(pg, "workshop close", 1500)
+        console(pg, "menu close", 300)
+        console(pg, "workshop open", 2000)
+        walk(pg, gpu, lambda x, y: pg.touchscreen.tap(x, y), name)
+        twice(pg, gpu, name)
+        if pw_ < ph_:
+            flip(pg, gpu)
+        for line, what in (("workshop.page bike", "bike-list"), ("workshop.page clothes", "clothes-list"),
+                           ("workshop.page rider", "rider-list"), ("workshop.page wheels", "wheels"),
+                           ("workshop.page jersey", "jersey"), ("workshop room", "room")):
+            console(pg, line, 4000)
+            if what in ("jersey", "wheels"):
+                check_pictures(pg, f"{gpu} {name}: finished pictures on {what}")
+            shot(pg, gpu, f"{name}-{what}", f"{pw_}x{ph_}, {what}: {look['rider']}")
+        check(f"{gpu} {name}: no page errors", not errors, errors[:5])
+        ctx.close()
+
+    def phones(browser, gpu):
+        phone(browser, gpu, 390, 844, "phone")
+        phone(browser, gpu, 844, 390, "phone-side")
 
     def signed_out(browser, gpu):
         look = LOOKS[gpu]
         ctx, pg, errors, _ = session(browser, gpu, "signed out", "")
         pg.goto(f"{root}?gpu={gpu}&auth=off")
         s = wait(pg, lambda s: s.get("open") and s.get("view"))
-        check(f"{gpu}: opens straight into the workshop", s.get("open") and s.get("view") == "Overview",
+        check(f"{gpu}: opens straight into the workshop", s.get("open") and s.get("view") == "List(Bike)",
               {k: s.get(k) for k in ("view", "rider", "wallet")})
         first = (s.get("rider") or {}).get("name")
         check(f"{gpu}: a made-up local rider, the start hearts", first and s["wallet"]["balance"] == 1000
               and not s["wallet"]["account"], f"{first}: {s.get('wallet')}")
         # Another rider with another bike and look (riders apply at once here).
         console(pg, f'riders.add "{look["rider"]}" --bike {look["bike"]} --kit {look["kit"]}')
-        s = console(pg, f'riders.select "{look["rider"]}"', 1500)
+        console(pg, f'riders.select "{look["rider"]}"', 1500)
+        s = wait(pg, lambda s: s["rider"]["name"] == look["rider"], 20)
         check(f"{gpu}: a second rider chosen at once", (s.get("rider") or {}).get("name") == look["rider"],
               s.get("riders"))
         console(pg, f"character --body {look['body']} --face {look['face']}")
@@ -237,17 +373,10 @@ def main():
         console(pg, "workshop close", 1500)
         console(pg, "menu close", 300)
         console(pg, "workshop open", 2000)
-        console(pg, "workshop station 1", 2500)
-        shot(pg, gpu, "workshop", f"The workshop app opened into the workshop: {look['rider']}'s {look['bike']} bike on the stand, painted {look['paint']}")
+        walk(pg, gpu, lambda x, y: pg.mouse.click(x, y), "mouse")
+        shot(pg, gpu, "workshop", f"The workshop app opened into the workshop, the Bike list: {look['rider']}'s {look['bike']} bike on the stand, painted {look['paint']}")
         console(pg, "workshop station 2", 2500)
         shot(pg, gpu, "garage", f"The garage wall with {look['rider']}'s bikes")
-        console(pg, "workshop station 3", 3000)
-        scene_drawn(pg, gpu, "bike", "workshop.paint {}", look["paint"], (0, 60, w, h - 140), 0.01)
-        shot(pg, gpu, "stand", f"The stand close up: {look['rider']}'s {look['bike']} bike in {look['paint']}")
-        console(pg, "workshop select", 2500)
-        pictures_drawn(pg, gpu, "framesets")
-        shot(pg, gpu, "framesets", f"The stand's list of framesets with their small pictures: {look['rider']}")
-        console(pg, "workshop back", 1000)
         # A part and a kit item, and the jersey.
         s = state(pg)
         offers = s.get("offers") or {}
@@ -264,10 +393,7 @@ def main():
         shot(pg, gpu, "dressing-room", f"The dressing room: {look['rider']} at the mirror, body {look['body']}, face {look['face']}")
         console(pg, "workshop.dress torso jersey-designs", 3000)
         shot(pg, gpu, "jersey-designer", f"The jersey designer: {look['kit']} in {look['jersey']}")
-        pictures_drawn(pg, gpu, "jersey designs")
-        # (The part markers sway with the rider: 2 % without anybody there.)
-        scene_drawn(pg, gpu, "rider", "kit.design --jersey {} --pattern " + look["kit"], look["jersey"],
-                    (0, 60, panel[0], h - 140), 0.08)
+        drawn(pg, gpu, look)
         # The cycling glasses (4C): offered with their prices, bought for
         # hearts, worn from then on.
         console(pg, "workshop.dress face glasses", 3000)
@@ -307,7 +433,9 @@ def main():
         # Go Ride! hangs on the room's exit door (the user, 2026-12-07), not
         # in the top left corner where the account page's back button is; a
         # real click on it opens the ride app (`../`) in this tab.
-        console(pg, "workshop station 0", 3000)
+        t = state(pg).get("targets") or {}
+        check(f"{gpu}: the list has Go Ride! too", "ride" in t, sorted(t))
+        console(pg, "workshop room", 3000)
         g = wait(pg, lambda t: t.get("go_ride"), 20)
         at = g.get("go_ride")
         check(f"{gpu}: Go Ride! is on the door, not in the corner", bool(at) and (at[0] > 250 or at[1] > 150), at)
@@ -379,8 +507,8 @@ def main():
         console(pg, f"workshop.buy {offers.get('part')}", 300)
         s2 = wait(pg, lambda t: offers.get("part") in (t["wallet"].get("parts") or []) and not t.get("connecting"), 30)
         console(pg, f"workshop.paint {look['paint']}", 1500)
-        console(pg, "workshop station 3", 2500)
-        shot(pg, gpu, "signed-in-stand", f"Signed in as the made-up Ada Rider: the account's bike on the stand after a purchase")
+        console(pg, "workshop.page bike", 2500)
+        shot(pg, gpu, "signed-in-stand", f"Signed in as the made-up Ada Rider: the account's bike beside its list after a purchase")
         console(pg, f"kit.design --jersey {look['jersey']} --pattern stripes", 300)
         # The account's rider goes up after a short delay.
         end = time.time() + 30
@@ -401,6 +529,7 @@ def main():
               offers.get("part") not in local, f"{len(local)} bytes")
         console(pg, "workshop.dress character", 3000)
         shot(pg, gpu, "signed-in-mirror", "Signed in: the account's rider at the mirror with the new jersey")
+        left_early(pg, gpu, issuer_url)
         # Two pages of the same origin refresh at once (spec 9.1 *One
         # refresh at a time*): the issuer revokes the whole sign-in when a
         # rotated refresh token comes back, so both must stay signed in.
@@ -432,6 +561,52 @@ def main():
         check(f"{gpu}: signed in, no page errors", not errors, errors[:5])
         ctx.close()
 
+    def left_early(pg, gpu, issuer_url):
+        """A pair of glasses bought by clicks; the account does it, but its
+        answer never comes, and the page is left meanwhile. The request ends
+        by itself (20 s, `ocw_account_api::once::ANSWER_S`), the same one goes
+        out again, and the list says what was bought – paid once."""
+        def click(name):
+            t = (wait(pg, lambda s: name in (s.get("targets") or {}), 15).get("targets") or {}).get(name)
+            if t:
+                box = pg.locator("canvas").first.bounding_box()
+                pg.mouse.click(box["x"] + t[0] + t[2] / 2, box["y"] + t[1] + t[3] / 2)
+                pg.wait_for_timeout(800)
+            return bool(t)
+        above = lambda s: (s.get("page") or {}).get("above") or []
+        keys, held = [], []
+
+        def on(route):
+            if route.request.method != "POST":
+                return route.continue_()
+            keys.append(route.request.headers.get("idempotency-key"))
+            if len(keys) > 1:
+                return route.continue_()
+            route.fetch()  # (done by the account …)
+            held.append(route)  # (… and never answered)
+
+        path = lambda u: u.startswith(issuer_url) and u.endswith("/workshop/purchase")
+        console(pg, f"workshop.page glasses --choose {GLASSES[0]}", 2500)
+        had = account(issuer_url).get("hearts", 0)
+        pg.route(path, on)
+        start = time.time()
+        pressed = [click("buy"), click("yes"), click("back")]
+        s = wait(pg, lambda s: any("Waiting" in l for l in above(s)), 5)
+        check(f"{gpu}: a page left before the answer says that it waits",
+              all(pressed) and above(s) == ["Waiting for your account …"], f"{pressed} {s.get('page')}")
+        shot(pg, gpu, "left-early", "Signed in: the glasses' page left before the account has answered; the list says that it waits")
+        s = wait(pg, lambda s: any(l.startswith("Bought") for l in above(s)), 45)
+        took = time.time() - start
+        check(f"{gpu}: an answer that never comes is asked for again, then the list says what was bought",
+              any(l.startswith("Bought") for l in above(s)) and 18 < took < 40, f"after {took:.0f} s: {above(s)}")
+        shot(pg, gpu, "left-early-bought", "Signed in: the account has answered, the list says what was bought")
+        now = account(issuer_url)
+        check(f"{gpu}: paid once, by the same request twice",
+              len(keys) == 2 and keys[0] and keys[0] == keys[1] and had - now.get("hearts", 0) == GLASSES[1]
+              and s["wallet"]["balance"] == now.get("hearts"),
+              f"{len(keys)} requests, {had} → {now.get('hearts')}, page {s['wallet']['balance']}")
+        pg.unroute(path)
+
     web_browser = load("web_browser", "web_browser.py")
     exe = web_browser.find()
     try:
@@ -447,7 +622,7 @@ def main():
                 browser = mute_browser(pw.chromium.launch(executable_path=exe, args=[*args, *MUTE_FLAGS],
                                                           env=web_browser.browser_env()))
                 summary.setdefault("browser", browser.version)
-                for name, fn in (("signed out", signed_out), ("signed in", signed_in)):
+                for name, fn in (("signed out", signed_out), ("phones", phones), ("signed in", signed_in)):
                     if name == "signed in" and a.no_signin:
                         continue
                     try:

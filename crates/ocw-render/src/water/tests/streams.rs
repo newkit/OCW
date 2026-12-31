@@ -716,7 +716,12 @@ fn stream_joins_match_on_both_banks_and_in_the_middle() {
         .unwrap();
     assert_eq!(
         water.uvs[mid][1],
-        if banks { KIND_STREAM } else { KIND_RIVER }
+        // The middle of this short bed is five metres from either end.
+        if banks {
+            (KIND_STREAM + KIND_DRAPED) * 0.5
+        } else {
+            KIND_RIVER
+        }
     );
     assert_eq!(water.uvs_b.is_empty(), !currents_enabled());
 }
@@ -752,4 +757,83 @@ fn stream_ribbon_replaces_the_coarse_water_tint_without_a_bed() {
         assert_eq!(colours.as_ref().unwrap_or(&lu).classes[i], expected);
         assert_eq!(lu.classes[i], LandClass::Water);
     }
+}
+
+/// Between two beds close by the plain ribbon keeps the stream's clear
+/// colour with and without the builder marker (Ruggell, 2026-12-30).
+#[test]
+fn a_short_break_keeps_the_streams_colour() {
+    use ocw_world::water_detail::{Cell, Face, Surface, Vertex, WaterTile};
+    if !detail::banks_enabled() {
+        return;
+    }
+    // Spans of 5 m along z = 10: beds on 1 - 2 and 5 - 6, plain between
+    // them and beyond.
+    let points: Vec<_> = (0..10).map(|i| [i as f32 * 5., 3., 10., 2.]).collect();
+    let mut patch = WaterTile {
+        size_m: 50.,
+        replaced: [1, 2, 5, 6].map(|j| [0, j]).into(),
+        ..Default::default()
+    };
+    let mut faces = Vec::new();
+    for (from, to) in [(5., 15.), (25., 35.)] {
+        for x in [from, 0.5 * (from + to), to] {
+            let end = x == from || x == to;
+            let i = patch.vertices.len() as u32;
+            for z in [9., 10., 11.] {
+                patch.vertices.push(Vertex {
+                    bed: [x, 2.7, z],
+                    level: 3.,
+                    flow: if end { [0.; 2] } else { [0.5, 0.] },
+                    station_m: x,
+                    shore_m: 0.,
+                });
+            }
+            faces.push(Face {
+                indices: [i, i + 1, i + 2],
+                surface: Surface::Stream,
+            });
+        }
+    }
+    patch.cells.insert(
+        0,
+        Cell {
+            replace_area: false,
+            faces,
+        },
+    );
+    let pkg = package(vec![WaterLine {
+        width_m: 2.,
+        points,
+    }]);
+    let surface = |patch: &WaterTile| {
+        let w = draped_arrays(
+            &pkg,
+            TileKey { x: 0, z: 0 },
+            None,
+            &|_, _| Some(400.),
+            Some(patch),
+        );
+        let mut inside = false;
+        for &i in &w.indices {
+            let x = w.positions[i as usize][0];
+            inside |= (15.1..24.9).contains(&x);
+            assert_eq!(w.uvs[i as usize][1], KIND_DRAPED);
+        }
+        assert!(inside);
+        w
+    };
+    let old = surface(&patch);
+    assert!(!patch.ends().runs_on(15., 10.));
+    patch.run_on(15., 10., 1.);
+    patch.run_on(25., 10., 1.);
+    let new = surface(&patch);
+    assert_eq!(old.uvs, new.uvs);
+    assert_eq!(old.uvs_b, new.uvs_b);
+    assert_eq!(old.positions, new.positions);
+    assert_eq!(old.indices, new.indices);
+    assert!(patch.ends().runs_on(15., 10.));
+    let ends = patch.ends();
+    assert_eq!((ends.shows(15., 10.), ends.colour(15., 10.)), (0., 1.));
+    assert_eq!(ends.colour(5., 10.), 0.);
 }

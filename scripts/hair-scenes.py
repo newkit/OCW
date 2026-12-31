@@ -68,10 +68,10 @@ pick = false''')
     print(f'''
 [[scene]]
 name = "hair-{k}-bare"
-description = "Hair (4N): {n}, the helmet off in the character editor's face close-up - {text}"
+description = "Hair (4N): {n}, the helmet off on the workshop's page - {text}"
 args = ["--route", "hills", "--bots", "0"]
 riders = "{riders(n)}"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", "2.4=workshop.page hair"]
 shot = 9
 pick = false''')
 k, n, body, age, skin, hair, colour, helmet, text = R[2]
@@ -85,17 +85,17 @@ at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=ch
 shot = 12
 pick = false''')
 # Close-ups of the hairline: the forehead and the temple (helmet off in the
-# character editor, the camera nearer), and the temple and sideburn under
+# workshop, the camera nearer), and the temple and sideburn under
 # the helmet; light and dark skin, red, grey and black hair.
 for k, n, body, age, skin, hair, colour, helmet, text in [R[2], R[6], R[11], R[10]]:
     ch = character(body, age, skin, hair, colour)
     print(f'''
 [[scene]]
 name = "hair-line-{k}-forehead"
-description = "Hair (4N): the hairline at the forehead and the temple, {n} with the helmet off in the character editor, the camera 25 cm off - {text}"
+description = "Hair (4N): the hairline at the forehead and the temple, {n} with the helmet off in the workshop - {text}"
 args = ["--route", "hills", "--bots", "0"]
 riders = "{riders(n)}"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", "2.4=workshop.page hair"]
 shot = 9
 pick = false''')
     print(f'''
@@ -108,8 +108,8 @@ at = ["0.5=time 2026-06-21 15:00", "0.5=hud off", "0.5=hud.profile off", "1.5=ch
 shot = 9
 pick = false''')
 # The hairline with age (4N Q36 (c)): made-up riders bare-headed in the
-# character editor's hair page (the helmet off) at 30s / 50s / 70+ with
-# every hairline, from the front and a high three-quarter view, light and
+# workshop's hair page (the helmet off) at 30s / 50s / 70+ with
+# every hairline, light and
 # dark skin, dark, grey and red hair; one more where the age proposes it
 # for base body B; and the hair page itself with its Hairline row.
 H = [
@@ -120,46 +120,46 @@ H = [
     ("y60", "Yuri Gravel", "c", "60s", 2, "short", "#B3482A", "off", "base body C, 60s, fair skin, red short hair (kept its colour)"),
 ]
 LINES = [("full", "Full"), ("receding", "Receding"), ("thinning-crown", "Thinning crown"), ("both", "Both")]
-HV = [("front", 180, 10, "from the front", 0.62), ("top", 150, 50, "from a high three-quarter view", 0.7)]
-HAIR_PAGE = '"2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select"'
+HV = [("front", "from the front")]
+HAIR_PAGE = '"2.4=workshop.page hair"'
 print("""
 # The hairline with age (4N Q36 (c)): every hairline bare-headed in the
-# character editor, front and high three-quarter. Written by
+# workshop, from the front. Written by
 # scripts/hair-scenes.py.""")
 for k, n, body, age, skin, hair, colour, grey, text in H:
     for line, lname in LINES:
         ch = character(body, age, skin, hair, colour) + f" --greying {grey} --hairline {line}"
-        for v, yaw, pitch, vt, dist in HV:
+        for v, vt in HV:
             print(f'''
 [[scene]]
 name = "hairline-{k}-{line}-{v}"
-description = "Hairline (4N Q36): {n}, {lname}, bare-headed in the character editor, {vt} - {text}"
+description = "Hairline (4N Q36): {n}, {lname}, bare-headed in the workshop, {vt} - {text}"
 args = ["--route", "hills", "--bots", "0"]
 riders = "{riders(n)}"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", {HAIR_PAGE}, "5.5=camera.closeup face {yaw} {pitch} {dist}"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", {HAIR_PAGE}]
 shot = 10
 pick = false''')
 for k, n, body, age, skin, hair, colour, text in [
     ("zoe70", "Zoe Rouleur", "b", "70+", 12, "mid-length", "#3B2A20", "base body B, 70+, brown skin, grey mid-length hair"),
 ]:
     ch = character(body, age, skin, hair, colour) + " --hairline by-age"
-    for v, yaw, pitch, vt, dist in HV:
+    for v, vt in HV:
         print(f'''
 [[scene]]
 name = "hairline-{k}-by-age-{v}"
 description = "Hairline (4N Q36): {n}, the hairline the age proposes for body B at 70+ (thinning crown), {vt} - {text}"
 args = ["--route", "hills", "--bots", "0"]
 riders = "{riders(n)}"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", {HAIR_PAGE}, "5.5=camera.closeup face {yaw} {pitch} {dist}"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {ch}", {HAIR_PAGE}]
 shot = 10
 pick = false''')
 k, n, body, age, skin, hair, colour, grey, text = H[1]
 print(f'''
 [[scene]]
 name = "hairline-editor-page"
-description = "Hairline (4N Q36): the character editor's hair page with its Hairline row (by age: receding), {n} - {text}"
+description = "Hairline (4N Q36): the workshop's hair page with its Hairline row (by age: receding), {n} - {text}"
 args = ["--route", "hills", "--bots", "0"]
 riders = "{riders(n)}"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {character(body, age, skin, hair, colour)} --hairline by-age", {HAIR_PAGE}, "5.4=menu down", "5.8=menu down", "6.2=menu down"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character {character(body, age, skin, hair, colour)} --hairline by-age", {HAIR_PAGE}, "4=workshop.page hair --more"]
 shot = 9
 pick = false''')

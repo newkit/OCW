@@ -1064,6 +1064,11 @@ pub fn bits_in(ctx: &Ctx, rect: [f64; 4], p: &Params) -> Vec<Bit> {
                             if kind.patch() && dist - 1.2 * size < sh.width {
                                 continue;
                             }
+                            // Nor does a patch's rim lap over the water.
+                            let rim = if kind.patch() { 1.2 * size } else { 0.0 };
+                            if ctx.ground.wet(x, z, rim) {
+                                continue;
+                            }
                             let yaw = h01(qx, qz, seed(slot, 4)) * std::f32::consts::TAU;
                             let shade = h01(qx, qz, seed(slot, 5));
                             let (y, normal) = if on_edge {

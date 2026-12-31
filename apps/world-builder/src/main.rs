@@ -70,6 +70,7 @@ mod roads_cmd;
 mod roads_free_tests;
 mod roofs_cmd;
 mod route_index_cmd;
+mod steep_cmd;
 mod traffic_counts_cmd;
 mod walls_cmd;
 #[cfg(test)]
@@ -965,6 +966,30 @@ enum Cmd {
         /// … within this many metres.
         #[arg(long, default_value_t = 60.0)]
         radius: f64,
+    },
+    /// Every rideable way steeper than 30 % as it is ridden, with its
+    /// reason – the ground, a bridge or tunnel, a short street between two
+    /// junctions, a step in the drawn surface (spec 4.3 *Steep roads are
+    /// listed with their reason*) – as TSV. For a package or a region's
+    /// solved roads (`.ocwroads`).
+    SteepRoads {
+        #[arg(long)]
+        world: PathBuf,
+        /// New TSV file. An existing file is never overwritten.
+        #[arg(long)]
+        out: PathBuf,
+        /// Source GeoTIFF files or folders in descending priority.
+        #[arg(long, required_unless_present_any = ["hgt", "no_dem"])]
+        dem: Vec<PathBuf>,
+        /// SRTM fallback files (.hgt).
+        #[arg(long)]
+        hgt: Vec<PathBuf>,
+        /// Average the GeoTIFF grids to this cell size in metres.
+        #[arg(long, requires = "dem", value_name = "M")]
+        dem_cell: Option<f64>,
+        /// Run without source elevation data and leave terrain grade unknown.
+        #[arg(long, conflicts_with_all = ["dem", "hgt", "dem_cell"])]
+        no_dem: bool,
     },
     /// Diagnostics: the OSM areas (land use, water, buildings) that contain
     /// a point and the waterways near it, with their land class.
@@ -2917,12 +2942,9 @@ fn prepared_graph(
     clean: Option<&ocw_worldgen::bridges::WaterTest>,
     log: bool,
     mut patching: Option<&mut Patching>,
-) -> (
-    ocw_world::graph::RoadGraph,
-    ocw_worldgen::build::BuildStats,
-    Vec<ocw_worldgen::bridges::Span>,
-) {
+) -> Profiled {
     use ocw_worldgen::clean;
+    let mut portals = ocw_worldgen::junction_heights::SharedPortals::default();
     let (mut graph, stats) = stage("build graph", || {
         let out = build_road_graph_with(osm, region, |g| {
             if let Some(p) = patching.as_deref_mut() {
@@ -3143,6 +3165,7 @@ fn prepared_graph(
                     out.left_over_half,
                 );
             }
+            portals = jh::SharedPortals::from_pairs(&graph, &out.pairs);
             out.stats
         } else {
             stage(ss::STAGE, || {
@@ -3210,7 +3233,13 @@ fn prepared_graph(
         if log {
             stage("check: heights solved", quality_cmd::heights_solved);
         }
-        return (graph, stats, spans);
+        return Profiled {
+            graph,
+            stats,
+            spans,
+            portals,
+            context: None,
+        };
     }
     if let Some(water) = clean {
         let (tied, mouths, curves) = stage("tie ends, junction mouths, vertical curves", || {
@@ -3272,11 +3301,18 @@ fn prepared_graph(
         stage("patch: road heights", || p.on_profiles(&mut graph, proj));
         check("patch: road heights", &graph);
     }
-    (graph, stats, spans)
+    Profiled {
+        graph,
+        stats,
+        spans,
+        portals,
+        context: None,
+    }
 }
 
 /// A road graph and its cleaning results ([`profiled_graph`]).
 struct Profiled {
+    portals: ocw_worldgen::junction_heights::SharedPortals,
     graph: ocw_world::graph::RoadGraph,
     stats: ocw_worldgen::build::BuildStats,
     spans: Vec<ocw_worldgen::bridges::Span>,
@@ -3315,7 +3351,13 @@ fn profiled_graph(
     mut patching: Option<&mut Patching>,
 ) -> Profiled {
     let proj = region.projection();
-    let (mut graph, stats, spans) = stage("region graph", || {
+    let Profiled {
+        mut graph,
+        stats,
+        spans,
+        portals,
+        ..
+    } = stage("region graph", || {
         prepared_graph(
             osm,
             dem,
@@ -3327,7 +3369,7 @@ fn profiled_graph(
         )
     });
     let context = context.map(|c| {
-        let (g, _, cspans) = stage("context graph", || {
+        let Profiled { graph: g, spans: cspans, .. } = stage("context graph", || {
             prepared_graph(osm, dem, &c, &proj, clean, false, patching)
         });
         let kept = stage("transfer profiles", || {
@@ -3351,6 +3393,7 @@ fn profiled_graph(
         graph,
         stats,
         spans,
+        portals,
         context,
     }
 }
@@ -4043,6 +4086,7 @@ struct FromRoads {
 /// of a region (spec 4.7.3 Q7 (C)).
 fn junctions_of(
     graph: &ocw_world::graph::RoadGraph,
+    portals: &ocw_worldgen::junction_heights::SharedPortals,
     clean: bool,
     dress: &[Option<ocw_world::RoadDress>],
     report: &mut Vec<String>,
@@ -4052,7 +4096,13 @@ fn junctions_of(
     }));
     let (places, lines) = stage("places (JNCT layout 6)", || {
         let side = ocw_worldgen::road_places::side_dress(graph, dress);
-        ocw_worldgen::road_places::places_of_graph(graph, index.clone(), &side)
+        ocw_worldgen::road_places::places_with_portals(
+            graph,
+            index.clone(),
+            &side,
+            Some(ocw_world::junction::PASS_BLOCK_M),
+            portals,
+        )
     });
     report.extend(lines);
     if places.is_empty() {
@@ -4202,6 +4252,7 @@ fn solved_roads(
         graph,
         stats,
         spans,
+        portals,
         ..
     } = profiled;
     let dress = stage("road dress (edges)", || {
@@ -4210,7 +4261,7 @@ fn solved_roads(
         ocw_worldgen::dress::edge_dresses(&graph, &ways, &sidewalks).0
     });
     let mut report = Vec::new();
-    let index = junctions_of(&graph, clean, &dress, &mut report);
+    let index = junctions_of(&graph, &portals, clean, &dress, &mut report);
     let zone = package_time_zone(time_zone, region.origin()).unwrap_or_else(|e| {
         eprintln!("--time-zone: {e}");
         std::process::exit(2);
@@ -4442,6 +4493,7 @@ fn package(args: PackageArgs) {
                 graph,
                 stats,
                 spans,
+                portals: Default::default(),
                 context: None,
             }
         }
@@ -4911,7 +4963,13 @@ fn package(args: PackageArgs) {
     // the strips' edges of the package's own tiles (RDGE).
     let index = match &from_roads {
         Some(r) => r.index.clone(),
-        None => Some(junctions_of(graph, clean, &dress.3, &mut area_report)),
+        None => Some(junctions_of(
+            graph,
+            &profiled.portals,
+            clean,
+            &dress.3,
+            &mut area_report,
+        )),
     };
     if let Some(index) = index
         && let Some(j) = stage("junction sections (RDGE)", || {
@@ -4949,20 +5007,6 @@ fn package(args: PackageArgs) {
     // and places are stored.
     if pkg.obstacles.is_some() {
         area_report.push(cut_barriers(&mut pkg));
-    }
-    // The plants last (spec 4.6.1, decision 2026-12-11, S1): the stored
-    // trees (OBST tree cells, planted trees) from the finished package,
-    // after the junction surfaces exist and the barriers are cut at the kerb – placed before them, a trunk
-    // could stand inside a junction patch (Liechtenstein, 2026-12-11).
-    if !no_areas
-        && let Some(st) = stage("plants (OBST trees)", || {
-            ocw_worldgen::plants::finish(&mut pkg)
-        })
-    {
-        area_report.push(format!(
-            "plants (OBST): {} trees in {} tiles, from the finished package",
-            st.trees, st.tree_tiles
-        ));
     }
     // An official build stops on a patch target that is gone, before the
     // package is written (16H Q7 (a)).
@@ -5002,6 +5046,23 @@ fn package(args: PackageArgs) {
         area_report.push(format!(
             "water detail (WDET): {} ponds, {} stream runs ({} spans), {} raw bytes in {} tiles, {} unsolved, retained {:?}",
             w.ponds, w.reaches, w.spans, w.bytes, pkg.look.water_detail.len(), w.unsolved, w.retained
+        ));
+        area_report.push(w.summary());
+        water_detail_list(&pkg, &w, &out);
+    }
+    // The plants last (spec 4.6.1, decision 2026-12-11, S1), after the
+    // detailed water too, which they keep out of: the stored
+    // trees (OBST tree cells, planted trees) from the finished package,
+    // after the junction surfaces exist and the barriers are cut at the kerb – placed before them, a trunk
+    // could stand inside a junction patch (Liechtenstein, 2026-12-11).
+    if !no_areas
+        && let Some(st) = stage("plants (OBST trees)", || {
+            ocw_worldgen::plants::finish(&mut pkg)
+        })
+    {
+        area_report.push(format!(
+            "plants (OBST): {} trees in {} tiles, from the finished package",
+            st.trees, st.tree_tiles
         ));
     }
     // Every invariant on the finished package, the findings and the
@@ -5048,6 +5109,39 @@ fn package(args: PackageArgs) {
     if water_on_land {
         eprintln!("error: {}: water on land (see above)", out.display());
         std::process::exit(1);
+    }
+}
+
+/// Every stretch of a stream that `package --water-detail` left plain, with
+/// its place, length and reason, and the ponds left to the grid because they
+/// stand above the ground: `OUT.water-detail.tsv` beside the package.
+fn water_detail_list(
+    pkg: &ocw_world::WorldPackage,
+    r: &ocw_worldgen::water::detail::Report,
+    out: &std::path::Path,
+) {
+    use std::fmt::Write;
+    let proj = pkg.projection();
+    let mut text = String::from("way\treason\tmetres\tlat\tlon\n");
+    for p in &r.list {
+        let (lat, lon) = proj.unproject(p.at);
+        let way = p.way.map_or("-".into(), |w| w.to_string());
+        let _ = writeln!(
+            text,
+            "{way}\t{:?}\t{:.0}\t{lat:.5}\t{lon:.5}",
+            p.why, p.length_m
+        );
+    }
+    for &(id, over, at) in &r.raised_ponds {
+        let (lat, lon) = proj.unproject(at);
+        let _ = writeln!(
+            text,
+            "{id}\tpond {over:.1} m above the ground\t0\t{lat:.5}\t{lon:.5}"
+        );
+    }
+    let path = out.with_extension("water-detail.tsv");
+    if let Err(e) = std::fs::write(&path, text) {
+        eprintln!("{}: {e}", path.display());
     }
 }
 
@@ -7236,7 +7330,63 @@ fn dem_tiles(
     out
 }
 
-/// `world-builder dem-diff`: DTM minus SRTM where the DTM covers.
+/// The box round a road graph, for the elevation tiles.
+fn graph_box(g: &ocw_world::graph::RoadGraph, proj: &ocw_world::geo::Projection) -> Region {
+    let mut near = Region {
+        min_lat: f64::INFINITY,
+        min_lon: f64::INFINITY,
+        max_lat: f64::NEG_INFINITY,
+        max_lon: f64::NEG_INFINITY,
+        polygon: Polygon::default(),
+        origin: None,
+        kind: Default::default(),
+    };
+    for &v in &g.vertices {
+        let (la, lo) = proj.unproject(v);
+        near.min_lat = near.min_lat.min(la);
+        near.max_lat = near.max_lat.max(la);
+        near.min_lon = near.min_lon.min(lo);
+        near.max_lon = near.max_lon.max(lo);
+    }
+    near
+}
+
+fn steep_roads(src: &SourceArgs, world: &std::path::Path, out: &std::path::Path, no_dem: bool) {
+    let fail = |e: String| -> ! {
+        eprintln!("{e}");
+        std::process::exit(1)
+    };
+    if let Ok(input) = world.canonicalize()
+        && out.canonicalize().is_ok_and(|output| output == input)
+    {
+        fail("choose an output file different from the world".into());
+    }
+    let pkg = if world.extension().is_some_and(|x| x == "ocwroads") {
+        roads_cmd::read(world).unwrap_or_else(|e| fail(e)).pkg
+    } else {
+        read_package(world)
+    };
+    let proj = pkg.projection();
+    let Some(g) = &pkg.graph else {
+        fail(format!("{}: no road graph", world.display()))
+    };
+    let dem = (!no_dem).then(|| load_dem(src, &graph_box(g, &proj)));
+    if let Some(d) = &dem
+        && d.tiles.is_empty()
+        && d.grids.is_empty()
+    {
+        fail("no source elevation data loaded. Use --no-dem for a report without terrain".into());
+    }
+    let ground = |p: [f64; 2]| {
+        let (lat, lon) = proj.unproject(p);
+        dem.as_ref()?.elevation(lat, lon)
+    };
+    if let Err(e) = steep_cmd::run(&pkg, (!no_dem).then_some(&ground), out) {
+        fail(format!("{}: {e}", out.display()));
+    }
+    println!("steep-roads: {}", out.display());
+}
+
 /// `profile-causes`: [`profile_causes_cmd::run`] on a roads file.
 fn profile_causes(
     src: &SourceArgs,
@@ -7253,28 +7403,8 @@ fn profile_causes(
     let Some(g) = &r.pkg.graph else {
         fail(format!("{}: no road graph", roads.display()))
     };
-    let mut near = Region {
-        min_lat: f64::INFINITY,
-        min_lon: f64::INFINITY,
-        max_lat: f64::NEG_INFINITY,
-        max_lon: f64::NEG_INFINITY,
-        polygon: Polygon::default(),
-        origin: None,
-        kind: Default::default(),
-    };
-    let mut add = |p: [f64; 2], m: f64| {
-        for (dx, dz) in [(-m, -m), (m, m), (-m, m), (m, -m)] {
-            let (la, lo) = proj.unproject([p[0] + dx, p[1] + dz]);
-            near.min_lat = near.min_lat.min(la);
-            near.max_lat = near.max_lat.max(la);
-            near.min_lon = near.min_lon.min(lo);
-            near.max_lon = near.max_lon.max(lo);
-        }
-    };
+    let near = graph_box(g, &proj);
     let around = around.map(|((la, lo), m)| (proj.project(la, lo), m));
-    for &v in &g.vertices {
-        add(v, 0.0);
-    }
     let dem = load_dem(src, &near);
     if let Err(e) = profile_causes_cmd::run(g, &proj, &dem, out, around) {
         fail(format!("{}: {e}", out.display()));
@@ -7282,6 +7412,7 @@ fn profile_causes(
     println!("profile-causes: {}", out.display());
 }
 
+/// `world-builder dem-diff`: DTM minus SRTM where the DTM covers.
 fn dem_diff(src: &SourceArgs, bbox: &Region, step: f64) {
     let dem = load_dem(src, bbox);
     let srtm = Dem::from_hgt(dem.tiles.clone());
@@ -7541,6 +7672,25 @@ fn main() {
             around,
             radius,
         } => profile_causes(&src, &roads, &out, around.map(|p| (p, radius))),
+        Cmd::SteepRoads {
+            world,
+            out,
+            dem,
+            hgt,
+            dem_cell,
+            no_dem,
+        } => {
+            // A solved road graph already carries the roads and region.
+            // Never compare another region with the pilot's default HGT.
+            let src = SourceArgs {
+                pbf: vec![],
+                poly: vec![],
+                hgt,
+                dem,
+                dem_cell,
+            };
+            steep_roads(&src, &world, &out, no_dem);
+        }
         Cmd::ImageryCells {
             world,
             crs,
@@ -8793,6 +8943,38 @@ mod tests {
         let tiles = dem_tiles(utm, &b, 1000.0, (0.0, 0.0));
         assert!(tiles.contains(&(426, 5303)) && tiles.contains(&(425, 5302)));
         assert_eq!(tiles.len(), 4);
+    }
+
+    #[test]
+    fn steep_roads_uses_only_the_requested_elevations() {
+        let parse = |extra: &[&str]| {
+            Cli::try_parse_from(
+                [
+                    "world-builder",
+                    "steep-roads",
+                    "--world",
+                    "w",
+                    "--out",
+                    "r.tsv",
+                ]
+                .into_iter()
+                .chain(extra.iter().copied()),
+            )
+        };
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--no-dem", "--hgt", "a.hgt"]).is_err());
+        assert!(parse(&["--dem", "a", "--no-dem"]).is_err());
+        assert!(parse(&["--no-dem", "--dem-cell", "5"]).is_err());
+        assert!(parse(&["--no-dem"]).is_ok());
+        assert!(parse(&["--hgt", "a.hgt"]).is_ok());
+        let Cmd::SteepRoads { hgt, dem, .. } = parse(&["--dem", "first", "--dem", "second"])
+            .unwrap()
+            .command
+        else {
+            panic!()
+        };
+        assert!(hgt.is_empty());
+        assert_eq!(dem, [PathBuf::from("first"), PathBuf::from("second")]);
     }
 
     #[test]

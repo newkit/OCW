@@ -38,6 +38,7 @@ pub fn report_text(name: &str, pkg: &WorldPackage, r: &Report, list: usize) -> S
         r.trunks_in_tunnels
     );
     mapped_text(&mut out, pkg, r, list);
+    water_text(&mut out, pkg, r, list);
     if r.violations.is_empty() {
         return out;
     }
@@ -76,6 +77,42 @@ pub fn report_text(name: &str, pkg: &WorldPackage, r: &Report, list: usize) -> S
         println!("  … and {} more", r.violations.len() - list);
     }
     out
+}
+
+/// The plants in detailed water (each generated one fails) and on the
+/// plain streams' ribbons (only counted).
+fn water_text(out: &mut String, pkg: &WorldPackage, r: &Report, list: usize) {
+    use std::fmt::Write;
+    let _ = writeln!(
+        out,
+        "  in detailed water: {} generated plants; {} OSM-mapped trees, where mapped",
+        r.in_water.len(),
+        r.mapped_in_water
+    );
+    let proj = pkg.projection();
+    for v in r.in_water.iter().take(list) {
+        let f = v.plant.foot;
+        let (lat, lon) = proj.unproject([f[0], f[2]]);
+        let _ = writeln!(
+            out,
+            "    in water x {:.1} z {:.1} ({lat:.6},{lon:.6}): {}",
+            f[0],
+            f[2],
+            v.plant.source.label()
+        );
+    }
+    let by: Vec<String> = r
+        .on_ribbons
+        .iter()
+        .map(|(s, n)| format!("{} {n}", s.label()))
+        .collect();
+    if !by.is_empty() {
+        let _ = writeln!(
+            out,
+            "  on plain streams (listed, no failure): {}",
+            by.join(", ")
+        );
+    }
 }
 
 /// The OSM-mapped trees at or on a road (they stand where mapped and
@@ -147,16 +184,17 @@ pub fn run(world: &Path, list: usize, report_only: bool) {
         report_text(&world.display().to_string(), &pkg, &r, list)
     );
     println!("  checked in {:.1} s", t.elapsed().as_secs_f64());
-    if !r.violations.is_empty() && !report_only {
+    if !(r.violations.is_empty() && r.in_water.is_empty()) && !report_only {
         refuse(world, &r);
     }
 }
 
 fn refuse(world: &Path, r: &Report) -> ! {
     eprintln!(
-        "{}: {} plants stand on a road – no tree or plant may stand on a road surface in any world, OSM-mapped trees excepted (world-builder plants-check, ocw_world::road_clear); rebuild the package with this world-builder",
+        "{}: {} plants stand on a road, {} in detailed water – no tree or plant may stand on a road surface in any world, OSM-mapped trees excepted (world-builder plants-check, ocw_world::road_clear); rebuild the package with this world-builder",
         world.display(),
-        r.violations.len()
+        r.violations.len(),
+        r.in_water.len()
     );
     std::process::exit(1);
 }
@@ -166,9 +204,9 @@ fn refuse(world: &Path, r: &Report) -> ! {
 pub fn enforce(world: &Path) {
     let pkg = crate::read_package(world);
     let r = check_package(&pkg);
-    if r.violations.is_empty() {
+    if r.violations.is_empty() && r.in_water.is_empty() {
         println!(
-            "  plants on roads: none ({} plants; {} OSM-mapped trees at or on a road, where mapped)",
+            "  plants on roads or in detailed water: none ({} plants; {} OSM-mapped trees at or on a road, where mapped)",
             r.plants,
             r.mapped_drawn().count()
         );

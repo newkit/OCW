@@ -1,17 +1,15 @@
-//! The workshop scene's camera (spec §14 Phase 4, 4A *Camera states*):
+//! The workshop scene's camera (spec 14 Phase 4, 4A *Camera states*, 4T):
 //! a pure state machine. Every change of state is an eased move of
-//! [`MOVE_S`] from wherever the camera is (no cuts); the stand view
-//! orbits and zooms within the limits of §3.2.2 (0.8–4 m, pitch −10° …
-//! 70°) with a short inertia after a flick.
+//! [`MOVE_S`] from wherever the camera is (no cuts); the bike beside the
+//! panel is orbited within the limits of 3.2.2 (pitch −10° … 70°) with a
+//! short inertia after a flick.
 
-use bevy::math::{Mat4, Quat, Vec2, Vec3};
+use bevy::math::{Mat4, Vec2, Vec3};
 use ocw_assets::workshop::Layout;
 
 /// Length of a camera move between two states (s).
 pub const MOVE_S: f32 = 0.6;
-/// A station reached by a tap, a number key or the pad flies a little
-/// longer (s; the user, 2026-12-01: "clicking then on something makes the
-/// camera fly there").
+/// To the whole room and the photo wall a little longer (s).
 pub const FLY_S: f32 = 0.75;
 /// The fly-in through the room's open side when the workshop opens (s).
 pub const FLY_IN_S: f32 = 1.2;
@@ -24,23 +22,11 @@ pub const START_FLIGHT_S: f32 = 4.0;
 pub const ROOM_LIST_VH: f32 = ocw_render::menu::ROOM_LIST_WIDTH_VH + 2.0 * 2.0;
 /// Vertical field of view (rad); the renderer uses the same.
 pub const FOV_Y: f32 = 0.75;
-/// Orbit distance limits around the stand bike (m).
-pub const MIN_DIST: f32 = 0.8;
-pub const MAX_DIST: f32 = 4.0;
 /// Orbit pitch limits (rad): −10° … 70°.
 pub const MIN_PITCH: f32 = -10.0 * std::f32::consts::PI / 180.0;
 pub const MAX_PITCH: f32 = 70.0 * std::f32::consts::PI / 180.0;
 /// A flick keeps turning for this long (s).
 pub const INERTIA_S: f32 = 0.3;
-/// The part close-up: the camera this far from the part (m).
-pub const PART_DIST: f32 = 1.1;
-/// The face close-up's vertical field of view (rad; spec §14 Phase 4,
-/// 4N: the head fills much of the picture).
-pub const FACE_FOV_Y: f32 = 0.5;
-/// … and where the head sits across the picture (normalised x: left of
-/// the middle, beside the picker on the right).
-pub const FACE_SCREEN_X: f32 = -0.3;
-
 /// Where the camera is and what it looks at.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
@@ -128,12 +114,11 @@ pub fn ease(t: f32) -> f32 {
 }
 
 /// The orbit around the stand bike: yaw (0 = from the front of the room,
-/// +Z), pitch (up) and distance, with inertia.
+/// +Z) and pitch (up), with inertia.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Orbit {
     pub yaw: f32,
     pub pitch: f32,
-    pub dist: f32,
     /// Turn rate after a flick (rad/s: yaw, pitch) and its time left.
     spin: Vec2,
     spin_left: f32,
@@ -144,7 +129,6 @@ impl Default for Orbit {
         Self {
             yaw: 0.13,
             pitch: 0.18,
-            dist: 1.9,
             spin: Vec2::ZERO,
             spin_left: 0.0,
         }
@@ -161,11 +145,6 @@ impl Orbit {
             self.spin = delta / dt;
             self.spin_left = INERTIA_S;
         }
-    }
-
-    /// Zooms by `steps` (positive = closer), within the limits.
-    pub fn zoom(&mut self, steps: f32) {
-        self.dist = (self.dist * 0.88f32.powf(steps)).clamp(MIN_DIST, MAX_DIST);
     }
 
     /// The inertia's share of this frame.
@@ -185,45 +164,25 @@ impl Orbit {
         self.spin_left > 0.0
     }
 
-    /// The eye around `centre`.
-    pub fn eye(&self, centre: Vec3) -> Vec3 {
+    /// From the bike to the eye.
+    pub fn dir(&self) -> Vec3 {
         let (sy, cy) = self.yaw.sin_cos();
         let (sp, cp) = self.pitch.sin_cos();
-        centre + Vec3::new(sy * cp, sp, cy * cp) * self.dist
+        Vec3::new(sy * cp, sp, cy * cp)
     }
 }
 
 /// The camera states (spec §14 Phase 4, 4A).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum View {
-    /// On entering: stand and wall in view.
+    /// The whole room (*Room*): stand and wall in view.
     Overview,
-    /// Panned along the wall to hook `i`.
-    Wall(usize),
-    /// Close to the bike on the stand, orbiting.
-    Stand,
-    /// Flown to a part at `anchor` (world), framed at the left third.
-    Part(Vec3),
-    /// The workbench with the parts shelf (4D).
-    Bench,
-    /// The changing corner (4C).
-    Mirror,
-    /// The character editor (W4): over the rider's shoulder into the
-    /// mirror; `front`: straight at the rider (no reflection, low quality);
-    /// `face`: the head in a close-up (a face, hair, facial-hair, glasses
-    /// or helmet picker is open, spec §14 Phase 4, 4N), from between the
-    /// rider and the mirror.
-    ///
-    /// `part`: a body region's close-up (an index into
-    /// `picker::Region::ALL`: the torso, the hands, the legs, the feet)
-    /// while its picker is open – the selected part framed, the picker
-    /// beside it (the user, 2026-12-01: "and when selected, have the
-    /// camera fly there").
-    Dress {
-        front: bool,
-        face: bool,
-        part: Option<usize>,
-    },
+    /// Beside the open list (4T): the bike or the rider in the middle of
+    /// what it leaves free.
+    List(Shot),
+    /// Beside the list and an open page: also a part of the bike or the
+    /// rider.
+    Page(Shot),
     /// *Try on the bike*: the rider on the stand bike, from the side.
     TryOn,
     /// The photo wall (spec 14 Phase 4, 4P W-P5): square on to the front
@@ -241,20 +200,85 @@ pub enum View {
     Planned,
 }
 
+/// What [`View::List`] and [`View::Page`] show.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Shot {
+    Bike,
+    /// A part of the stand's bike (world).
+    Part(Vec3),
+    Body,
+    Torso,
+    /// The torso from behind: the race number.
+    Back,
+    Hands,
+    Legs,
+    Feet,
+    Head,
+    /// The head from further to the side: a ponytail hides behind it.
+    Hair,
+}
+
+impl Shot {
+    /// Of the rider, who then stands turned to the camera.
+    pub fn of_the_rider(self) -> bool {
+        !matches!(self, Shot::Bike | Shot::Part(_))
+    }
+
+    /// How the rider stands for it (rad about the vertical), from the way
+    /// they face in front of the mirror.
+    pub fn yaw(self) -> f32 {
+        let to = PAGE_FROM;
+        (-to.z).atan2(to.x)
+            + match self {
+                Shot::Hair => 0.7,
+                Shot::Back => 0.2 + std::f32::consts::PI,
+                _ => 0.2,
+            }
+    }
+}
+
+/// From where the rider is seen beside the panel: from the room's front,
+/// the wall of bikes behind them.
+const PAGE_FROM: Vec3 = Vec3::new(-0.42, 0.0, 0.91);
+
+/// The share of an upright window's height that the page *Name, height,
+/// weight* leaves free over it: it is as high as its width asks for.
+pub fn over_menu(aspect: f32) -> f32 {
+    (0.95 - 0.57 * aspect).clamp(0.38, 0.75)
+}
+
+/// Where a camera at `eye` looks so that `subject` is at `at` of its picture
+/// (−1 … 1, right and up); `tan`: of half its field of view.
+pub fn aimed(eye: Vec3, subject: Vec3, at: Vec2, tan: f32, aspect: f32) -> Vec3 {
+    let mut target = subject;
+    for _ in 0..12 {
+        let ahead = (target - eye).normalize();
+        let side = ahead.cross(Vec3::Y).normalize();
+        let up = side.cross(ahead);
+        let v = subject - eye;
+        let d = v.dot(ahead);
+        let seen = Vec2::new(v.dot(side) / (d * tan * aspect), v.dot(up) / (d * tan));
+        let off = (seen - at) * tan * d;
+        target = eye + ahead * d + side * (off.x * aspect) + up * off.y;
+    }
+    target
+}
+
 impl View {
     /// Whether the camera looks at the start room's wall: the menu has the
     /// input, nothing of the workshop does.
     pub fn at_wall(self) -> bool {
         matches!(self, View::Home | View::Rooms | View::Planned)
     }
-}
 
-/// The whole rider's view over the shoulder: the eye this much further
-/// from what it looks at than the layout's view (the feet on the window).
-pub const DRESS_UPRIGHT_BACK: f32 = 1.3;
-/// The front view's (no reflection) field of view on an upright window
-/// (rad, vertical).
-pub const DRESS_UPRIGHT_FRONT_FOV: f32 = 1.45;
+    /// What it shows beside the panel.
+    pub fn shot(self) -> Option<Shot> {
+        match self {
+            View::List(s) | View::Page(s) => Some(s),
+            _ => None,
+        }
+    }
+}
 
 /// The share of the window's width the panels of the start room's pages take
 /// (two side by side in a wide window, [`ocw_render::menu_beside`]).
@@ -272,33 +296,15 @@ pub struct Poses<'a> {
     pub layout: &'a Layout,
     /// The rider's height against the default (the head's height).
     pub scale: f32,
-    /// The rider at the mirror turned about the vertical (rad,
-    /// `Dress::yaw`): a body part's close-up frames the part where it is
-    /// now, not where it was before the turn (spec 4C).
-    pub yaw: f32,
-    /// The window's shape (width / height): a close-up puts what it shows
-    /// beside the picker – left of the panel on a wide window, above it
-    /// on an upright phone (the panel from 52 % of the height down).
+    /// The window's shape (width / height).
     pub aspect: f32,
-}
-
-/// A close-up: the eye at `eye`, `item` placed beside the picker (left
-/// third on a window of `a` = width / height ≥ 1, the upper quarter on an
-/// upright one).
-pub fn frame_beside_picker(eye: Vec3, item: Vec3, fov: f32, a: f32) -> Pose {
-    let d = eye.distance(item).max(0.05);
-    let half_h = (fov * 0.5).tan() * d;
-    let fwd = (item - eye).normalize_or(Vec3::NEG_Z);
-    let right = fwd.cross(Vec3::Y).normalize_or(Vec3::X);
-    let up = right.cross(fwd).normalize_or(Vec3::Y);
-    let target = if a < 1.0 {
-        // Upright: the item at 26 % from the top (the panel below).
-        item - up * 0.48 * half_h
-    } else {
-        // Wide: the item at the left third (the panel on the right).
-        item + right * 0.35 * half_h * a
-    };
-    Pose { eye, target, fov }
+    /// A phone on its side: the panel's share of the window's width.
+    pub side: Option<f32>,
+    /// The menu's page about the rider is open: on an upright window it
+    /// covers less than the panel.
+    pub menu_below: bool,
+    /// How near the views beside the panel are (< 1 closer).
+    pub zoom: f32,
 }
 
 impl Poses<'_> {
@@ -309,52 +315,11 @@ impl Poses<'_> {
 
     pub fn pose(&self, view: View, orbit: &Orbit) -> Pose {
         let l = self.layout;
-        let stand = self.stand_centre();
         let from = |v: ocw_assets::workshop::View| Pose::new(v.eye, v.target);
         match view {
             View::Overview => from(l.overview_view()),
-            View::Wall(i) => {
-                // Further back than the layout's view: the whole hung bike and
-                // its card (above the hint bar) in the picture.
-                let v = l.wall_view(i.min(l.hooks.len().saturating_sub(1)));
-                Pose::new(
-                    Vec3::new(v.eye.x, 1.45, v.eye.z + 1.6),
-                    Vec3::new(v.target.x, 1.35, v.target.z),
-                )
-            }
-            View::Stand => Pose::new(orbit.eye(stand), stand),
-            View::Part(anchor) => {
-                // From the orbit's direction, close, the part beside the
-                // picker (left third; upright: above the panel).
-                let dir = (orbit.eye(stand) - stand).normalize_or(Vec3::Z);
-                let eye = anchor + dir * PART_DIST;
-                frame_beside_picker(eye, anchor, FOV_Y, self.aspect)
-            }
-            View::Bench => from(l.bench_view()),
-            View::Mirror => from(l.mirror_view()),
-            View::Dress {
-                front, face: true, ..
-            } => self.face_close_up(front),
-            View::Dress {
-                front,
-                part: Some(i),
-                ..
-            } => self.region_close_up(front, i),
-            View::Dress { front, .. } => {
-                let mut p = from(l.dress_view(front));
-                if self.aspect < 1.0 && front {
-                    // The front view stands between the rider and the
-                    // glass: no room to step back, a wider lens instead.
-                    p.fov = DRESS_UPRIGHT_FRONT_FOV;
-                } else if !front {
-                    // Further back, so the whole rider – the feet's marker
-                    // too – is above the hint bar (the feet were below the
-                    // window at 390 x 844 and at 1280 x 720).
-                    p.eye = p.target + (p.eye - p.target) * DRESS_UPRIGHT_BACK;
-                    p.target.y -= 0.12;
-                }
-                p
-            }
+            View::List(shot) => self.beside_panel(shot, orbit, false),
+            View::Page(shot) => self.beside_panel(shot, orbit, true),
             View::TryOn => from(l.try_on_view()),
             View::PhotoWall => {
                 // The whole board across the window (upright: further back).
@@ -367,6 +332,70 @@ impl Poses<'_> {
             View::Home => self.home(),
             View::Rooms => self.beside_page(ocw_render::room_board::PLACE),
             View::Planned => self.beside_page(ocw_render::wall_calendar::PLACE),
+        }
+    }
+
+    /// `shot` in the middle of the free area – right of the list, or of the
+    /// list and its `page`; above them on an upright window.
+    fn beside_panel(&self, shot: Shot, orbit: &Orbit, page: bool) -> Pose {
+        use ocw_render::workshop_page::{LIST_RIGHT, UPRIGHT_TOP, WIDE_RIGHT};
+        let aspect = self.aspect.max(0.1);
+        let stand = self.stand_centre();
+        // The free area (shares of the window) and its middle.
+        let (free, mid) = if aspect < 1.0 {
+            let top = if self.menu_below {
+                over_menu(aspect)
+            } else {
+                UPRIGHT_TOP
+            };
+            (Vec2::new(1.0, top), Vec2::new(0.0, 1.0 - top))
+        } else {
+            let right = if page { WIDE_RIGHT } else { LIST_RIGHT };
+            let panel = self.side.unwrap_or(right / 720.0 / aspect).min(0.6);
+            (Vec2::new(1.0 - panel, 1.0), Vec2::new(panel, 0.0))
+        };
+        // What is looked at, from where, and half of its width and height.
+        let (subject, eye, half) = if shot.of_the_rider() {
+            let head = ocw_render::thumbs::head_centre(self.scale, 0.0).y;
+            let s = self.scale;
+            let (y, half, far) = match shot {
+                Shot::Head | Shot::Hair => (head - 0.03, 0.24, 1.5),
+                Shot::Torso | Shot::Back => (head - 0.33 * s, 0.52 * s, 2.6),
+                Shot::Hands => (head - 0.78 * s, 0.42 * s, 2.4),
+                Shot::Legs => (head * 0.45, 0.5 * s, 2.6),
+                Shot::Feet => (0.22, 0.34, 2.2),
+                // (A phone's low free area is at the lens's upper edge, which
+                // draws things longer: a little more room over the head.)
+                _ if free.y < 1.0 => (head * 0.6, head * 0.78, 3.0),
+                _ => (head * 0.53, head * 0.68, 3.0),
+            };
+            let (feet, _) = self.layout.mirror_rider();
+            // (A low free area from further back: the lens stays narrow,
+            // and what is at its upper edge is not pulled out of it.)
+            let far = far / free.y.sqrt();
+            let eye = feet + PAGE_FROM * far + Vec3::Y * (y.max(0.5) + 0.08);
+            (
+                feet + Vec3::Y * y,
+                eye,
+                Vec2::new((half * 0.6).min(0.36), half),
+            )
+        } else {
+            let dir = orbit.dir();
+            match shot {
+                Shot::Part(at) => (at, at + dir * 1.7, Vec2::new(0.42, 0.42)),
+                _ => (stand, stand + dir * 2.6, Vec2::new(1.1, 0.62)),
+            }
+        };
+        // The room ends behind a camera far back: framed from where it can
+        // stand, or the head is over the upper edge on a phone.
+        let eye = self.layout.keep_eye_inside(eye, subject);
+        let d = eye.distance(subject);
+        let half = half * self.zoom;
+        let tan = (half.y / free.y).max(half.x / free.x / aspect) / d;
+        Pose {
+            eye,
+            target: aimed(eye, subject, mid, tan, aspect),
+            fov: 2.0 * tan.atan(),
         }
     }
 
@@ -451,60 +480,6 @@ impl Poses<'_> {
             target: eye + dir * look.length(),
             fov: 0.95 + (home.fov - 0.95) * s,
         }
-    }
-}
-
-impl Poses<'_> {
-    /// The head of the rider standing at the mirror (world).
-    pub fn head(&self) -> Vec3 {
-        self.spots()[0]
-    }
-
-    /// The standing rider's body points (`Region` order: the buttons) turned with the
-    /// rider by [`Self::yaw`] about the vertical through its feet.
-    pub fn spots(&self) -> [Vec3; ocw_render::workshop::BODY_MARKERS] {
-        let (feet, _) = self.layout.mirror_rider();
-        let q = Quat::from_rotation_y(self.yaw);
-        self.layout
-            .rider_hotspots(self.scale)
-            .map(|p| feet + q * (p - feet))
-    }
-
-    /// The face close-up (spec §14 Phase 4, 4N): between the rider and the
-    /// mirror, 0.8 m in front of the face and a little to its right (the
-    /// ears, the hair's side), the head left of the middle (the picker on
-    /// the right). Straight at the face, not into the glass: the mirror's
-    /// picture magnified that much would be blurred (with and without the
-    /// reflection alike).
-    fn face_close_up(&self, _front: bool) -> Pose {
-        let head = self.head();
-        // The rider faces +X (the mirror); +Z is its right.
-        let eye = head + Vec3::new(0.72, 0.04, 0.32);
-        let a = self.aspect;
-        if a < 1.0 {
-            // Upright: the face above the panel.
-            return frame_beside_picker(eye, head, FACE_FOV_Y, a);
-        }
-        let d = eye.distance(head);
-        let right = (head - eye).cross(Vec3::Y).normalize_or(Vec3::Z);
-        let half_w = (FACE_FOV_Y * 0.5).tan() * a * d;
-        Pose {
-            eye,
-            target: head - right * FACE_SCREEN_X * half_w,
-            fov: FACE_FOV_Y,
-        }
-    }
-
-    /// A body region's close-up (the torso, the hands, the legs, the
-    /// feet): from the editor's direction, 1.5 m from the region's
-    /// hotspot (the feet a little closer), beside the picker.
-    fn region_close_up(&self, front: bool, i: usize) -> Pose {
-        let spots = self.spots();
-        let spot = spots[i.min(spots.len() - 1)];
-        let whole = self.layout.dress_view(front);
-        let dir = (whole.eye - whole.target).normalize_or(Vec3::X);
-        let dist = if i + 1 >= spots.len() { 1.2 } else { 1.5 };
-        frame_beside_picker(spot + dir * dist, spot, FOV_Y, self.aspect)
     }
 }
 
@@ -634,39 +609,35 @@ mod tests {
         ocw_assets::workshop::layout(6)
     }
 
-    /// Regression (the WebKit run at 390 x 844, 2026-12-02): on an upright
-    /// phone the dressing room shows the whole rider – every body marker,
-    /// the feet's too, on the window above the hint bar – turned or not.
+    /// Regression (the WebKit run at 390 x 844, 2026-12-02): the whole rider
+    /// is in the picture, the feet too, and not under the panel – upright, on
+    /// its side and wide, beside the list and beside a page.
     #[test]
-    fn the_dressing_room_shows_every_marker_on_a_phone() {
+    fn the_whole_rider_stands_beside_the_panel() {
+        use ocw_render::workshop_page::{on_panel, side_share};
         let l = layout();
-        for (size, front) in [
-            (Vec2::new(390.0, 844.0), false),
-            (Vec2::new(430.0, 932.0), false),
-            (Vec2::new(390.0, 844.0), true),
-            (Vec2::new(1280.0, 720.0), false),
+        for size in [
+            Vec2::new(390.0, 844.0),
+            Vec2::new(430.0, 932.0),
+            Vec2::new(844.0, 390.0),
+            Vec2::new(1280.0, 720.0),
         ] {
-            for yaw in [0.0, 1.2, 3.1] {
-                let p = Poses {
-                    layout: &l,
-                    scale: 1.0,
-                    yaw,
-                    aspect: size.x / size.y,
-                };
-                let pose = p.pose(
-                    View::Dress {
-                        front,
-                        face: false,
-                        part: None,
-                    },
-                    &Orbit::default(),
-                );
-                for (i, s) in p.spots().iter().enumerate() {
+            let p = Poses {
+                side: side_share(size),
+                ..poses(&l, size.x / size.y)
+            };
+            for (view, page) in [
+                (View::List(Shot::Body), false),
+                (View::Page(Shot::Body), true),
+            ] {
+                let pose = p.pose(view, &Orbit::default());
+                for (i, s) in l.rider_hotspots(1.0).iter().enumerate() {
                     let at = pose.to_screen(size, *s).expect("in front");
                     assert!(
-                        at.x > 0.0 && at.x < size.x && at.y > 0.0 && at.y < size.y * 0.92,
-                        "{size} front {front} yaw {yaw}: marker {i} at {at}"
+                        at.x > 0.0 && at.x < size.x && at.y > 0.0 && at.y < size.y,
+                        "{size} {view:?}: {i} at {at}"
                     );
+                    assert!(!on_panel(size, at, page), "{size} {view:?}: {i} at {at}");
                 }
             }
         }
@@ -675,41 +646,71 @@ mod tests {
     #[test]
     fn moves_are_eased_and_never_cut() {
         let l = layout();
-        let p = Poses {
-            layout: &l,
-            scale: 1.0,
-            yaw: 0.0,
-            aspect: 16.0 / 9.0,
-        };
+        let p = poses(&l, 16.0 / 9.0);
         let o = Orbit::default();
         let mut m = CameraMachine::new(View::Overview, p.pose(View::Overview, &o));
         let start = m.pose(p.pose(View::Overview, &o));
-        m.go(View::Stand, start);
+        m.go(View::List(Shot::Bike), start);
         // The first frame after the change still shows where it was.
-        assert_eq!(m.pose(p.pose(View::Stand, &o)), start);
+        assert_eq!(m.pose(p.pose(View::List(Shot::Bike), &o)), start);
         let mut last = start;
         let mut frames = 0;
         while m.moving() {
             m.update(1.0 / 60.0);
-            let now = m.pose(p.pose(View::Stand, &o));
+            let now = m.pose(p.pose(View::List(Shot::Bike), &o));
             // No jumps: at most a few centimetres per frame.
             assert!(now.eye.distance(last.eye) < 0.2, "{frames}");
             last = now;
             frames += 1;
         }
         assert!((35..=37).contains(&frames), "0.6 s at 60 fps: {frames}");
-        assert_eq!(last, p.pose(View::Stand, &o));
+        assert_eq!(last, p.pose(View::List(Shot::Bike), &o));
         // Going to the same view again does not restart the move.
-        m.go(View::Stand, last);
+        m.go(View::List(Shot::Bike), last);
         assert!(!m.moving());
+    }
+
+    /// Regression (the pictures of stage 4, 2026-12-29: a small rider high
+    /// over an empty floor): over *Name, height, weight* on an upright phone
+    /// the rider is whole, large and in the middle of what the page leaves.
+    #[test]
+    fn the_rider_fills_what_the_menu_leaves() {
+        let l = layout();
+        for size in [
+            Vec2::new(390.0, 844.0),
+            Vec2::new(360.0, 640.0),
+            Vec2::new(430.0, 932.0),
+        ] {
+            for scale in [0.88, 1.0, 1.12] {
+                let p = Poses {
+                    scale,
+                    menu_below: true,
+                    ..poses(&l, size.x / size.y)
+                };
+                let pose = p.pose(View::List(Shot::Body), &Orbit::default());
+                let (feet, _) = l.mirror_rider();
+                let head = ocw_render::thumbs::head_centre(scale, 0.0).y + 0.12 * scale;
+                let at = |y: f32| pose.to_screen(size, feet + Vec3::Y * y).unwrap();
+                let (top, bottom) = (at(head), at(0.0));
+                let free = size.y * over_menu(size.x / size.y);
+                let what = format!("{size} {scale}: {top} {bottom} of {free}");
+                assert!(top.y > 0.0 && bottom.y < free, "{what}");
+                assert!(bottom.y - top.y > 0.6 * free, "{what}");
+                let mid = 0.5 * (top.y + bottom.y) / free;
+                assert!((0.4..0.6).contains(&mid), "{what}");
+                assert!((top.x - size.x * 0.5).abs() < size.x * 0.12, "{what}");
+            }
+        }
     }
 
     fn poses(l: &Layout, aspect: f32) -> Poses<'_> {
         Poses {
             layout: l,
             scale: 1.0,
-            yaw: 0.0,
             aspect,
+            side: None,
+            menu_below: false,
+            zoom: 1.0,
         }
     }
 
@@ -860,10 +861,10 @@ mod tests {
         let o = Orbit::default();
         for (from, to) in [
             (View::Home, View::Overview),
-            (View::Home, View::Mirror),
+            (View::Home, View::List(Shot::Body)),
             (View::Rooms, View::Overview),
             (View::Planned, View::Overview),
-            (View::Stand, View::Home),
+            (View::Page(Shot::Bike), View::Home),
             (View::PhotoWall, View::Home),
         ] {
             let mut m = CameraMachine::new(from, ps.pose(from, &o));
@@ -886,10 +887,6 @@ mod tests {
     #[test]
     fn the_orbit_keeps_its_limits_and_coasts() {
         let mut o = Orbit::default();
-        o.zoom(100.0);
-        assert_eq!(o.dist, MIN_DIST);
-        o.zoom(-100.0);
-        assert_eq!(o.dist, MAX_DIST);
         o.turn(Vec2::new(0.0, 10.0), 0.0);
         assert_eq!(o.pitch, MAX_PITCH);
         o.turn(Vec2::new(0.0, -10.0), 0.0);
@@ -909,99 +906,43 @@ mod tests {
         let still = o.yaw;
         o.update(1.0 / 60.0);
         assert_eq!(o.yaw, still);
-        // The eye is at the orbit's distance from the centre.
-        let c = Vec3::new(1.0, 1.0, 1.0);
-        assert!((o.eye(c).distance(c) - o.dist).abs() < 1e-4);
+        assert!((o.dir().length() - 1.0).abs() < 1e-5);
     }
 
     #[test]
-    fn every_view_looks_at_its_place() {
+    fn the_room_has_the_stands_bike_in_the_middle() {
         let l = layout();
-        let p = Poses {
-            layout: &l,
-            scale: 1.0,
-            yaw: 0.0,
-            aspect: 16.0 / 9.0,
-        };
-        let o = Orbit::default();
         let aspect = 16.0 / 9.0;
-        // The stand bike is in the middle of the overview and the stand view.
-        for v in [View::Overview, View::Stand] {
-            let n = p.pose(v, &o).project(aspect, p.stand_centre()).unwrap();
-            assert!(n.x.abs() < 0.3 && n.y.abs() < 0.6, "{v:?}: {n}");
-        }
-        // Each hook's bike is in the middle of its wall view.
-        for (i, h) in l.hooks.iter().enumerate() {
-            let n = p.pose(View::Wall(i), &o).project(aspect, h.bike.0).unwrap();
-            assert!(n.length() < 0.3, "hook {i}: {n}");
-        }
-        // A part close-up puts the part at the left third.
-        let anchor = p.stand_centre() + Vec3::new(0.3, 0.1, 0.0);
-        let n = p
-            .pose(View::Part(anchor), &o)
-            .project(aspect, anchor)
-            .unwrap();
-        assert!((-0.6..-0.15).contains(&n.x) && n.y.abs() < 0.1, "{n}");
-        for v in [View::Bench, View::Mirror] {
-            let pose = p.pose(v, &o);
-            assert!(pose.eye.distance(pose.target) > 1.0, "{v:?}");
-        }
+        let p = poses(&l, aspect);
+        let pose = p.pose(View::Overview, &Orbit::default());
+        let n = pose.project(aspect, p.stand_centre()).unwrap();
+        assert!(n.x.abs() < 0.3 && n.y.abs() < 0.6, "{n}");
     }
 
-    /// The face close-up at the mirror (spec §14 Phase 4, 4N): the head
-    /// left of the middle and filling much of the picture (for a short and
-    /// a tall rider), the eye between the rider and the glass, in front of
-    /// the face.
+    /// The pages of the head: it fills much of the free area's height, for a
+    /// short and a tall rider, seen from in front of the face.
     #[test]
-    fn the_face_close_up_frames_the_head() {
+    fn the_head_fills_its_page() {
         let l = layout();
-        let o = Orbit::default();
         let aspect = 16.0 / 9.0;
-        let (glass, _) = l.mirror_glass();
         for scale in [0.85, 1.0, 1.15] {
             let p = Poses {
-                layout: &l,
                 scale,
-                yaw: 0.0,
-                aspect,
+                ..poses(&l, aspect)
             };
-            let head = p.head();
-            for front in [false, true] {
-                let pose = p.pose(
-                    View::Dress {
-                        front,
-                        face: true,
-                        part: None,
-                    },
-                    &o,
-                );
-                let seen = head;
-                let c = pose.project(aspect, seen).unwrap();
-                assert!(
-                    (c.x - FACE_SCREEN_X).abs() < 0.1 && c.y.abs() < 0.2,
-                    "{scale} {front}: {c}"
-                );
-                let top = pose.project(aspect, seen + Vec3::Y * 0.17).unwrap();
-                let chin = pose.project(aspect, seen - Vec3::Y * 0.17).unwrap();
-                assert!(
-                    top.y - chin.y > 0.7 && top.y < 1.0 && chin.y > -1.0,
-                    "{scale} {front}: {top} {chin}"
-                );
-                assert!(
-                    pose.eye.x < glass.x - 0.05 && pose.eye.x > head.x + 0.5,
-                    "{scale}"
-                );
-                // The close-up differs from the whole-rider view.
-                let whole = p.pose(
-                    View::Dress {
-                        front,
-                        face: false,
-                        part: None,
-                    },
-                    &o,
-                );
-                assert!(whole.fov > pose.fov);
-            }
+            let whole = p.pose(View::Page(Shot::Body), &Orbit::default());
+            let spots = l.rider_hotspots(scale);
+            let face = p.pose(View::Page(Shot::Head), &Orbit::default());
+            let c = face.project(aspect, spots[4]).unwrap();
+            assert!((c.x - 0.5).abs() < 0.2 && c.y.abs() < 0.5, "{scale}: {c}");
+            let tall = |v: Pose| {
+                let at = |y: f32| v.project(aspect, spots[4] + Vec3::Y * y).unwrap().y;
+                at(0.12) - at(-0.12)
+            };
+            assert!(
+                tall(face) > 0.6 && tall(face) > 3.0 * tall(whole),
+                "{scale}"
+            );
         }
     }
 

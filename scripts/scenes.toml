@@ -254,7 +254,7 @@ jersey_color = "#1E88E5"
 helmet_color = "#F2F2EE"
 kit = "sash"
 """
-at = ["2=menu workshop-page", "2.6=menu down", "3.2=menu select"]
+at = ["2=workshop.page my-bikes"]
 shot = 5.5
 
 [[scene]]
@@ -1034,7 +1034,7 @@ name = "readme-bike-stand"
 description = "README: the bike stand in the workshop – the paint as tiles, the whole bike rendered in each colour, the focused colour previewed on the frame"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 66.0\nheight_cm = 172.0\n"
-at = ["2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-prev", "4.2=workshop select", "5=workshop right", "5.4=workshop right"]
+at = ["2.2=workshop open", "2.8=workshop.page paint", "5=workshop right", "5.4=workshop right"]
 shot = 24
 
 # --- README pictures of Andorra (readme-2026-11-26-andorra-*.jpg) ------------
@@ -2860,16 +2860,16 @@ shot = 6
 
 [[scene]]
 name = "k4-workshop-repair"
-description = "Workshop repairs (spec §14 Phase 4 W6, Phase 12 Q6): the damaged stand bike's hotspots in their status colours, the condition card with each part's condition and repair price (ceil(price x (1 - condition) x 0.3) hearts) and Repair all; the wheels' dialog with Repair and Repair all"
+description = "Workshop repairs (spec 14 Phase 4 W6, 4T, Phase 12 Q6): the wheels' page of a damaged bike with its Repair buttons (ceil(price x (1 - condition) x 0.3) hearts), the red marks on the list's rows beside it"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["1.5=workshop.damage rear_wheel 40", "1.6=workshop.damage cockpit 55", "1.7=workshop.damage frame 72", "1.8=workshop.damage front_tyre 65", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.4=workshop select", "5.6=workshop action"]
+at = ["1.5=workshop.damage rear_wheel 40", "1.6=workshop.damage cockpit 55", "1.7=workshop.damage frame 72", "1.8=workshop.damage front_tyre 65", "2.2=workshop open", "2.8=workshop.page wheels", "5.6=workshop action"]
 shot = 22
 
 [[scene]]
-name = "k4-workshop-repair-card"
-description = "Workshop stand view with a damaged bike (spec §14 Phase 4 W6): the condition card (bike condition, parts worst first with repair prices, Repair all) and the coloured hotspots"
+name = "k4-workshop-repair-list"
+description = "The Bike list of a damaged bike (spec 14 Phase 4 W6, 4T): a red mark on the row of every damaged part"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["1.5=workshop.damage rear_wheel 40", "1.6=workshop.damage cockpit 55", "1.7=workshop.damage frame 72", "1.8=workshop.damage front_tyre 65", "2.2=workshop open", "2.8=workshop select", "3.6=workshop orbit 25"]
+at = ["1.5=workshop.damage rear_wheel 40", "1.6=workshop.damage cockpit 55", "1.7=workshop.damage frame 72", "1.8=workshop.damage front_tyre 65", "2.2=workshop open", "3.6=workshop orbit 25"]
 shot = 20
 
 [[scene]]
@@ -2951,35 +2951,35 @@ shot = 10
 name = "workshop-overview"
 description = "Workshop scene (spec §14 Phase 4, W1): the generated workshop, the road bike on the repair stand, the other five starter bikes on the wall hooks with name cards, hearts balance and the live ride window"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=workshop open"]
+at = ["2=workshop open", "2.4=workshop room"]
 shot = 6
 
 [[scene]]
 name = "workshop-wall"
 description = "Workshop scene: the camera panned along the bike wall to the third starter bike, its card grown (name, type and profile, weight, parts value)"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=workshop open", "2.6=workshop right", "3.4=workshop right"]
+at = ["2=workshop open", "2.4=workshop room"]
 shot = 20
 
 [[scene]]
-name = "workshop-stand-hotspots"
-description = "Workshop scene: the stand view orbiting the road bike, the part hotspots (frame, wheels, tyres, groupset … lights, computer, bag, paint) with the focused one's label"
+name = "workshop-bike-list"
+description = "Workshop scene (spec 14 Phase 4, 4T): the Bike tab's list, the road bike beside it turned by 25 degrees"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=workshop open", "2.6=workshop select", "3.6=workshop orbit 25", "4=workshop slot-next"]
+at = ["2=workshop open", "3.6=workshop orbit 25"]
 shot = 20
 
 [[scene]]
 name = "workshop-picker"
-description = "Workshop part close-up (spec §14 Phase 4, W2): the wheels of the road bike with the part picker (equipped / shop, prices in hearts, locks) and the detail card; a carbon wheelset previewed live on the bike"
+description = "Workshop (spec 14 Phase 4, 4T): the page Wheels & tyres of the road bike, a carbon wheelset tried on, the box with what it changes and its one Buy button"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 3000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop select", "5=workshop down", "5.4=workshop down", "5.8=workshop down"]
+at = ["2=hearts.grant 3000", "2.2=workshop open", "2.8=workshop.page wheels --choose wheels.road-carbon.mid"]
 shot = 22
 
 [[scene]]
 name = "workshop-swap-video"
 description = "Video: the workshop scene, cycling through the starter bikes on the wall and swapping two onto the repair stand (1.2 s lift and clamp), then the stand view"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=workshop open", "3.5=workshop right", "4.5=workshop right", "5.5=workshop select", "8=workshop right", "9=workshop right", "10=workshop right", "11=workshop select", "13.5=workshop select"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop right", "4.8=workshop right", "5.6=workshop right", "6.4=workshop select"]
 warmup = 2
 video = 14
 
@@ -2991,7 +2991,7 @@ name = "workshop-oak-stand"
 description = "The workshop's oak floor (spec 14 Phase 4, 4O): the stand view, the road bike on the repair stand over the oak planks, the stand spot's light on them"
 args = ["--route", "hills", "--bots", "0", "--power", "250"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 64.0\nheight_cm = 170.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body b --hair ponytail --hair-colour #A0522D --skin 3", "0.7=kit.design --pattern chevrons --jersey #1E88E5 --second #FDD835 --shorts #1E1E22 --socks #FDD835 --helmet #1E88E5", "2=workshop open", "2.6=workshop select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body b --hair ponytail --hair-colour #A0522D --skin 3", "0.7=kit.design --pattern chevrons --jersey #1E88E5 --second #FDD835 --shorts #1E1E22 --socks #FDD835 --helmet #1E88E5", "2=workshop open"]
 shot = 12
 
 [[scene]]
@@ -2999,7 +2999,7 @@ name = "workshop-oak-overview"
 description = "The workshop's oak floor (spec 14 Phase 4, 4O): the room's overview, the planks from the stand to the bike wall, no repeat showing"
 args = ["--route", "hills", "--bots", "0", "--power", "250"]
 riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 72.0\nheight_cm = 181.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 11 --beard 1", "0.7=kit.design --pattern band --jersey #C62828 --second #FFFFFF --shorts #FFFFFF --socks #C62828 --helmet #C62828", "2=workshop open"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "0.6=character --body a --hair short --hair-colour #2B1B14 --skin 11 --beard 1", "0.7=kit.design --pattern band --jersey #C62828 --second #FFFFFF --shorts #FFFFFF --socks #C62828 --helmet #C62828", "2=workshop open", "2.4=workshop room"]
 shot = 10
 
 [[scene]]
@@ -3030,7 +3030,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["2=workshop open", "2.6=workshop station 3", "4=workshop orbit 180"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit 180"]
 shot = 14
 
 [[scene]]
@@ -3051,7 +3051,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["2=workshop open", "4=workshop zoom -3"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop zoom -3"]
 shot = 12
 
 [[scene]]
@@ -3072,7 +3072,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit -90"]
 shot = 12
 
 [[scene]]
@@ -3093,7 +3093,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["2=workshop open", "2.6=workshop station 5", "4=workshop zoom -4"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit 90"]
 shot = 12
 
 [[scene]]
@@ -3114,7 +3114,7 @@ jersey_color = "#263238"
 helmet_color = "#B71C1C"
 kit = "stripes"
 """
-at = ["2=workshop open", "2.6=workshop station 3", "4=workshop orbit 180"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit 180"]
 shot = 14
 
 [[scene]]
@@ -3135,7 +3135,7 @@ jersey_color = "#263238"
 helmet_color = "#B71C1C"
 kit = "stripes"
 """
-at = ["2=workshop open", "4=workshop zoom -3"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop zoom -3"]
 shot = 12
 
 [[scene]]
@@ -3244,7 +3244,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["3=workshop open", "3=fps on", "8=workshop.decor", "9=workshop.decor"]
+at = ["3=workshop open", "3.4=workshop room", "3=fps on", "8=workshop.decor", "9=workshop.decor"]
 shot = 12
 pick = false
 
@@ -3265,7 +3265,7 @@ jersey_color = "#EC407A"
 helmet_color = "#212121"
 kit = "chevrons"
 """
-at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit -90"]
 shot = 12
 
 [[scene]]
@@ -3286,12 +3286,12 @@ jersey_color = "#EC407A"
 helmet_color = "#212121"
 kit = "chevrons"
 """
-at = ["2=workshop open", "2.6=workshop station 4", "4=workshop zoom -4"]
+at = ["2=workshop open", "2.4=workshop room", "4=workshop orbit -90"]
 shot = 12
 
 [[scene]]
 name = "decor-walkthrough-video"
-description = "Video: a walk through the decorated workshop (made-up rider Lina Brook) – the hook wall, the bench side, the stand turned round to the front wall, the photo wall and a photo large, the dressing room"
+description = "Video: a walk through the decorated workshop (made-up rider Lina Brook) – the bike's list, the room turned round to the front wall, the photo wall and a photo large, the clothes"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 history = "scripts/fixtures/history-demo.json"
 photos = "scripts/fixtures/photo-wall"
@@ -3308,7 +3308,7 @@ jersey_color = "#F9A825"
 helmet_color = "#FAFAFA"
 kit = "band"
 """
-at = ["3=workshop open", "6=workshop station 4", "9=workshop station 3", "11=workshop orbit 90", "12.5=workshop orbit 90", "14.5=workshop photos", "17=workshop select", "19.5=workshop right", "22=workshop back", "23.5=workshop back", "25=workshop station 5", "28=workshop select"]
+at = ["3=workshop open", "5=workshop room", "11=workshop orbit 90", "12.5=workshop orbit 90", "14.5=workshop photos", "17=workshop select", "19.5=workshop right", "22=workshop back", "23.5=workshop back", "25=workshop.page clothes"]
 warmup = 2
 video = 30
 max_video_mb = 30
@@ -3317,21 +3317,21 @@ max_video_mb = 30
 
 [[scene]]
 name = "workshop-mirror"
-description = "Character corner (spec §14 Phase 4, W4): the rider stands in front of the changing corner's mirror, seen over the shoulder and in the mirror from the front (planar reflection, a second camera at half resolution) – a strong build with a ponytail, the aero jersey, aero bib shorts and the time-trial helmet bought with hearts; the rider's five hotspots (head, torso, hands, legs, feet)"
+description = "Character corner (spec §14 Phase 4, W4): the rider stands in front of the changing corner's mirror, seen over the shoulder and in the mirror from the front (planar reflection, a second camera at half resolution) – a strong build with a ponytail, the aero jersey, aero bib shorts and the time-trial helmet bought with hearts; the Clothes list beside the rider (4T)"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
 at = ["2=hearts.grant 2000", "2.1=workshop.buy helmet.tt.top", "2.2=workshop.buy jersey.aero.upper", "2.3=workshop.buy shorts.aero.upper", "2.4=character --build strong --hair 4 --hair-colour #B3482A --skin 6", "2.6=workshop open", "3.2=workshop mirror"]
 shot = 22
 
 [[scene]]
 name = "workshop-helmet-picker"
-description = "Character corner: the helmet picker (equipped base helmet, the shop's helmets by price with their benefit by speed – watts at 25 / 35 / 45 km/h and the speed gain on the flat and at 6 %), the time-trial helmet previewed live on the rider in the mirror"
+description = "Dressing room (4T): the page Helmet & cap with the prices of the helmets, the time-trial helmet tried on by the rider beside it"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 1000", "2.2=workshop open", "2.8=workshop mirror", "4.5=workshop select", "5=workshop down", "5.4=workshop down", "5.8=workshop down"]
+at = ["2=hearts.grant 1000", "2.2=workshop open", "2.8=workshop.page helmet --choose helmet.tt.top"]
 shot = 45
 
 [[scene]]
 name = "red-fedora-helmet-picker"
-description = "Dressing room: the helmet picker with the red fedora taken (free, spec 4C *Free kit items*) – the fedora equipped and focused, worn by a made-up rider (Nia Hill: long auburn hair, round glasses, teal kit) in the mirror"
+description = "Dressing room: the page Helmet & cap with the red fedora taken (free, spec 4C *Free kit items*) and worn by a made-up rider (Nia Hill: long auburn hair, round glasses, teal kit)"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Nia Hill\"\n[[rider]]\nname = \"Nia Hill\"\nweight_kg = 64.0\nheight_cm = 171.0\nbike = \"road-aero\"\njersey_color = \"#00897B\"\nhelmet_color = \"#F2F2EE\"\nkit = \"band\"\n"
 at = ["1=character --body b --hair long --hair-colour auburn --skin 3 --glasses 2", "1.2=kit.design --pattern band --jersey #00897B --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE", "1.5=workshop.buy helmet.red-fedora.entry", "2.2=workshop open", "2.8=workshop.dress head helmet"]
@@ -3347,7 +3347,7 @@ shot = 12
 
 [[scene]]
 name = "christmas-hat-helmet-picker"
-description = "Dressing room: the helmet picker with the Christmas hat taken (free, spec 4C *Free kit items*) – the hat equipped and focused, worn by a made-up rider (Lia Frost: blonde bun, red and white kit) in the mirror"
+description = "Dressing room: the page Helmet & cap with the Christmas hat taken (free, spec 4C *Free kit items*) and worn by a made-up rider (Lia Frost: blonde bun, red and white kit)"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Lia Frost\"\n[[rider]]\nname = \"Lia Frost\"\nweight_kg = 58.0\nheight_cm = 165.0\nbike = \"road-aero\"\njersey_color = \"#C62828\"\nhelmet_color = \"#F2F2EE\"\nkit = \"band\"\n"
 at = ["1=character --body b --hair bun --hair-colour #D8B46A --skin 2", "1.2=kit.design --pattern band --jersey #C62828 --second #F2F2EE --shorts #1E1E22 --socks #F2F2EE", "1.5=workshop.buy helmet.christmas-hat.entry", "2.2=workshop open", "2.8=workshop.dress head helmet"]
@@ -3380,7 +3380,7 @@ shot = 45
 name = "workshop-kit-video"
 description = "Video (spec §14 Phase 4, W4): the character corner – to the mirror, the helmet picker with the live preview (aero road, light, time-trial helmet), buying the time-trial helmet, a skinsuit and a new hairstyle, then Try on the bike: pedalling slowly on the repair stand, and back to standing"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 3000", "2.4=workshop open", "3.4=workshop mirror", "5.6=workshop select", "6.6=workshop down", "7.6=workshop down", "8.6=workshop down", "9.6=workshop.buy helmet.tt.top", "10.6=workshop back", "11.2=workshop.buy jersey.skinsuit.top", "12.2=character --hair 5", "13.2=character --hair 4 --hair-colour #D8B27A", "14.2=workshop slot-prev", "14.8=workshop select", "20.5=workshop back"]
+at = ["2=hearts.grant 3000", "2.4=workshop open", "3.4=workshop mirror", "5.6=workshop.page helmet", "6.6=workshop right", "7.6=workshop right", "8.6=workshop right", "9.6=workshop.buy helmet.tt.top", "10.6=workshop back", "11.2=workshop.buy jersey.skinsuit.top", "12.2=character --hair 5", "13.2=character --hair 4 --hair-colour #D8B27A", "14.8=workshop.dress try-on", "20.5=workshop back"]
 warmup = 2
 video = 22
 
@@ -3388,16 +3388,16 @@ video = 22
 
 [[scene]]
 name = "workshop-bench-catalogue"
-description = "The bench catalogue (spec §14 Phase 4, 4D, v3.23): at the workbench the road framesets by tier, cheapest first – alloy, carbon, the climbing and the aero frameset, each a new bike with the base parts on a new hook – and the complete builds; the carbon frameset focused with its card (its effect on the profile)"
+description = "New bikes (spec 14 Phase 4, 4T): *My bikes* with *New bike* unfolded – the framesets with their prices, with the basic parts or as a full build"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 6000", "2.2=workshop open", "2.8=workshop bench", "4.4=workshop select", "5.2=workshop down"]
+at = ["2=hearts.grant 6000", "2.2=workshop open", "2.8=workshop bench", "5.2=workshop down"]
 shot = 22
 
 [[scene]]
 name = "workshop-bench-plus-bought"
 description = "Buying a bike onto the + hook (spec §14 Phase 4, 4D, v3.23): the aero frameset bought as a complete build (with the mid-tier electronic groupset and alloy wheels) from the + hook's catalogue – it hangs on the new hook where the + was ('Road - aero 2'), the + one hook further right"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 9000", "2.2=workshop open", "2.8=workshop plus", "3.2=bikes.buy frame.road-aero.top --with groupset.road-electronic.mid --with wheels.road-alloy.mid", "3.6=workshop back"]
+at = ["2=hearts.grant 9000", "2.2=workshop open", "2.8=workshop plus", "3.2=bikes.buy frame.road-aero.top --with groupset.road-electronic.mid --with wheels.road-alloy.mid", "3.6=workshop room"]
 shot = 40
 
 [[scene]]
@@ -3460,9 +3460,9 @@ shot = 24
 
 [[scene]]
 name = "workshop-bench-video"
-description = "Video (spec §14 Phase 4, 4D, v3.23): the bench – the catalogue's pages (road framesets, complete builds), buying the carbon frameset onto the + hook, swapping the new bike onto the stand, and selling it again at the bench"
+description = "Video (spec 14 Phase 4, 4T): *My bikes* – new bikes with their prices, the carbon frameset bought onto a new hook, the new bike put on the stand, and sold again"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 6000", "2.4=workshop open", "3.4=workshop bench", "5=workshop select", "6=workshop down", "7=workshop compare", "7.6=workshop down", "8.6=workshop back", "9.6=workshop back", "10.6=workshop plus", "12=bikes.buy frame.road.upper", "14=workshop back", "15=workshop left", "16.4=workshop select", "19=workshop bench", "20=workshop up", "21=workshop select", "22.5=workshop select", "23.5=workshop up", "24.5=workshop select"]
+at = ["2=hearts.grant 6000", "2.4=workshop open", "3.4=workshop bench", "5=workshop down", "6=workshop down", "7=workshop down", "12=bikes.buy frame.road.upper", "14=workshop room", "17=bikes.select road-2", "20=workshop bench", "23=bikes.sell road-2"]
 warmup = 2
 video = 26
 
@@ -3470,37 +3470,37 @@ video = 26
 
 [[scene]]
 name = "workshop-picker-effect"
-description = "Workshop part picker (spec §14 Phase 4, W3): the road bike's tyres, the race tyres focused with the stock tyres pinned – the card's speed line from the server's build physics (+% flat, +% at 6 %), the bike's mass and speed against the stock bike, and the compare card's speed difference"
+description = "Workshop (4T): the page Wheels & tyres of the road bike, the race tyres tried on – the box says what they change against the ones fitted (weight and speed) and that this has no effect in Profile and Equal races"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 3000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop select", "5.6=workshop compare", "6=workshop down", "6.4=workshop down", "6.8=workshop down"]
+at = ["2=hearts.grant 3000", "2.2=workshop open", "2.8=workshop.page tyres --choose tyres.road.race"]
 shot = 22
 
 [[scene]]
 name = "bike-stand-tiles-wheels"
 description = "Bike stand tiles (spec §14 Phase 4, 4G Built v4.45): the road bike's wheels as tiles – a small rendering of each wheelset, its speed gain against the base wheels at 250 W / 75 kg on the flat and the 6 % climb, the weight difference and the price; the top carbon wheels focused and previewed on the stand bike; the bike's line against stock under the title"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop select", "5=workshop down", "5.4=workshop right"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page wheels", "5=workshop down", "5.4=workshop right"]
 shot = 24
 
 [[scene]]
 name = "bike-stand-tiles-capped"
 description = "Bike stand tiles on an upgraded aero road bike (spec §14 Phase 4, 4G Built v4.45): the top frame, carbon wheels, race tyres, top groupset and integrated cockpit fitted – the bike sits on the +1.5 % flat cap, so the tyre tiles show what the rider really gets within the cap and say 'capped'"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["1.5=hearts.grant 20000", "1.6=workshop.buy frame.road-aero.top --bike road-aero", "1.7=workshop.buy wheels.road-carbon.top --bike road-aero", "1.8=workshop.buy tyres.road.race --bike road-aero", "1.9=workshop.buy groupset.road-electronic.top --bike road-aero", "2=workshop.buy cockpit.road.integrated --bike road-aero", "2.1=bikes.select road-aero", "2.4=workshop open", "3=workshop select", "4=workshop slot-next", "4.4=workshop slot-next", "4.8=workshop select", "5.6=workshop right", "6=workshop right"]
+at = ["1.5=hearts.grant 20000", "1.6=workshop.buy frame.road-aero.top --bike road-aero", "1.7=workshop.buy wheels.road-carbon.top --bike road-aero", "1.8=workshop.buy tyres.road.race --bike road-aero", "1.9=workshop.buy groupset.road-electronic.top --bike road-aero", "2=workshop.buy cockpit.road.integrated --bike road-aero", "2.1=bikes.select road-aero", "2.4=workshop open", "3=workshop.page tyres", "5.6=workshop right", "6=workshop right"]
 shot = 24
 
 [[scene]]
 name = "bike-stand-tiles-paint"
 description = "Bike stand tiles (spec §14 Phase 4, 4G Built v4.45): the paint as tiles – the whole bike rendered in each colour, 'looks only'; the third colour focused and previewed on the frame"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-prev", "4.2=workshop select", "5=workshop right", "5.4=workshop right"]
+at = ["2.2=workshop open", "2.8=workshop.page paint", "5=workshop right", "5.4=workshop right"]
 shot = 24
 
 [[scene]]
 name = "bike-stand-tiles-profile-race"
 description = "Bike stand tiles during a Profile race (spec §14 Phase 4, 4G Built v4.45): parts are cosmetic there, so the tyre tiles say 'no effect in this Profile race' instead of a gain"
 args = ["--route", "loop", "--bots", "2", "--power", "250"]
-at = ["1.5=event race --km 3 --physics profile", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop select", "5.4=workshop right"]
+at = ["1.5=event race --km 3 --physics profile", "2.2=workshop open", "2.8=workshop.page tyres", "5.4=workshop right"]
 shot = 24
 
 [[scene]]
@@ -3531,7 +3531,7 @@ shot = 85
 name = "t6-carbon-stand"
 description = "Phase 8 T6: close-up of a carbon road bike on the workshop's repair stand – the frame painted bare carbon (twill weave under a clear coat), carbon wheels, cockpit, crank spider and bottle cages, the spun cassette and chainrings with anisotropic highlights, the race tyres' file tread, bar tape and the saddle leather"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "2.2=workshop.buy cockpit.road.carbon", "2.3=workshop.buy crankset.road.power", "2.4=workshop.buy tyres.road.race", "2.5=workshop.buy bottle_cages.carbon", "2.6=workshop.paint carbon", "3=workshop open", "3.6=workshop select", "5.2=workshop orbit -30", "5.6=workshop zoom 4"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "2.2=workshop.buy cockpit.road.carbon", "2.3=workshop.buy crankset.road.power", "2.4=workshop.buy tyres.road.race", "2.5=workshop.buy bottle_cages.carbon", "2.6=workshop.paint carbon", "3=workshop open", "5.2=workshop orbit -30", "5.6=workshop zoom 4"]
 shot = 30
 
 [[scene]]
@@ -3578,16 +3578,16 @@ video = 26
 
 [[scene]]
 name = "fix-groupset-picker"
-description = "Workshop (spec 4B): the top road groupset bought and fitted – its picker card lists the race crankset, cassette and chain fitted with it (in its price and weight)"
+description = "Workshop (spec 4B, 4T): the top road gear set bought and fitted – the page Gears with it on now, its crank as Standard"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=hearts.grant 9000", "2.1=workshop.buy crankset.road.power", "2.2=workshop.buy groupset.road-electronic.top", "2.6=workshop open", "3.2=workshop select", "4.2=workshop slot-next", "4.4=workshop slot-next", "4.6=workshop slot-next", "5=workshop select"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy crankset.road.power", "2.2=workshop.buy groupset.road-electronic.top", "2.6=workshop open", "3.2=workshop.page gears"]
 shot = 24
 
 [[scene]]
 name = "fix-groupset-crankset"
-description = "Workshop (spec 4B): after the power-meter crankset and then the top road groupset were bought, the crankset picker – the groupset's race crankset equipped 'with the groupset', the power crankset back among the owned parts"
+description = "Workshop (spec 4B, 4T): after the power meter crank and then the top road gear set were bought, the page Gears at the cranks – Standard (the gear set's) on now, the power meter crank still the rider's"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=hearts.grant 9000", "2.1=workshop.buy crankset.road.power", "2.2=workshop.buy groupset.road-electronic.top", "2.6=workshop open", "3.2=workshop select", "4.2=workshop slot-next", "4.4=workshop slot-next", "4.6=workshop slot-next", "4.8=workshop slot-next", "5.2=workshop select"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy crankset.road.power", "2.2=workshop.buy groupset.road-electronic.top", "2.6=workshop open", "3.2=workshop.page crankset"]
 shot = 24
 
 [[scene]]
@@ -3601,21 +3601,21 @@ shot = 12
 name = "fix-carbon-stand"
 description = "Bare carbon in the workshop (spec §14 Phase 8 T6): the road bike painted bare carbon with carbon wheels and cockpit on the stand – near-black under the clear coat, the twill weave in the highlights"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "2.2=workshop.buy cockpit.road.carbon", "2.6=workshop.paint carbon", "3=workshop open", "3.6=workshop select", "5.2=workshop orbit -30", "5.6=workshop zoom 4"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "2.2=workshop.buy cockpit.road.carbon", "2.6=workshop.paint carbon", "3=workshop open", "5.2=workshop orbit -30", "5.6=workshop zoom 4"]
 shot = 30
 
 [[scene]]
 name = "fix-mtb-fork"
 description = "Brushed metal (spec §14 Phase 8 T6): the MTB on the stand – the fork stanchions brushed along their length, the cassette, chainring, hubs and rotors spun about their axles"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=bikes.select mtb --now", "2.6=workshop open", "3.2=workshop select", "5=workshop orbit 60", "5.4=workshop zoom 3"]
+at = ["2=bikes.select mtb --now", "2.6=workshop open", "5=workshop orbit 60", "5.4=workshop zoom 3"]
 shot = 30
 
 [[scene]]
 name = "fix-mtb-fork-front"
 description = "Brushed metal (spec §14 Phase 8 T6): the MTB's fork from the other side, closer – linear brushing on the stanchions, spun front hub and rotor"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
-at = ["2=bikes.select mtb --now", "2.6=workshop open", "3.2=workshop select", "5=workshop orbit 120", "5.4=workshop zoom 5"]
+at = ["2=bikes.select mtb --now", "2.6=workshop open", "5=workshop orbit 120", "5.4=workshop zoom 5"]
 shot = 30
 
 [[scene]]
@@ -5334,7 +5334,7 @@ name = "char-editor-menu-body"
 description = "Character editor in the in-game menu: Workshop -> Character -> Body"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=menu workshop-page", "2.4=menu down", "2.8=menu down", "3.2=menu select", "3.8=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop.page body"]
 shot = 6
 pick = false
 
@@ -5343,7 +5343,7 @@ name = "char-editor-menu-hair"
 description = "Character editor in the in-game menu: Workshop -> Character -> Hair, the hair style chosen"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=menu workshop-page", "2.4=menu down", "2.8=menu down", "3.2=menu select", "3.6=menu down", "4.0=menu down", "4.4=menu select", "5.0=menu select", "5.6=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop.page hair"]
 shot = 7.5
 pick = false
 
@@ -5361,7 +5361,7 @@ name = "char-editor-tiles-hair"
 description = "Character editor (4N Visual editor): Workshop -> Character -> Hair -> Hair style as tiles in the side panel, the focused tile (long curly) shown on the rider at once, the camera on the face"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=menu workshop-page", "2.4=menu down", "2.8=menu down", "3.2=menu select", "3.6=menu down", "4.0=menu down", "4.4=menu select", "4.8=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down", "6.6=menu right", "7.0=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -5370,7 +5370,7 @@ name = "char-editor-tiles-shape"
 description = "Character editor (4N Visual editor): Body -> Shape as tiles, Match my weight marked, the focused shape (fat) on the whole rider beside the panel"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=menu workshop-page", "2.4=menu down", "2.8=menu down", "3.2=menu select", "3.8=menu select", "4.2=menu down", "4.6=menu select", "5.2=menu down", "5.6=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop.page body"]
 shot = 8
 pick = false
 
@@ -5379,7 +5379,7 @@ name = "char-editor-tiles-hair-colour"
 description = "Character editor (4N Visual editor): Hair -> Hair colour as colour swatches, the focused colour on the rider"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=menu workshop-page", "2.4=menu down", "2.8=menu down", "3.2=menu select", "3.6=menu down", "4.0=menu down", "4.4=menu select", "4.8=menu down", "5.2=menu select", "5.8=menu right", "6.2=menu right", "6.6=menu right", "7.0=menu down"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -5436,7 +5436,7 @@ name = "char2-face-20s-slim"
 description = "Character editor face close-up (4N step 2): Workshop -> Character -> Face and age, the head framed from a three-quarter view; 20s, slim, no glasses"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 20s --shape slim --hair short --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 20s --shape slim --hair short --glasses 1", "2.4=workshop.page face"]
 shot = 8
 pick = false
 
@@ -5445,7 +5445,7 @@ name = "char2-face-40s-normal-sport"
 description = "Character editor face close-up (4N step 2): Workshop -> Character -> Face and age, the head framed from a three-quarter view; 40s, normal, sport glasses, a classic moustache"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 40s --shape normal --hair side-part --glasses 2 --moustache classic", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 40s --shape normal --hair side-part --glasses 2 --moustache classic", "2.4=workshop.page face"]
 shot = 8
 pick = false
 
@@ -5454,7 +5454,7 @@ name = "char2-face-60s-ample-round"
 description = "Character editor face close-up (4N step 2): Workshop -> Character -> Face and age, the head framed from a three-quarter view; 60s, ample, round glasses, a full beard"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 60s --shape ample --hair long --glasses 3 --beard full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 60s --shape ample --hair long --glasses 3 --beard full", "2.4=workshop.page face"]
 shot = 8
 pick = false
 
@@ -5463,7 +5463,7 @@ name = "char2-face-70plus-obese-b"
 description = "Character editor face close-up (4N step 2): Workshop -> Character -> Face and age, the head framed from a three-quarter view; 70+, obese, base body B, round glasses, a low bun"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --age 70+ --shape obese --hair low-bun --glasses 3", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --age 70+ --shape obese --hair low-bun --glasses 3", "2.4=workshop.page face"]
 shot = 8
 pick = false
 
@@ -5472,7 +5472,7 @@ name = "char2-face-30s-skinny-c"
 description = "Character editor face close-up (4N step 2): Workshop -> Character -> Face and age, the head framed from a three-quarter view; 30s, skinny, base body C, dark skin, a goatee"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --age 30s --shape skinny --hair single-braid --skin 10 --glasses 1 --beard goatee", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --age 30s --shape skinny --hair single-braid --skin 10 --glasses 1 --beard goatee", "2.4=workshop.page body"]
 shot = 8
 pick = false
 
@@ -5481,7 +5481,7 @@ name = "char2-face-glasses-front"
 description = "Character editor face close-up (4N step 2): Eyes and make-up -> Glasses tiles, the face straight from the front, round glasses focused"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 50s --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.2=menu down", "4.4=menu down", "4.6=menu down", "4.8=menu select", "5.2=menu down", "6.0=menu select", "6.6=menu right", "7.0=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --age 50s --glasses 1", "2.4=workshop.page glasses"]
 shot = 30
 pick = false
 
@@ -5490,7 +5490,7 @@ name = "char2-face-helmet-aero"
 description = "Character editor face close-up (4N step 2) with the aero helmet bought and worn: Face and age page"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=hearts.grant 3000", "2.1=workshop.buy helmet.tt.top", "2.2=character --age 40s --glasses 2", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=hearts.grant 3000", "2.1=workshop.buy helmet.tt.top", "2.2=character --age 40s --glasses 2", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
@@ -5499,7 +5499,7 @@ name = "char2-tiles-hair"
 description = "Character editor picture tiles (4N step 2): Hair -> Hair style, each tile a rendering of the rider's head with that style (status line: the focused one's name)"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.2=menu select", "6=menu right", "6.4=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=workshop.page hair"]
 shot = 40
 pick = false
 
@@ -5508,7 +5508,7 @@ name = "char2-tiles-shape"
 description = "Character editor picture tiles (4N step 2): Body -> Shape, each tile the whole rider with that shape, Match my weight named"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.2=menu select", "4.6=menu down", "5.0=menu select", "5.6=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=workshop.page body"]
 shot = 30
 pick = false
 
@@ -5517,7 +5517,7 @@ name = "char2-tiles-base"
 description = "Character editor picture tiles (4N step 2): Body -> Base body A / B / C as renderings"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.2=menu select", "4.6=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=workshop.page body"]
 shot = 25
 pick = false
 
@@ -5526,7 +5526,7 @@ name = "char2-tiles-beard"
 description = "Character editor picture tiles (4N step 2): Facial hair -> Beard as renderings of the face"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu down", "5.2=menu select", "5.6=menu down", "6.0=menu select", "6.6=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=workshop.page beard"]
 shot = 30
 pick = false
 
@@ -5535,7 +5535,7 @@ name = "char2-tiles-age"
 description = "Character editor picture tiles (4N step 2): Face and age -> Age as renderings of the face (20s ... 70+)"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair short --hair-colour brown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.6=menu down", "4.8=menu select", "5.4=menu right", "5.8=menu right", "6.2=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair short --hair-colour brown", "2.4=workshop.page face"]
 shot = 30
 pick = false
 
@@ -5553,7 +5553,7 @@ name = "char2-mirror-helmet-tiles"
 description = "The workshop mirror (4N step 2): the helmet picker as picture tiles of the rider wearing each helmet, the face close-up"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.8=hearts.grant 3000", "2=workshop open", "2.6=workshop mirror", "4.4=workshop select", "5.0=workshop right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "1.8=hearts.grant 3000", "2=workshop open", "2.6=workshop.page helmet", "5.0=workshop right"]
 shot = 35
 pick = false
 
@@ -5572,7 +5572,7 @@ name = "char2-tiles-skin"
 description = "Skin tone selector (4N, asked 2026-11-17): Face and age -> Skin tone, the 16 tones as swatches light to dark, the focused dark tone on the rider's face close-up"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.6=menu down", "4.8=menu down", "5.2=menu select", "5.8=menu down", "6.2=menu down", "6.6=menu right", "7.0=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=workshop.page body"]
 shot = 10
 pick = false
 
@@ -5581,7 +5581,7 @@ name = "char2-tiles-skin-light"
 description = "Skin tone selector (4N): the lightest tone focused on the face close-up"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.6=menu down", "4.8=menu down", "5.2=menu select", "5.8=menu up", "6.2=menu left", "6.6=menu left", "7.0=menu left", "7.4=menu left"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2.4=workshop.page body"]
 shot = 10
 pick = false
 
@@ -5711,7 +5711,7 @@ name = "bare-tiles-hair"
 description = "Helmet off (4N Q28): Hair -> Hair style tiles, every picture and the close-up with the bare head (long hair focused)"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair-colour auburn", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.2=menu select", "6=menu right", "6.4=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair-colour auburn", "2.4=workshop.page hair"]
 shot = 40
 pick = false
 
@@ -5720,7 +5720,7 @@ name = "bare-face-close-up"
 description = "Helmet off (4N Q28): Face and age close-up with the bare head, an afro"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 75.0\nheight_cm = 178.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair afro --hair-colour black --age 40s", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --hair afro --hair-colour black --age 40s", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
@@ -5789,7 +5789,7 @@ pick = false
 name = "fix-stand-tiles-frame"
 description = "Bike stand tiles (4G): the frames as tiles, weights over 1,000 g with a thousands separator, the detail card inside the panel"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "4.2=workshop select", "5=workshop right"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page frame", "5=workshop right"]
 shot = 24
 pick = false
 
@@ -5797,7 +5797,7 @@ pick = false
 name = "fix-stand-tiles-groupset"
 description = "Bike stand tiles (4G): the groupsets as tiles, a top groupset focused – its detail card (with the parts it is fitted with) fits the panel"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5=workshop select", "5.8=workshop down", "6.2=workshop right"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page groupset", "5.8=workshop down", "6.2=workshop right"]
 shot = 24
 pick = false
 
@@ -5805,7 +5805,7 @@ pick = false
 name = "fix-stand-tiles-tyres"
 description = "Bike stand tiles (4G): the tyres picker as tiles, each tile's picture the whole 2:1 thumbnail framed on the part"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "5.0=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page tyres"]
 shot = 24
 pick = false
 
@@ -5813,7 +5813,7 @@ pick = false
 name = "fix-stand-tiles-cockpit"
 description = "Bike stand tiles (4G): the cockpit picker as tiles, each tile's picture the whole 2:1 thumbnail framed on the part"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.4=workshop slot-next", "5.8=workshop slot-next", "6.2=workshop slot-next", "7.0=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page cockpit"]
 shot = 24
 pick = false
 
@@ -5821,7 +5821,7 @@ pick = false
 name = "fix-stand-tiles-saddle"
 description = "Bike stand tiles (4G): the saddle picker as tiles, each tile's picture the whole 2:1 thumbnail framed on the part"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.4=workshop slot-next", "5.8=workshop slot-next", "6.2=workshop slot-next", "6.6=workshop slot-next", "7.0=workshop slot-next", "7.8=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page saddle"]
 shot = 24
 pick = false
 
@@ -5829,7 +5829,7 @@ pick = false
 name = "fix-stand-tiles-crankset"
 description = "Bike stand tiles (4G): the crankset picker as tiles, the drivetrain thumbnails without the wheels, square on from the drive side"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.8=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page crankset"]
 shot = 24
 pick = false
 
@@ -5837,7 +5837,7 @@ pick = false
 name = "fix-stand-tiles-cassette"
 description = "Bike stand tiles (4G): the cassette picker as tiles, the drivetrain thumbnails without the wheels, square on from the drive side"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.4=workshop slot-next", "6.2=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page cassette"]
 shot = 24
 pick = false
 
@@ -5845,7 +5845,7 @@ pick = false
 name = "fix-stand-tiles-chain"
 description = "Bike stand tiles (4G): the chain picker as tiles, the drivetrain thumbnails without the wheels, square on from the drive side"
 args = ["--route", "hills", "--bots", "3", "--power", "250"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5.0=workshop slot-next", "5.4=workshop slot-next", "5.8=workshop slot-next", "6.6=workshop select"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page chain"]
 shot = 24
 pick = false
 
@@ -5955,7 +5955,7 @@ pick = false
 name = "thumbs-dump"
 description = "Bike stand thumbnails (4G): every slot's part thumbnail of the road bike (stock and each fitting variant) saved as PNG into test-output/thumbs/dump/ (thumbs.dump, after the groupset tiles warmed the pipelines), the framing checked per slot"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
-at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop select", "3.8=workshop slot-next", "4.2=workshop slot-next", "4.6=workshop slot-next", "5=workshop select", "10=thumbs.dump test-output/thumbs/dump", "10=thumbs.dump test-output/thumbs/dump --profile mtb", "10=thumbs.dump test-output/thumbs/dump --profile tt"]
+at = ["2=hearts.grant 5000", "2.2=workshop open", "2.8=workshop.page groupset", "10=thumbs.dump test-output/thumbs/dump", "10=thumbs.dump test-output/thumbs/dump --profile mtb", "10=thumbs.dump test-output/thumbs/dump --profile tt"]
 shot = 60
 pick = false
 
@@ -6740,19 +6740,19 @@ pick = false
 
 [[scene]]
 name = "chin-f-bare-editor"
-description = "Chin (bug 2026-11-25): the helmet off – the character editor's face close-up (three-quarter view), base body C, 40s, short stubble beard, an afro"
+description = "Chin (bug 2026-11-25): the helmet off – on the workshop's page, base body C, 40s, short stubble beard, an afro"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Finn Gravel\"\n[[rider]]\nname = \"Finn Gravel\"\nweight_kg = 72.0\nheight_cm = 180.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --age 40s --hair afro --hair-colour black --skin 14 --beard short-stubble-beard --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --age 40s --hair afro --hair-colour black --skin 14 --beard short-stubble-beard --glasses 1", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
 [[scene]]
 name = "chin-f-bare-editor-clean"
-description = "Chin (bug 2026-11-25): the helmet off – the character editor's face close-up (three-quarter view), base body B, 30s, clean-shaven, mid-length hair, fair skin"
+description = "Chin (bug 2026-11-25): the helmet off – on the workshop's page, base body B, 30s, clean-shaven, mid-length hair, fair skin"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Gia Descender\"\n[[rider]]\nname = \"Gia Descender\"\nweight_kg = 61.0\nheight_cm = 168.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --age 30s --hair mid-length --hair-colour blond --skin 2 --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --age 30s --hair mid-length --hair-colour blond --skin 2 --glasses 1", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
@@ -6774,7 +6774,7 @@ name = "white-panels-stand-aero"
 description = "Regression (white panels, 2026-11-26): the red aero road bike on the workshop stand, side view – deep rims and down tube without white label panels"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 64.0\nheight_cm = 170.0\nbike = \"road-aero\"\nframe_color = \"#D9483B\"\njersey_color = \"#F2F2EE\"\n"
-at = ["2=workshop open", "2.6=workshop select"]
+at = ["2=workshop open"]
 shot = 12
 pick = false
 
@@ -6792,7 +6792,7 @@ name = "white-panels-stand-tt"
 description = "Regression (white panels, 2026-11-26): a blue time-trial bike on the stand – deep front rim and rear disc plain, no white stripes"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Bea Climber\"\n[[rider]]\nname = \"Bea Climber\"\nweight_kg = 82.0\nheight_cm = 188.0\nbike = \"tt\"\nframe_color = \"#1F5FBF\"\njersey_color = \"#FFB300\"\nhelmet_color = \"#1F5FBF\"\nskin = 7\n"
-at = ["2=workshop open", "2.6=workshop select"]
+at = ["2=workshop open"]
 shot = 12
 pick = false
 
@@ -6810,7 +6810,7 @@ name = "white-panels-stand-endurance-carbon"
 description = "Regression (white panels, 2026-11-26): a yellow endurance road bike with the top carbon wheels on the stand – plain deep rims, painted down tube"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Cleo Sprinter\"\n[[rider]]\nname = \"Cleo Sprinter\"\nweight_kg = 58.0\nheight_cm = 160.0\nbike = \"road\"\nframe_color = \"#E8C21A\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#111111\"\nhair_color = \"#C8A060\"\n"
-at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "3=workshop open", "3.6=workshop select"]
+at = ["2=hearts.grant 9000", "2.1=workshop.buy wheels.road-carbon.top", "3=workshop open"]
 shot = 14
 pick = false
 
@@ -6819,7 +6819,7 @@ name = "white-panels-stand-gravel"
 description = "Regression (white panels, 2026-11-26): a green gravel bike on the stand – the down tube's paint unbroken"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Dov Gravel\"\n[[rider]]\nname = \"Dov Gravel\"\nweight_kg = 74.0\nheight_cm = 179.0\nbike = \"gravel\"\nframe_color = \"#3E7D4F\"\njersey_color = \"#8E24AA\"\nskin = 4\n"
-at = ["2=workshop open", "2.6=workshop select"]
+at = ["2=workshop open"]
 shot = 12
 pick = false
 
@@ -6828,7 +6828,7 @@ name = "white-panels-stand-mtb"
 description = "Regression (white panels, 2026-11-26): a purple hardtail on the stand – the down tube's paint unbroken"
 args = ["--route", "hills", "--bots", "0", "--power", "200"]
 riders = "active = \"Eli Trail\"\n[[rider]]\nname = \"Eli Trail\"\nweight_kg = 70.0\nheight_cm = 175.0\nbike = \"mtb\"\nframe_color = \"#7A3FA0\"\njersey_color = \"#00897B\"\nhelmet_color = \"#F2F2EE\"\n"
-at = ["2=workshop open", "2.6=workshop select"]
+at = ["2=workshop open"]
 shot = 12
 
 # The chin-strap beard on the jaw line and the stubble free of the lips
@@ -6919,19 +6919,19 @@ pick = false
 
 [[scene]]
 name = "beard-fix-f-shortstubble-bare"
-description = "Beards (4N v6.40): the helmet off – the character editor's face close-up, base body C, 50s, short stubble beard (brown), an afro, dark skin"
+description = "Beards (4N v6.40): the helmet off – on the workshop's page, base body C, 50s, short stubble beard (brown), an afro, dark skin"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Finn Gravel\"\n[[rider]]\nname = \"Finn Gravel\"\nweight_kg = 74.0\nheight_cm = 181.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --age 50s --hair afro --hair-colour black --skin 13 --beard short-stubble-beard --facial-hair-colour #4A3020 --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --age 50s --hair afro --hair-colour black --skin 13 --beard short-stubble-beard --facial-hair-colour #4A3020 --glasses 1", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
 [[scene]]
 name = "beard-fix-g-chinstrap-bare"
-description = "Beards (4N v6.40): the helmet off – the character editor's face close-up, base body A, 30s, a blond chin-strap beard, mid-length hair, fair skin"
+description = "Beards (4N v6.40): the helmet off – on the workshop's page, base body A, 30s, a blond chin-strap beard, mid-length hair, fair skin"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Gia Descender\"\n[[rider]]\nname = \"Gia Descender\"\nweight_kg = 70.0\nheight_cm = 177.0\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --age 30s --hair mid-length --hair-colour blond --skin 3 --beard chin-strap --facial-hair-colour #D8B27A --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --age 30s --hair mid-length --hair-colour blond --skin 3 --beard chin-strap --facial-hair-colour #D8B27A --glasses 1", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
@@ -7614,7 +7614,7 @@ name = "newkit-workshop-stand"
 description = "The \"newk it\" bike on the workshop's repair stand (bought at the bench, in its livery): the black flake frame with its holographic glints fading to magenta, \"newk it\" in pink along the down tube, the unicorn on the head tube, pink inner fork and bar tape, the rims' letters"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -35", "5=workshop zoom 2"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -35", "5=workshop zoom 2"]
 shot = 9
 pick = false
 
@@ -7623,7 +7623,7 @@ name = "newkit-paint-stand-20"
 description = "The \"newk it\" bike's paint on the workshop stand, turned 20° the other way: the colour-shift pearl from another angle"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 20", "5=workshop zoom 2"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 20", "5=workshop zoom 2"]
 shot = 9
 pick = false
 
@@ -7632,7 +7632,7 @@ name = "newkit-paint-stand-90"
 description = "The \"newk it\" bike's paint on the workshop stand, turned 90° (head-on): the tubes seen at grazing angles, where the pearl turns green"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 90", "5=workshop zoom 2"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 90", "5=workshop zoom 2"]
 shot = 9
 pick = false
 
@@ -7641,7 +7641,7 @@ name = "newkit-paint-downtube"
 description = "Close-up of the \"newk it\" bike's down tube on the workshop stand where the black holographic sliver flake meets the colour-shift pearl"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -35", "5=workshop zoom 7"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -35", "5=workshop zoom 7"]
 shot = 9
 pick = false
 
@@ -7690,7 +7690,7 @@ name = "newkit-font-downtube"
 description = "Close-up of the \"newk it\" bike's down tube on the workshop stand: the pink lettering with its light outline (Gobold Uplow, baked as geometry)"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -35", "5=workshop zoom 7"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -35", "5=workshop zoom 7"]
 shot = 9
 pick = false
 
@@ -7699,7 +7699,7 @@ name = "newkit-font-rims"
 description = "The \"newk it\" bike on the workshop stand seen from the front quarter, close: the rims' lettering (pink at the front, yellow at the rear; Gobold Uplow, baked as geometry)"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -60", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -60", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -7708,7 +7708,7 @@ name = "newkit-font-rims-side"
 description = "The \"newk it\" bike on the workshop stand, turned the other way, close: the rims' lettering from the other side"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 20", "5=workshop zoom 3"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 20", "5=workshop zoom 3"]
 shot = 9
 pick = false
 
@@ -7793,7 +7793,7 @@ name = "newkit-hubs-right"
 description = "The \"newk it\" bike on the workshop stand from the right side, close: both hubs, the spokes and the down tube word"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 0", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 0", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -7802,7 +7802,7 @@ name = "newkit-hubs-left"
 description = "The \"newk it\" bike on the workshop stand from the left (disc) side, close: both hubs, the spokes and the down tube word"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Jo Lantern\"\n[[rider]]\nname = \"Jo Lantern\"\nweight_kg = 70.0\nheight_cm = 176.0\nbike = \"road-aero\"\njersey_color = \"#2E7D32\"\nhelmet_color = \"#1E1E22\"\nkit = \"stripes\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 180", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 180", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -7829,7 +7829,7 @@ name = "newkit-font-photo-a"
 description = "The \"newk it\" bike on the workshop stand from the front quarter like the owner's photo: the down tube's letters and the front rim"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit 150", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit 150", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -7838,7 +7838,7 @@ name = "newkit-font-photo-b"
 description = "The \"newk it\" bike on the workshop stand from the front quarter like the owner's photo: the down tube's letters and the front rim"
 args = ["--route", "hills", "--bots", "0", "--power", "0"]
 riders = "active = \"Mira Valley\"\n[[rider]]\nname = \"Mira Valley\"\nweight_kg = 61.0\nheight_cm = 168.0\nbike = \"road-aero\"\njersey_color = \"#FF2A93\"\nhelmet_color = \"#F2F2EE\"\nkit = \"sash\"\n"
-at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "3=workshop select", "4.5=workshop orbit -150", "5=workshop zoom 4"]
+at = ["1=hearts.grant 9000", "1.2=bikes.buy frame.road-aero.newkit", "1.4=bikes.select road-aero-2 --now", "2=workshop open", "4.5=workshop orbit -150", "5=workshop zoom 4"]
 shot = 9
 pick = false
 
@@ -8814,55 +8814,55 @@ pick = false
 
 [[scene]]
 name = "face-a-bare"
-description = "Faces (4N): Ada Rider, the helmet off in the character editor's face close-up - base body B, 20s, fair skin, long auburn hair, clean-shaven, no glasses"
+description = "Faces (4N): Ada Rider, the helmet off on the workshop's page - base body B, 20s, fair skin, long auburn hair, clean-shaven, no glasses"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 58.0\nheight_cm = 168.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape skinny --age 20s --hair long --hair-colour auburn --skin 1 --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape skinny --age 20s --hair long --hair-colour auburn --skin 1 --glasses 1", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
 [[scene]]
 name = "face-b-bare"
-description = "Faces (4N): Cyd Sprinter, the helmet off in the character editor's face close-up - base body C, 40s, brown skin, crew cut, short boxed beard, sport sunglasses"
+description = "Faces (4N): Cyd Sprinter, the helmet off on the workshop's page - base body C, 40s, brown skin, crew cut, short boxed beard, sport sunglasses"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Cyd Sprinter\"\n[[rider]]\nname = \"Cyd Sprinter\"\nweight_kg = 80.0\nheight_cm = 182.0\nbike = \"road-aero\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 40s --hair crew-cut --hair-colour #3B2A20 --skin 11 --beard short-boxed --glasses 2", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 40s --hair crew-cut --hair-colour #3B2A20 --skin 11 --beard short-boxed --glasses 2", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
 [[scene]]
 name = "face-c-bare"
-description = "Faces (4N): Dag Tourer, the helmet off in the character editor's face close-up - base body A, 70+, light skin, bald, grey full beard and classic moustache, round glasses"
+description = "Faces (4N): Dag Tourer, the helmet off on the workshop's page - base body A, 70+, light skin, bald, grey full beard and classic moustache, round glasses"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Dag Tourer\"\n[[rider]]\nname = \"Dag Tourer\"\nweight_kg = 96.0\nheight_cm = 176.0\nbike = \"gravel\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape ample --age 70+ --hair bald --skin 5 --beard full --moustache classic --glasses 3", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape ample --age 70+ --hair bald --skin 5 --beard full --moustache classic --glasses 3", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
 [[scene]]
 name = "face-d-bare"
-description = "Faces (4N): Eve Tourer, the helmet off in the character editor's face close-up - base body B, 60s, dark skin, greying low bun, clean-shaven, round glasses"
+description = "Faces (4N): Eve Tourer, the helmet off on the workshop's page - base body B, 60s, dark skin, greying low bun, clean-shaven, round glasses"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Eve Tourer\"\n[[rider]]\nname = \"Eve Tourer\"\nweight_kg = 70.0\nheight_cm = 170.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 60s --hair low-bun --hair-colour black --skin 14 --glasses 3", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 60s --hair low-bun --hair-colour black --skin 14 --glasses 3", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
 [[scene]]
 name = "face-e-bare"
-description = "Faces (4N): Finn Gravel, the helmet off in the character editor's face close-up - base body A, 30s, tan skin, short textured hair, stubble, no glasses"
+description = "Faces (4N): Finn Gravel, the helmet off on the workshop's page - base body A, 30s, tan skin, short textured hair, stubble, no glasses"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Finn Gravel\"\n[[rider]]\nname = \"Finn Gravel\"\nweight_kg = 72.0\nheight_cm = 180.0\nbike = \"gravel\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short-textured --hair-colour brown --skin 8 --beard stubble --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short-textured --hair-colour brown --skin 8 --beard stubble --glasses 1", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
 [[scene]]
 name = "face-f-bare"
-description = "Faces (4N): Gus Climber, the helmet off in the character editor's face close-up - base body C, 50s, light skin, side part, chin-strap beard and pencil moustache, sport sunglasses"
+description = "Faces (4N): Gus Climber, the helmet off on the workshop's page - base body C, 50s, light skin, side part, chin-strap beard and pencil moustache, sport sunglasses"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Gus Climber\"\n[[rider]]\nname = \"Gus Climber\"\nweight_kg = 64.0\nheight_cm = 174.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape skinny --age 50s --hair side-part --hair-colour light-brown --skin 3 --beard chin-strap --moustache pencil --glasses 2", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape skinny --age 50s --hair side-part --hair-colour light-brown --skin 3 --beard chin-strap --moustache pencil --glasses 2", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
@@ -8948,10 +8948,10 @@ pick = false
 
 [[scene]]
 name = "hair-short-bare"
-description = "Hair (4N): Ada Rider, the helmet off in the character editor's face close-up - base body A, 30s, light skin, short brown hair"
+description = "Hair (4N): Ada Rider, the helmet off on the workshop's page - base body A, 30s, light skin, short brown hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -8984,10 +8984,10 @@ pick = false
 
 [[scene]]
 name = "hair-buzz-bare"
-description = "Hair (4N): Bo Climber, the helmet off in the character editor's face close-up - base body A, 40s, dark skin, black buzz cut"
+description = "Hair (4N): Bo Climber, the helmet off on the workshop's page - base body A, 40s, dark skin, black buzz cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Bo Climber\"\n[[rider]]\nname = \"Bo Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 40s --hair buzz-cut --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 40s --hair buzz-cut --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9020,10 +9020,10 @@ pick = false
 
 [[scene]]
 name = "hair-long-bare"
-description = "Hair (4N): Cara Tourer, the helmet off in the character editor's face close-up - base body B, 20s, fair skin, long auburn hair"
+description = "Hair (4N): Cara Tourer, the helmet off on the workshop's page - base body B, 20s, fair skin, long auburn hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9056,10 +9056,10 @@ pick = false
 
 [[scene]]
 name = "hair-tail-bare"
-description = "Hair (4N): Dee Sprinter, the helmet off in the character editor's face close-up - base body B, 30s, tan skin, dark-brown ponytail"
+description = "Hair (4N): Dee Sprinter, the helmet off on the workshop's page - base body B, 30s, tan skin, dark-brown ponytail"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Dee Sprinter\"\n[[rider]]\nname = \"Dee Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 30s --hair ponytail --hair-colour #3B2A20 --skin 9 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 30s --hair ponytail --hair-colour #3B2A20 --skin 9 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9092,10 +9092,10 @@ pick = false
 
 [[scene]]
 name = "hair-bun-bare"
-description = "Hair (4N): Elin Gravel, the helmet off in the character editor's face close-up - base body B, 50s, light skin, greying blond bun"
+description = "Hair (4N): Elin Gravel, the helmet off on the workshop's page - base body B, 50s, light skin, greying blond bun"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Elin Gravel\"\n[[rider]]\nname = \"Elin Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 50s --hair bun --hair-colour #D8B27A --skin 7 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 50s --hair bun --hair-colour #D8B27A --skin 7 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9128,10 +9128,10 @@ pick = false
 
 [[scene]]
 name = "hair-shaved-bare"
-description = "Hair (4N): Gil Puncheur, the helmet off in the character editor's face close-up - base body A, 30s, very dark skin, shaved head"
+description = "Hair (4N): Gil Puncheur, the helmet off on the workshop's page - base body A, 30s, very dark skin, shaved head"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Gil Puncheur\"\n[[rider]]\nname = \"Gil Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair shaved --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair shaved --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9164,10 +9164,10 @@ pick = false
 
 [[scene]]
 name = "hair-crew-bare"
-description = "Hair (4N): Hugo Rouleur, the helmet off in the character editor's face close-up - base body A, 60s, light skin, greying crew cut"
+description = "Hair (4N): Hugo Rouleur, the helmet off on the workshop's page - base body A, 60s, light skin, greying crew cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Hugo Rouleur\"\n[[rider]]\nname = \"Hugo Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9200,10 +9200,10 @@ pick = false
 
 [[scene]]
 name = "hair-textured-bare"
-description = "Hair (4N): Ivo Baroudeur, the helmet off in the character editor's face close-up - base body C, 20s, olive skin, short textured dark-brown hair"
+description = "Hair (4N): Ivo Baroudeur, the helmet off on the workshop's page - base body C, 20s, olive skin, short textured dark-brown hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ivo Baroudeur\"\n[[rider]]\nname = \"Ivo Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 20s --hair short-textured --hair-colour #3B2A20 --skin 10 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 20s --hair short-textured --hair-colour #3B2A20 --skin 10 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9236,10 +9236,10 @@ pick = false
 
 [[scene]]
 name = "hair-side-bare"
-description = "Hair (4N): Jon Climber, the helmet off in the character editor's face close-up - base body C, 50s, fair skin, greying brown side part"
+description = "Hair (4N): Jon Climber, the helmet off on the workshop's page - base body C, 50s, fair skin, greying brown side part"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Jon Climber\"\n[[rider]]\nname = \"Jon Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 50s --hair side-part --hair-colour #6B4426 --skin 3 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 50s --hair side-part --hair-colour #6B4426 --skin 3 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9272,10 +9272,10 @@ pick = false
 
 [[scene]]
 name = "hair-curly-bare"
-description = "Hair (4N): Kofi Sprinter, the helmet off in the character editor's face close-up - base body C, 30s, brown skin, short black curls"
+description = "Hair (4N): Kofi Sprinter, the helmet off on the workshop's page - base body C, 30s, brown skin, short black curls"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Kofi Sprinter\"\n[[rider]]\nname = \"Kofi Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 30s --hair short-curly --hair-colour #15110F --skin 12 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 30s --hair short-curly --hair-colour #15110F --skin 12 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9308,10 +9308,10 @@ pick = false
 
 [[scene]]
 name = "hair-afro-bare"
-description = "Hair (4N): Lena Tourer, the helmet off in the character editor's face close-up - base body B, 20s, dark skin, black afro"
+description = "Hair (4N): Lena Tourer, the helmet off on the workshop's page - base body B, 20s, dark skin, black afro"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Lena Tourer\"\n[[rider]]\nname = \"Lena Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9344,10 +9344,10 @@ pick = false
 
 [[scene]]
 name = "hair-pixie-bare"
-description = "Hair (4N): Mia Gravel, the helmet off in the character editor's face close-up - base body B, 40s, very fair skin, red pixie cut"
+description = "Hair (4N): Mia Gravel, the helmet off on the workshop's page - base body B, 40s, very fair skin, red pixie cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Mia Gravel\"\n[[rider]]\nname = \"Mia Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9380,10 +9380,10 @@ pick = false
 
 [[scene]]
 name = "hair-mid-bare"
-description = "Hair (4N): Nora Rider, the helmet off in the character editor's face close-up - base body B, 20s, light-tan skin, blond mid-length hair"
+description = "Hair (4N): Nora Rider, the helmet off on the workshop's page - base body B, 20s, light-tan skin, blond mid-length hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Nora Rider\"\n[[rider]]\nname = \"Nora Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair mid-length --hair-colour #D8B27A --skin 8 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair mid-length --hair-colour #D8B27A --skin 8 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9416,10 +9416,10 @@ pick = false
 
 [[scene]]
 name = "hair-longcurly-bare"
-description = "Hair (4N): Oda Climber, the helmet off in the character editor's face close-up - base body B, 30s, dark skin, long dark-brown curls"
+description = "Hair (4N): Oda Climber, the helmet off on the workshop's page - base body B, 30s, dark skin, long dark-brown curls"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Oda Climber\"\n[[rider]]\nname = \"Oda Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 30s --hair long-curly --hair-colour #3B2A20 --skin 14 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 30s --hair long-curly --hair-colour #3B2A20 --skin 14 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9452,10 +9452,10 @@ pick = false
 
 [[scene]]
 name = "hair-lowtail-bare"
-description = "Hair (4N): Pia Rouleur, the helmet off in the character editor's face close-up - base body B, 60s, brown skin, greying black low ponytail"
+description = "Hair (4N): Pia Rouleur, the helmet off on the workshop's page - base body B, 60s, brown skin, greying black low ponytail"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Pia Rouleur\"\n[[rider]]\nname = \"Pia Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 60s --hair low-ponytail --hair-colour #15110F --skin 11 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 60s --hair low-ponytail --hair-colour #15110F --skin 11 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9488,10 +9488,10 @@ pick = false
 
 [[scene]]
 name = "hair-braid-bare"
-description = "Hair (4N): Quin Puncheur, the helmet off in the character editor's face close-up - base body B, 20s, light skin, copper braid"
+description = "Hair (4N): Quin Puncheur, the helmet off on the workshop's page - base body B, 20s, light skin, copper braid"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Quin Puncheur\"\n[[rider]]\nname = \"Quin Puncheur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair single-braid --hair-colour #C0682E --skin 4 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair single-braid --hair-colour #C0682E --skin 4 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9524,10 +9524,10 @@ pick = false
 
 [[scene]]
 name = "hair-braids-bare"
-description = "Hair (4N): Rae Sprinter, the helmet off in the character editor's face close-up - base body B, 30s, very dark skin, two black braids"
+description = "Hair (4N): Rae Sprinter, the helmet off on the workshop's page - base body B, 30s, very dark skin, two black braids"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Rae Sprinter\"\n[[rider]]\nname = \"Rae Sprinter\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 30s --hair two-braids --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 30s --hair two-braids --hair-colour #15110F --skin 16 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9560,10 +9560,10 @@ pick = false
 
 [[scene]]
 name = "hair-lowbun-bare"
-description = "Hair (4N): Sol Tourer, the helmet off in the character editor's face close-up - base body B, 70+, light skin, grey low bun"
+description = "Hair (4N): Sol Tourer, the helmet off on the workshop's page - base body B, 70+, light skin, grey low bun"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Sol Tourer\"\n[[rider]]\nname = \"Sol Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 70+ --hair low-bun --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 70+ --hair low-bun --hair-colour #6B4426 --skin 5 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9596,10 +9596,10 @@ pick = false
 
 [[scene]]
 name = "hair-locs-bare"
-description = "Hair (4N): Tam Gravel, the helmet off in the character editor's face close-up - base body A, 30s, dark skin, dark-brown locs tied back"
+description = "Hair (4N): Tam Gravel, the helmet off on the workshop's page - base body A, 30s, dark skin, dark-brown locs tied back"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Tam Gravel\"\n[[rider]]\nname = \"Tam Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair locs-tied-back --hair-colour #3B2A20 --skin 15 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair locs-tied-back --hair-colour #3B2A20 --skin 15 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9632,10 +9632,10 @@ pick = false
 
 [[scene]]
 name = "hair-rows-bare"
-description = "Hair (4N): Uli Baroudeur, the helmet off in the character editor's face close-up - base body A, 20s, dark skin, black cornrows"
+description = "Hair (4N): Uli Baroudeur, the helmet off on the workshop's page - base body A, 20s, dark skin, black cornrows"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Uli Baroudeur\"\n[[rider]]\nname = \"Uli Baroudeur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 20s --hair cornrows --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 20s --hair cornrows --hair-colour #15110F --skin 13 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9650,10 +9650,10 @@ pick = false
 
 [[scene]]
 name = "hair-line-long-forehead"
-description = "Hair (4N): the hairline at the forehead and the temple, Cara Tourer with the helmet off in the character editor, the camera 25 cm off - base body B, 20s, fair skin, long auburn hair"
+description = "Hair (4N): the hairline at the forehead and the temple, Cara Tourer with the helmet off in the workshop, the camera 25 cm off - base body B, 20s, fair skin, long auburn hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Cara Tourer\"\n[[rider]]\nname = \"Cara Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair long --hair-colour #7E3A24 --skin 2 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9668,10 +9668,10 @@ pick = false
 
 [[scene]]
 name = "hair-line-crew-forehead"
-description = "Hair (4N): the hairline at the forehead and the temple, Hugo Rouleur with the helmet off in the character editor, the camera 25 cm off - base body A, 60s, light skin, greying crew cut"
+description = "Hair (4N): the hairline at the forehead and the temple, Hugo Rouleur with the helmet off in the workshop, the camera 25 cm off - base body A, 60s, light skin, greying crew cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Hugo Rouleur\"\n[[rider]]\nname = \"Hugo Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 60s --hair crew-cut --hair-colour #A0703F --skin 4 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9686,10 +9686,10 @@ pick = false
 
 [[scene]]
 name = "hair-line-pixie-forehead"
-description = "Hair (4N): the hairline at the forehead and the temple, Mia Gravel with the helmet off in the character editor, the camera 25 cm off - base body B, 40s, very fair skin, red pixie cut"
+description = "Hair (4N): the hairline at the forehead and the temple, Mia Gravel with the helmet off in the workshop, the camera 25 cm off - base body B, 40s, very fair skin, red pixie cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Mia Gravel\"\n[[rider]]\nname = \"Mia Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 40s --hair pixie --hair-colour #B3482A --skin 1 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9704,10 +9704,10 @@ pick = false
 
 [[scene]]
 name = "hair-line-afro-forehead"
-description = "Hair (4N): the hairline at the forehead and the temple, Lena Tourer with the helmet off in the character editor, the camera 25 cm off - base body B, 20s, dark skin, black afro"
+description = "Hair (4N): the hairline at the forehead and the temple, Lena Tourer with the helmet off in the workshop, the camera 25 cm off - base body B, 20s, dark skin, black afro"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Lena Tourer\"\n[[rider]]\nname = \"Lena Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 150 10 0.24"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 20s --hair afro --hair-colour #15110F --skin 15 --beard none --moustache none --glasses 1", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -9721,294 +9721,150 @@ shot = 9
 pick = false
 
 # The hairline with age (4N Q36 (c)): every hairline bare-headed in the
-# character editor, front and high three-quarter. Written by
+# workshop, from the front. Written by
 # scripts/hair-scenes.py.
 
 [[scene]]
 name = "hairline-v30-full-front"
-description = "Hairline (4N Q36): Vito Rider, Full, bare-headed in the character editor, from the front - base body A, 30s, light skin, short dark-brown hair"
+description = "Hairline (4N Q36): Vito Rider, Full, bare-headed in the workshop, from the front - base body A, 30s, light skin, short dark-brown hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-v30-full-top"
-description = "Hairline (4N Q36): Vito Rider, Full, bare-headed in the character editor, from a high three-quarter view - base body A, 30s, light skin, short dark-brown hair"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-v30-receding-front"
-description = "Hairline (4N Q36): Vito Rider, Receding, bare-headed in the character editor, from the front - base body A, 30s, light skin, short dark-brown hair"
+description = "Hairline (4N Q36): Vito Rider, Receding, bare-headed in the workshop, from the front - base body A, 30s, light skin, short dark-brown hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-v30-receding-top"
-description = "Hairline (4N Q36): Vito Rider, Receding, bare-headed in the character editor, from a high three-quarter view - base body A, 30s, light skin, short dark-brown hair"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-v30-thinning-crown-front"
-description = "Hairline (4N Q36): Vito Rider, Thinning crown, bare-headed in the character editor, from the front - base body A, 30s, light skin, short dark-brown hair"
+description = "Hairline (4N Q36): Vito Rider, Thinning crown, bare-headed in the workshop, from the front - base body A, 30s, light skin, short dark-brown hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-v30-thinning-crown-top"
-description = "Hairline (4N Q36): Vito Rider, Thinning crown, bare-headed in the character editor, from a high three-quarter view - base body A, 30s, light skin, short dark-brown hair"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-v30-both-front"
-description = "Hairline (4N Q36): Vito Rider, Both, bare-headed in the character editor, from the front - base body A, 30s, light skin, short dark-brown hair"
+description = "Hairline (4N Q36): Vito Rider, Both, bare-headed in the workshop, from the front - base body A, 30s, light skin, short dark-brown hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-v30-both-top"
-description = "Hairline (4N Q36): Vito Rider, Both, bare-headed in the character editor, from a high three-quarter view - base body A, 30s, light skin, short dark-brown hair"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Vito Rider\"\n[[rider]]\nname = \"Vito Rider\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 30s --hair short --hair-colour #3B2A20 --skin 4 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-w50-full-front"
-description = "Hairline (4N Q36): Wes Climber, Full, bare-headed in the character editor, from the front - base body A, 50s, dark skin, greying black crew cut"
+description = "Hairline (4N Q36): Wes Climber, Full, bare-headed in the workshop, from the front - base body A, 50s, dark skin, greying black crew cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-w50-full-top"
-description = "Hairline (4N Q36): Wes Climber, Full, bare-headed in the character editor, from a high three-quarter view - base body A, 50s, dark skin, greying black crew cut"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-w50-receding-front"
-description = "Hairline (4N Q36): Wes Climber, Receding, bare-headed in the character editor, from the front - base body A, 50s, dark skin, greying black crew cut"
+description = "Hairline (4N Q36): Wes Climber, Receding, bare-headed in the workshop, from the front - base body A, 50s, dark skin, greying black crew cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-w50-receding-top"
-description = "Hairline (4N Q36): Wes Climber, Receding, bare-headed in the character editor, from a high three-quarter view - base body A, 50s, dark skin, greying black crew cut"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-w50-thinning-crown-front"
-description = "Hairline (4N Q36): Wes Climber, Thinning crown, bare-headed in the character editor, from the front - base body A, 50s, dark skin, greying black crew cut"
+description = "Hairline (4N Q36): Wes Climber, Thinning crown, bare-headed in the workshop, from the front - base body A, 50s, dark skin, greying black crew cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-w50-thinning-crown-top"
-description = "Hairline (4N Q36): Wes Climber, Thinning crown, bare-headed in the character editor, from a high three-quarter view - base body A, 50s, dark skin, greying black crew cut"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-w50-both-front"
-description = "Hairline (4N Q36): Wes Climber, Both, bare-headed in the character editor, from the front - base body A, 50s, dark skin, greying black crew cut"
+description = "Hairline (4N Q36): Wes Climber, Both, bare-headed in the workshop, from the front - base body A, 50s, dark skin, greying black crew cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-w50-both-top"
-description = "Hairline (4N Q36): Wes Climber, Both, bare-headed in the character editor, from a high three-quarter view - base body A, 50s, dark skin, greying black crew cut"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-x70-full-front"
-description = "Hairline (4N Q36): Xan Tourer, Full, bare-headed in the character editor, from the front - base body A, 70+, medium skin, grey side part"
+description = "Hairline (4N Q36): Xan Tourer, Full, bare-headed in the workshop, from the front - base body A, 70+, medium skin, grey side part"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-x70-full-top"
-description = "Hairline (4N Q36): Xan Tourer, Full, bare-headed in the character editor, from a high three-quarter view - base body A, 70+, medium skin, grey side part"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline full", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-x70-receding-front"
-description = "Hairline (4N Q36): Xan Tourer, Receding, bare-headed in the character editor, from the front - base body A, 70+, medium skin, grey side part"
+description = "Hairline (4N Q36): Xan Tourer, Receding, bare-headed in the workshop, from the front - base body A, 70+, medium skin, grey side part"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-x70-receding-top"
-description = "Hairline (4N Q36): Xan Tourer, Receding, bare-headed in the character editor, from a high three-quarter view - base body A, 70+, medium skin, grey side part"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline receding", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-x70-thinning-crown-front"
-description = "Hairline (4N Q36): Xan Tourer, Thinning crown, bare-headed in the character editor, from the front - base body A, 70+, medium skin, grey side part"
+description = "Hairline (4N Q36): Xan Tourer, Thinning crown, bare-headed in the workshop, from the front - base body A, 70+, medium skin, grey side part"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-x70-thinning-crown-top"
-description = "Hairline (4N Q36): Xan Tourer, Thinning crown, bare-headed in the character editor, from a high three-quarter view - base body A, 70+, medium skin, grey side part"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline thinning-crown", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-x70-both-front"
-description = "Hairline (4N Q36): Xan Tourer, Both, bare-headed in the character editor, from the front - base body A, 70+, medium skin, grey side part"
+description = "Hairline (4N Q36): Xan Tourer, Both, bare-headed in the workshop, from the front - base body A, 70+, medium skin, grey side part"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-x70-both-top"
-description = "Hairline (4N Q36): Xan Tourer, Both, bare-headed in the character editor, from a high three-quarter view - base body A, 70+, medium skin, grey side part"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Xan Tourer\"\n[[rider]]\nname = \"Xan Tourer\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 70+ --hair side-part --hair-colour #6B4426 --skin 7 --beard none --moustache none --glasses 1 --greying on --hairline both", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-y60-full-front"
-description = "Hairline (4N Q36): Yuri Gravel, Full, bare-headed in the character editor, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
+description = "Hairline (4N Q36): Yuri Gravel, Full, bare-headed in the workshop, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-y60-full-top"
-description = "Hairline (4N Q36): Yuri Gravel, Full, bare-headed in the character editor, from a high three-quarter view - base body C, 60s, fair skin, red short hair (kept its colour)"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline full", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline full", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-y60-receding-front"
-description = "Hairline (4N Q36): Yuri Gravel, Receding, bare-headed in the character editor, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
+description = "Hairline (4N Q36): Yuri Gravel, Receding, bare-headed in the workshop, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-y60-receding-top"
-description = "Hairline (4N Q36): Yuri Gravel, Receding, bare-headed in the character editor, from a high three-quarter view - base body C, 60s, fair skin, red short hair (kept its colour)"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline receding", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline receding", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-y60-thinning-crown-front"
-description = "Hairline (4N Q36): Yuri Gravel, Thinning crown, bare-headed in the character editor, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
+description = "Hairline (4N Q36): Yuri Gravel, Thinning crown, bare-headed in the workshop, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-y60-thinning-crown-top"
-description = "Hairline (4N Q36): Yuri Gravel, Thinning crown, bare-headed in the character editor, from a high three-quarter view - base body C, 60s, fair skin, red short hair (kept its colour)"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline thinning-crown", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline thinning-crown", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-y60-both-front"
-description = "Hairline (4N Q36): Yuri Gravel, Both, bare-headed in the character editor, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
+description = "Hairline (4N Q36): Yuri Gravel, Both, bare-headed in the workshop, from the front - base body C, 60s, fair skin, red short hair (kept its colour)"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-y60-both-top"
-description = "Hairline (4N Q36): Yuri Gravel, Both, bare-headed in the character editor, from a high three-quarter view - base body C, 60s, fair skin, red short hair (kept its colour)"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Yuri Gravel\"\n[[rider]]\nname = \"Yuri Gravel\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline both", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body c --shape normal --age 60s --hair short --hair-colour #B3482A --skin 2 --beard none --moustache none --glasses 1 --greying off --hairline both", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
@@ -10017,25 +9873,16 @@ name = "hairline-zoe70-by-age-front"
 description = "Hairline (4N Q36): Zoe Rouleur, the hairline the age proposes for body B at 70+ (thinning crown), from the front - base body B, 70+, brown skin, grey mid-length hair"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Zoe Rouleur\"\n[[rider]]\nname = \"Zoe Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 70+ --hair mid-length --hair-colour #3B2A20 --skin 12 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 180 10 0.62"]
-shot = 10
-pick = false
-
-[[scene]]
-name = "hairline-zoe70-by-age-top"
-description = "Hairline (4N Q36): Zoe Rouleur, the hairline the age proposes for body B at 70+ (thinning crown), from a high three-quarter view - base body B, 70+, brown skin, grey mid-length hair"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Zoe Rouleur\"\n[[rider]]\nname = \"Zoe Rouleur\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 70+ --hair mid-length --hair-colour #3B2A20 --skin 12 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.5=camera.closeup face 150 50 0.7"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --shape normal --age 70+ --hair mid-length --hair-colour #3B2A20 --skin 12 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=workshop.page hair"]
 shot = 10
 pick = false
 
 [[scene]]
 name = "hairline-editor-page"
-description = "Hairline (4N Q36): the character editor's hair page with its Hairline row (by age: receding), Wes Climber - base body A, 50s, dark skin, greying black crew cut"
+description = "Hairline (4N Q36): the workshop's hair page with its hairline (More) (by age: receding), Wes Climber - base body A, 50s, dark skin, greying black crew cut"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Wes Climber\"\n[[rider]]\nname = \"Wes Climber\"\nweight_kg = 68.0\nheight_cm = 175.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu down", "4.8=menu select", "5.4=menu down", "5.8=menu down", "6.2=menu down"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body a --shape normal --age 50s --hair crew-cut --hair-colour #15110F --skin 14 --beard none --moustache none --glasses 1 --hairline by-age", "2.4=workshop.page hair"]
 shot = 9
 pick = false
 
@@ -10047,19 +9894,10 @@ pick = false
 
 [[scene]]
 name = "fshape-classic-front"
-description = "Face shapes (4N Q35): Classic, Ada Rider, from the front - base body B, 30s, fair skin, short textured hair, clean-shaven, no glasses, helmet off in the character editor"
+description = "Face shapes (4N Q35): Classic, Ada Rider, from the front - base body B, 30s, fair skin, short textured hair, clean-shaven, no glasses, helmet off in the workshop"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 60.0\nheight_cm = 168.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face classic --body b --shape slim --age 30s --hair short-textured --hair-colour #6B4426 --skin 2 --glasses 1 --eyes hazel", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 180 0 0.38"]
-shot = 9
-pick = false
-
-[[scene]]
-name = "fshape-classic-threeq"
-description = "Face shapes (4N Q35): Classic, Ada Rider, three-quarter - base body B, 30s, fair skin, short textured hair, clean-shaven, no glasses, helmet off in the character editor"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Ada Rider\"\n[[rider]]\nname = \"Ada Rider\"\nweight_kg = 60.0\nheight_cm = 168.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face classic --body b --shape slim --age 30s --hair short-textured --hair-colour #6B4426 --skin 2 --glasses 1 --eyes hazel", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 140 -4 0.38"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face classic --body b --shape slim --age 30s --hair short-textured --hair-colour #6B4426 --skin 2 --glasses 1 --eyes hazel", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
@@ -10101,19 +9939,10 @@ pick = false
 
 [[scene]]
 name = "fshape-round-front"
-description = "Face shapes (4N Q35): Round, Dag Tourer, from the front - base body C, 60s, light skin, grey side part, full beard and classic moustache, round glasses, helmet off in the character editor"
+description = "Face shapes (4N Q35): Round, Dag Tourer, from the front - base body C, 60s, light skin, grey side part, full beard and classic moustache, round glasses, helmet off in the workshop"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Dag Tourer\"\n[[rider]]\nname = \"Dag Tourer\"\nweight_kg = 92.0\nheight_cm = 176.0\nbike = \"gravel\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face round --body c --shape ample --age 60s --hair side-part --hair-colour #9C9A96 --skin 6 --beard full --moustache classic --glasses 3 --eyes blue", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 180 0 0.38"]
-shot = 9
-pick = false
-
-[[scene]]
-name = "fshape-round-threeq"
-description = "Face shapes (4N Q35): Round, Dag Tourer, three-quarter - base body C, 60s, light skin, grey side part, full beard and classic moustache, round glasses, helmet off in the character editor"
-args = ["--route", "hills", "--bots", "0"]
-riders = "active = \"Dag Tourer\"\n[[rider]]\nname = \"Dag Tourer\"\nweight_kg = 92.0\nheight_cm = 176.0\nbike = \"gravel\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face round --body c --shape ample --age 60s --hair side-part --hair-colour #9C9A96 --skin 6 --beard full --moustache classic --glasses 3 --eyes blue", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "5=camera.closeup face 140 -4 0.38"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --face round --body c --shape ample --age 60s --hair side-part --hair-colour #9C9A96 --skin 6 --beard full --moustache classic --glasses 3 --eyes blue", "2.4=workshop.page face"]
 shot = 9
 pick = false
 
@@ -10137,10 +9966,10 @@ pick = false
 
 [[scene]]
 name = "fshape-tiles"
-description = "Face shapes (4N Q35): the character editor's face page, the Face shape tiles - five renderings, Square focused and shown on the rider - Fay Climber, base body B, 30s, olive skin"
+description = "Face shapes (4N Q35): the workshop's face page - Fay Climber, base body B, 30s, olive skin"
 args = ["--route", "hills", "--bots", "0"]
 riders = "active = \"Fay Climber\"\n[[rider]]\nname = \"Fay Climber\"\nweight_kg = 61.0\nheight_cm = 170.0\nbike = \"road\"\n"
-at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --age 30s --hair low-bun --hair-colour #3B2A20 --skin 8 --glasses 1", "2.4=menu workshop-page", "2.8=menu down", "3.2=menu down", "3.6=menu select", "4.0=menu down", "4.4=menu select", "4.8=menu select", "5.4=menu right", "5.8=menu right"]
+at = ["0.5=time pause", "0.5=time 2026-06-20 13:00", "2=character --body b --age 30s --hair low-bun --hair-colour #3B2A20 --skin 8 --glasses 1", "2.4=workshop.page face"]
 shot = 30
 pick = false
 
@@ -11173,7 +11002,7 @@ jersey_color = "#8E24AA"
 helmet_color = "#FFFFFF"
 kit = "stripes"
 """
-at = ["2=workshop open", "3=workshop zoom 3"]
+at = ["2=workshop open", "2.4=workshop room", "3=workshop zoom 3"]
 shot = 12
 
 [[scene]]
@@ -11194,7 +11023,7 @@ jersey_color = "#8E24AA"
 helmet_color = "#FFFFFF"
 kit = "stripes"
 """
-at = ["2=workshop open", "3=workshop zoom -3"]
+at = ["2=workshop open", "2.4=workshop room", "3=workshop zoom -3"]
 shot = 12
 
 [[scene]]
@@ -11215,7 +11044,7 @@ jersey_color = "#FDD835"
 helmet_color = "#212121"
 kit = "chevrons"
 """
-at = ["2=workshop open", "2.6=workshop select", "3.6=workshop orbit 200"]
+at = ["2=workshop open", "3.6=workshop orbit 200"]
 shot = 12
 
 # --- Reverse and autodrive from wild mode (spec 3.2 *Negative watts reverse*,

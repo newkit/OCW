@@ -13,7 +13,6 @@ use std::collections::BTreeSet;
 
 use ocw_assets::coverage::{self, Side};
 use ocw_assets::parts::Slot;
-use ocw_client::menu::character::{self as menu_ch, Attr};
 use ocw_core::ProfileId;
 
 use super::picker::{self, CharSlot, MirrorSlot, Region};
@@ -51,7 +50,6 @@ fn every_rider_option_of_the_check_is_in_the_lists() {
     let w = wallet();
     let g = w.get("Ann").unwrap();
     let all = coverage::rider_entries();
-    let rider = ocw_client::riders::Rider::default();
     // The kit: each catalogue item a row of its slot's picker.
     for slot in Slot::KIT {
         // The glasses' picker is one: the free ones and the pairs (4C).
@@ -85,17 +83,16 @@ fn every_rider_option_of_the_check_is_in_the_lists() {
             );
         }
     }
-    // The character lists: the dressing room's choices and the menu's
-    // tiles, entry for entry.
-    for (category, attr) in [
-        ("hair", Some(Attr::HairStyle)),
-        ("face", Some(Attr::FaceShape)),
-        ("moustache", Some(Attr::Moustache)),
-        ("beard", Some(Attr::Beard)),
-        ("glasses", Some(Attr::Glasses)),
-        ("body", Some(Attr::Base)),
-        ("fringe", None),
-        ("eyeliner", Some(Attr::Eyeliner)),
+    // The character lists, entry for entry.
+    for category in [
+        "hair",
+        "face",
+        "moustache",
+        "beard",
+        "glasses",
+        "body",
+        "fringe",
+        "eyeliner",
     ] {
         let n = all
             .iter()
@@ -109,9 +106,6 @@ fn every_rider_option_of_the_check_is_in_the_lists() {
         };
         assert_eq!(c.choices().len(), n, "{category}: dressing room");
         assert_eq!(picker::free_rows(c).len(), n, "{category}: rows");
-        if let Some(a) = attr {
-            assert_eq!(menu_ch::tiles(a, &rider).len(), n, "{category}: menu tiles");
-        }
     }
 }
 
@@ -272,7 +266,7 @@ fn every_item_of_the_workshop_and_the_dressing_room_has_a_name() {
             check(&format!("kit {slot:?}"), names);
         }
     }
-    // The dressing room's free choices and the menu editor's tiles.
+    // The rider's free choices.
     for slot in MirrorSlot::ALL {
         if let MirrorSlot::Char(c) = slot {
             let names = picker::free_rows(c)
@@ -280,31 +274,6 @@ fn every_item_of_the_workshop_and_the_dressing_room_has_a_name() {
                 .map(|r| picker::row_text(cat, r, balance).0)
                 .collect();
             check(&format!("dressing room {c:?}"), names);
-        }
-    }
-    let rider = ocw_client::riders::Rider::default();
-    for a in Attr::ALL {
-        // The skin tones are numbered swatches (a longer label does not
-        // fit the page); every other tile has a name, and the large
-        // grids of renderings (the hair styles) name the focused one in
-        // the status line.
-        if a == Attr::Skin {
-            continue;
-        }
-        let names: Vec<String> = menu_ch::tiles(a, &rider)
-            .into_iter()
-            .map(|t| t.label)
-            .collect();
-        check(&format!("menu {a:?}"), names.clone());
-        let g = menu_ch::grid(a, &rider);
-        if !ocw_render::menu::grid_labels(&g) {
-            for (i, n) in names.iter().enumerate() {
-                assert_eq!(
-                    &menu_ch::status(a, &rider, i),
-                    n,
-                    "{a:?}: the status names it"
-                );
-            }
         }
     }
 }

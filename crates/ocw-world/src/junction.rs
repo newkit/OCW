@@ -3522,8 +3522,60 @@ impl JunctionSet {
     /// results do not depend on the order: every rule is a function of the
     /// graph alone; a cluster across a block border is made in each block
     /// that asks for it.
-    pub fn for_each_block(&mut self, g: &RoadGraph, block_m: f64, mut f: impl FnMut(&Self, usize)) {
+    pub fn for_each_block(&mut self, g: &RoadGraph, block_m: f64, f: impl FnMut(&Self, usize)) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let workers = std::thread::available_parallelism().map_or(1, usize::from);
+        #[cfg(target_arch = "wasm32")]
+        let workers = 1;
+        self.visit_blocks(g, block_m, workers, f);
+    }
+
+    // The three regional passes all ask for a rule or its patch at
+    // every vertex. Fill the existing slots in parallel, then let the
+    // caller read them in order. Never keep two blocks' meshes live.
+    fn prepare_rules(&self, g: &RoadGraph, block: &[usize], workers: usize) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // Rule costs vary. Share out small groups, with enough vertices
+        // per worker to justify starting a thread.
+        let workers = workers.min(block.len() / 128);
+        if workers < 2 {
+            return;
+        }
+        let next = AtomicUsize::new(0);
+        let prepare = || loop {
+            const BATCH: usize = 8;
+            let start = next.fetch_add(BATCH, Ordering::Relaxed);
+            if start >= block.len() {
+                break;
+            }
+            for &v in &block[start..(start + BATCH).min(block.len())] {
+                let _ = self.rule(g, v);
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..workers {
+                // If this host cannot add a worker the caller still
+                // finishes all remaining groups.
+                if std::thread::Builder::new()
+                    .spawn_scoped(scope, prepare)
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            prepare();
+        });
+    }
+
+    fn visit_blocks(
+        &mut self,
+        g: &RoadGraph,
+        block_m: f64,
+        workers: usize,
+        mut f: impl FnMut(&Self, usize),
+    ) {
         for block in vertex_blocks(g, block_m) {
+            self.prepare_rules(g, &block, workers);
             for v in block {
                 f(self, v);
             }
@@ -6333,6 +6385,8 @@ pub(crate) mod slots;
 mod union;
 pub mod wear;
 
+#[cfg(test)]
+mod block_tests;
 #[cfg(test)]
 mod tests;
 

@@ -216,6 +216,15 @@ pub fn classify(key: &str) -> Option<Class> {
             "vegetation (road_clear)",
             Fail,
         ),
+        // No generated plant stands in a stream or pond with a bed (section
+        // `WDET`; mapped trees stay where they are).
+        "plants.in_water" => safety(
+            "I1",
+            "plant_in_water",
+            "plant",
+            "vegetation (road_clear)",
+            Fail,
+        ),
         // Lining, frame, floor, walls and ground close at every portal
         // (decision 2026-12-24, `ocw_render::portal_rules`).
         "portal.gap" => safety("I25", "portal_gap", "place", "tunnels (tunnel_mesh)", Fail),
@@ -365,6 +374,7 @@ pub fn classify(key: &str) -> Option<Class> {
             "m",
             "junction outlines (no surface)",
         ),
+        _ if k.starts_with("road.steep.") => quality("I7", "steep_road", "%", HEIGHTS),
         _ if k.starts_with("road.vertical.grade_over_limit.") => {
             quality("I7", "grade_over_limit", "%", HEIGHTS)
         }
@@ -734,6 +744,12 @@ pub fn quality_level(pkg: &WorldPackage, r: &LintReport) -> QualityLevel {
     let mut tiles: BTreeMap<(i32, i32), (usize, usize)> = BTreeMap::new();
     for f in &r.found {
         let Some(c) = classify(&f.key) else { continue };
+        // This is a list of actual slopes, including mountain paths that
+        // follow their terrain. None of those observations alone is a
+        // defect. Existing grade limits, kinks and steps still count.
+        if c.name == "steep_road" {
+            continue;
+        }
         let entry = q
             .classes
             .entry(c.name.to_string())
@@ -935,11 +951,12 @@ pub fn accept(
 }
 
 /// Every class name with its class (for [`accept`]).
-const KEYS: [&str; 71] = [
+const KEYS: &[&str] = &[
     "clear.detail",
     "clear.tunnel.other",
     "plants.on_road",
     "plants.in_tunnel",
+    "plants.in_water",
     "portal.gap",
     "portal.on_road",
     "portal.tubes",
@@ -965,6 +982,7 @@ const KEYS: [&str; 71] = [
     "junction.unsurfaced.step",
     "junction.unsurfaced.overlap",
     "junction.unsurfaced.verge",
+    "road.steep.profile",
     "road.vertical.grade_over_limit.other",
     "road.vertical.kink.other",
     "road.vertical.step",

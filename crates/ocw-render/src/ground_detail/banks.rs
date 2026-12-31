@@ -5,7 +5,7 @@
 use ocw_world::bridges::Bridge;
 use ocw_world::geo::Projection;
 use ocw_world::road_clear::PlantShape;
-use ocw_world::water_detail::{Cell, Surface, Vertex, WaterTile};
+use ocw_world::water_detail::{Cell, Ends, Surface, Vertex, WaterTile};
 
 use super::*;
 
@@ -145,6 +145,7 @@ struct Bank<'a> {
     water: &'a WaterTile,
     decks: &'a [&'a Bridge],
     region: FloraRegion,
+    ends: Ends,
 }
 
 impl Bank<'_> {
@@ -171,6 +172,15 @@ impl Bank<'_> {
         );
         let [lo, top, hi, bottom] = self.rect;
         if x < lo || x >= hi || z < top || z >= bottom || !(ctx.keep)(x, z) {
+            return None;
+        }
+        // Fewer towards a stream's end, none where the plain ribbon begins.
+        let thin = h01(
+            (x * 100.).round() as i64,
+            (z * 100.).round() as i64,
+            0x656e_6473,
+        );
+        if thin >= self.ends.shows(q.x, q.y) {
             return None;
         }
         let mut y = self.dry(q)?;
@@ -290,6 +300,7 @@ pub(super) fn scatter(
         water,
         decks,
         region: FloraRegion::at(pkg.origin.0, pkg.origin.1),
+        ends: water.ends(),
     };
     for row in extent(1) {
         let base = row * n;

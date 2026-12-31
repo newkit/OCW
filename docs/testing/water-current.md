@@ -18,7 +18,7 @@ the other covers the part of the shared span on its own ground.
 At a shallow angle this can include a bank beyond the midpoint.
 While waiting, an exposed tip fades at the last known sample.
 A true spring keeps its first span when both tiles are present.
-Over the last four metres of a fitted bed the current blends into
+Over the last ten metres of a fitted bed the current blends into
 that of the adjoining line. The renderer follows the distance along
 the bed so both banks blend together on a bend. This is a visual
 estimate. No measurement of discharge or rider physics is involved.

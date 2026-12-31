@@ -1109,7 +1109,7 @@ impl RoutePlan {
     pub fn with_tracks(
         net: &RoadNetwork,
         name: impl Into<String>,
-        steps: Vec<Segment>,
+        mut steps: Vec<Segment>,
         tracks: Vec<TrackPart>,
         is_loop: bool,
     ) -> Result<Self, RouteBreak> {
@@ -1162,7 +1162,9 @@ impl RoutePlan {
                     true
                 }
                 (Segment::Turnaround(_), Segment::Turnaround(_)) => false,
-                (a @ Segment::Edge { .. }, b @ Segment::Edge { .. }) => joins(net, a, b),
+                (Segment::Edge { .. }, Segment::Edge { .. }) => {
+                    join_edges(net, &mut steps[i - 1..=i])
+                }
             };
             if !ok {
                 return Err(match (steps[i - 1], steps[i]) {
@@ -1178,6 +1180,11 @@ impl RoutePlan {
             return Err(RouteBreak::BadTurn {
                 step: steps.len() - 1,
             });
+        }
+        // On later laps the first road starts at its vertex (see `step`).
+        // Join the last road to it without moving the first lap's start.
+        if is_loop && let Some(s) = closing_edge(net, &steps) {
+            steps[last] = s;
         }
         let mut starts_m = Vec::with_capacity(steps.len());
         let mut at = 0.0;
@@ -1438,38 +1445,45 @@ impl RoutePlan {
 
     /// Whether the end joins the start (a loop can be ridden in laps).
     pub fn closes(&self, net: &RoadNetwork) -> bool {
-        let first = self.steps[0];
-        let last = *self.steps.last().expect("not empty");
-        let Segment::Edge {
-            edge, from_m, to_m, ..
-        } = first
-        else {
-            return false;
-        };
-        let start_v = net.start_vertex(edge, to_m >= from_m);
-        match last {
-            Segment::Edge {
-                edge: le,
-                from_m: lf,
-                to_m: lt,
-            } => {
-                let len = net.geometry(le).length();
-                let at_end = if lt >= lf {
-                    lt >= len - JOIN_TOLERANCE_M
-                } else {
-                    lt <= JOIN_TOLERANCE_M
-                };
-                at_end && net.end_vertex(le, lt >= lf) == start_v
-            }
-            Segment::Turnaround(_) | Segment::Track(_) => false,
-        }
+        closing_edge(net, &self.steps).is_some()
     }
 }
 
-/// Whether edge step `b` starts where edge step `a` ends: at a shared
-/// vertex (both at their edge's ends) or at the same point of one edge.
-fn joins(net: &RoadNetwork, a: Segment, b: Segment) -> bool {
-    let (
+/// Exact offset if the step reaches the vertex in this direction.
+fn vertex_offset(net: &RoadNetwork, edge: usize, forward: bool, at: f64) -> Option<f64> {
+    if forward {
+        let len = net.geometry(edge).length();
+        (at >= len - JOIN_TOLERANCE_M).then_some(len)
+    } else {
+        (at <= JOIN_TOLERANCE_M).then_some(0.0)
+    }
+}
+
+/// The last road joined to the first vertex. Even when both are the
+/// same edge, the next lap starts at its vertex, never at a split.
+fn closing_edge(net: &RoadNetwork, steps: &[Segment]) -> Option<Segment> {
+    let Segment::Edge { edge, from_m, to_m } = *steps.first()? else {
+        return None;
+    };
+    let start = net.start_vertex(edge, to_m >= from_m);
+    let mut last = *steps.last()?;
+    let Segment::Edge { edge, from_m, to_m } = &mut last else {
+        return None;
+    };
+    let forward = *to_m >= *from_m;
+    if net.end_vertex(*edge, forward) != start {
+        return None;
+    }
+    *to_m = vertex_offset(net, *edge, forward, *to_m)?;
+    Some(last)
+}
+
+/// Join two roads at their shared vertex, or accept a split on one edge.
+/// A stored distance can fall just short of the end (centimetres in a
+/// route file, even a few bits after a grid cut). Use the exact offsets
+/// for a vertex join so `RidePath::end_vertex` can follow the next road.
+fn join_edges(net: &RoadNetwork, pair: &mut [Segment]) -> bool {
+    let [
         Segment::Edge {
             edge: ea,
             from_m: fa,
@@ -1480,25 +1494,26 @@ fn joins(net: &RoadNetwork, a: Segment, b: Segment) -> bool {
             from_m: fb,
             to_m: tb,
         },
-    ) = (a, b)
+    ] = pair
     else {
         return false;
     };
-    if ea == eb && (tb >= fb) == (ta >= fa) && (fb - ta).abs() <= JOIN_TOLERANCE_M {
+    let (a_forward, b_forward) = (*ta >= *fa, *tb >= *fb);
+    if ea == eb && a_forward == b_forward && (*fb - *ta).abs() <= JOIN_TOLERANCE_M {
         return true;
     }
-    let (la, lb) = (net.geometry(ea).length(), net.geometry(eb).length());
-    let a_end = if ta >= fa {
-        (ta >= la - JOIN_TOLERANCE_M).then(|| net.edge(ea).to)
-    } else {
-        (ta <= JOIN_TOLERANCE_M).then(|| net.edge(ea).from)
+    if net.end_vertex(*ea, a_forward) != net.start_vertex(*eb, b_forward) {
+        return false;
+    }
+    let (Some(end), Some(start)) = (
+        vertex_offset(net, *ea, a_forward, *ta),
+        vertex_offset(net, *eb, !b_forward, *fb),
+    ) else {
+        return false;
     };
-    let b_start = if tb >= fb {
-        (fb <= JOIN_TOLERANCE_M).then(|| net.edge(eb).from)
-    } else {
-        (fb >= lb - JOIN_TOLERANCE_M).then(|| net.edge(eb).to)
-    };
-    matches!((a_end, b_start), (Some(x), Some(y)) if x == y)
+    *ta = end;
+    *fb = start;
+    true
 }
 
 #[cfg(test)]
@@ -1582,6 +1597,134 @@ mod tests {
         assert!(!plan.closes(&n));
         // Back to the stored form.
         assert_eq!(GraphRoute::from_plan(&plan, &n), west_to_east());
+    }
+
+    /// Two roads meet at their `to` ends. The stored edge length can be a
+    /// few bits short after a grid cut (Masca) or rounded to centimetres in
+    /// a route file. Both steps must meet exactly on the rider's path.
+    #[test]
+    fn a_rounded_join_carries_the_rider_onto_the_next_road() {
+        use crate::graph::RoadClass;
+        use crate::junction::fixtures::{Road, graph};
+        use crate::{RidePath, Track};
+
+        let length = 84.213_101_239_833_29;
+        let v = [[0.0, 0.0], [length, 0.0], [2.0 * length, 0.0]];
+        let road = |a| Road::straight(&v, a, 1, RoadClass::Secondary, 4.0, |_| 0.0);
+        let n = Arc::new(RoadNetwork::new(graph(&v, vec![road(0), road(2)])));
+        let mut r = west_to_east();
+        r.steps = vec![
+            RouteStep::Edge {
+                id: EdgeId(1),
+                from_m: 0.12,
+                to_m: n.geometry(0).length().next_down(),
+            },
+            RouteStep::Edge {
+                id: EdgeId(2),
+                from_m: n.geometry(1).length().next_down(),
+                to_m: 0.18,
+            },
+        ];
+        let (file, _) = GraphRoute::parse(&r.to_text(None)).unwrap();
+        for route in [r, file] {
+            let plan = Arc::new(route.resolve(&n).unwrap());
+            let mut path = RidePath::on_route(n.clone(), plan.clone(), 0.0, 0);
+            path.extend(85.0, &mut |j| j.default);
+            assert!(path.end_m() > 100.0, "stopped at {}", path.end_m());
+            assert_eq!(path.locate(100.0).unwrap().0, 1);
+            assert!(path.route_progress(100.0).unwrap().on_route);
+            assert!((path.sample(100.0).position[0] - 100.12).abs() < 1e-8);
+            assert!((plan.start_of(1) - (length - 0.12)).abs() < 1e-8);
+            assert!((plan.length_m() - (2.0 * length - 0.30)).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn a_rounded_loop_end_meets_the_first_road_on_the_next_lap() {
+        use crate::RidePath;
+        use crate::graph::RoadClass;
+        use crate::junction::fixtures::{Road, graph};
+
+        let v = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let roads = (0..4)
+            .map(|i| Road::straight(&v, i, (i + 1) % 4, RoadClass::Secondary, 4.0, |_| 0.0))
+            .collect();
+        let n = Arc::new(RoadNetwork::new(graph(&v, roads)));
+        let mut steps: Vec<_> = (0..4).map(|i| Segment::whole(&n, i, true)).collect();
+        if let Segment::Edge { from_m, .. } = &mut steps[0] {
+            *from_m = 10.0;
+        }
+        if let Segment::Edge { to_m, .. } = &mut steps[3] {
+            *to_m = 99.997;
+        }
+        let plan = Arc::new(RoutePlan::new(&n, "loop", steps, true).unwrap());
+        assert!(plan.closes(&n));
+        assert_eq!(plan.start(), (0, 10.0, true));
+        let mut path = RidePath::on_route(n, plan, 0.0, 0);
+        for d in 0..=425 {
+            path.extend(f64::from(d), &mut |j| j.default);
+        }
+        assert_eq!(path.route_progress(425.0).unwrap().lap, 1);
+        assert_eq!(path.locate(425.0).unwrap().0, 0);
+    }
+
+    #[test]
+    fn a_short_self_loop_closes_at_the_vertex_even_inside_the_split_tolerance() {
+        use crate::graph::RoadClass;
+        use crate::junction::fixtures::{Road, graph};
+
+        let v = [[0.0, 0.0]];
+        let mut road = Road::straight(&v, 0, 0, RoadClass::Path, 1.0, |_| 0.0);
+        road.points = vec![v[0], [0.1, 0.0], [0.1, 0.1], [0.0, 0.1], v[0]];
+        let n = RoadNetwork::new(graph(&v, vec![road]));
+        let leg = |to_m| Segment::Edge {
+            edge: 0,
+            from_m: 0.1,
+            to_m,
+        };
+        let plan = RoutePlan::new(&n, "loop", vec![leg(0.398)], true).unwrap();
+        assert!(plan.closes(&n));
+        assert_eq!(plan.steps, [leg(n.geometry(0).length())]);
+    }
+
+    #[test]
+    fn a_rounded_join_still_requires_both_offsets_within_tolerance() {
+        let n = net();
+        let plan = |end, start| {
+            let mut r = west_to_east();
+            if let RouteStep::Edge { to_m, .. } = &mut r.steps[0] {
+                *to_m = end;
+            }
+            if let RouteStep::Edge { from_m, .. } = &mut r.steps[1] {
+                *from_m = start;
+            }
+            r.resolve(&n)
+        };
+        assert_eq!(plan(0.5, 0.5), west_to_east().resolve(&n));
+        for r in [plan(0.501, 0.0), plan(0.0, 0.501)] {
+            assert_eq!(r, Err(RouteBreak::Gap { step: 1 }));
+        }
+    }
+
+    #[test]
+    fn a_split_or_turn_near_a_vertex_keeps_its_own_offset() {
+        let n = net();
+        let leg = |from_m, to_m| Segment::Edge {
+            edge: 0,
+            from_m,
+            to_m,
+        };
+        for steps in [
+            vec![leg(100.0, 0.3), leg(0.3, 0.1)],
+            vec![
+                leg(100.0, 0.3),
+                Segment::Turnaround(TurnReason::Manual),
+                leg(0.3, 100.0),
+            ],
+        ] {
+            let plan = RoutePlan::new(&n, "partial", steps.clone(), false).unwrap();
+            assert_eq!(plan.steps, steps);
+        }
     }
 
     #[test]

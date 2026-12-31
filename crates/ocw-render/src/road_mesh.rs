@@ -568,6 +568,69 @@ pub(crate) fn open_joints(
     }
 }
 
+/// The look of the carriageway of `s`, without a round end's.
+fn strip_look(s: &RoadStrip, ctx: &RoadContext<'_>) -> SurfaceLook {
+    let layer = s.surface.code();
+    let code = MarkCode::of(&s.dress, s.class, s.surface, &s.condition);
+    let c = crate::package::road_colour(s.class, s.surface);
+    SurfaceLook {
+        far: ctx.colour(layer, [c[0], c[1], c[2]]),
+        half: s.width_m / 2.0,
+        b: [
+            code_b(layer, Kind::Surface, code.extra_code()),
+            code.lines_code() as f32,
+        ],
+    }
+}
+
+/// The carriageway of `s` drawn on beyond its end row `row` ([left, right],
+/// as shaped; `last`: its last one) up to `far` (from left to right, the
+/// first and last at the corners): what lies open between it and the
+/// surface it joins.
+pub(crate) fn end_fill(
+    m: &mut MeshArrays,
+    s: &RoadStrip,
+    last: bool,
+    row: [[f32; 3]; 2],
+    far: &[Vec3],
+    ctx: &RoadContext<'_>,
+) {
+    let look = strip_look(s, ctx);
+    let lift = Vec3::Y * crate::ROAD_SURFACE_LIFT_M;
+    let [l, r] = row.map(|q| Vec3::from(q) + lift);
+    let length: f32 = (s.points.windows(2))
+        .map(|w| Vec3::from(w[0]).distance(Vec3::from(w[1])))
+        .sum();
+    let (v, dv) = if last {
+        (s.dress.start_m + length, 1.0)
+    } else {
+        (s.dress.start_m, -1.0)
+    };
+    let base = m.positions.len() as u32;
+    for (k, f) in far.iter().enumerate() {
+        let t = k as f32 / (far.len() - 1).max(1) as f32;
+        let near = l.lerp(r, t);
+        let f = *f + lift;
+        let u = look.half * (2.0 * t - 1.0);
+        for (q, d) in [(near, 0.0), (f, f.xz().distance(near.xz()))] {
+            vertex(m, q, Vec3::Y, look.far, look.half, [u, v + dv * d], look.b);
+        }
+    }
+    for k in 0..far.len() as u32 - 1 {
+        let [a, b, c, d] = [0, 1, 2, 3].map(|i| base + 2 * k + i);
+        for t in [[a, b, c], [b, d, c]] {
+            let p = t.map(|i| Vec3::from(m.positions[i as usize]).xz());
+            let turn = (p[1] - p[0]).perp_dot(p[2] - p[0]);
+            // Up-facing: negative 2D cross product in (x, z).
+            if turn < -1e-6 {
+                m.indices.extend(t);
+            } else if turn > 1e-6 {
+                m.indices.extend([t[0], t[2], t[1]]);
+            }
+        }
+    }
+}
+
 /// Whether a carriageway quad between rows `i` and `i + 1` has a triangle
 /// facing down (wound clockwise seen from above: culled, a hole).
 fn quad_flipped(e: &[[Vec3; 2]], i: usize) -> bool {

@@ -87,7 +87,18 @@ impl Account {
     pub fn send_action(&self, id: u64, action: ocw_account_api::workshop::Action) -> bool {
         match &self.worker {
             Some(w) => {
-                w.send(Cmd::WorkshopAct { id, action });
+                let account = {
+                    let sh = w.shared.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(s) = &sh.workshop.synced else {
+                        return false;
+                    };
+                    s.state.account.clone()
+                };
+                w.send(Cmd::WorkshopAct {
+                    id,
+                    action,
+                    account,
+                });
                 true
             }
             None => false,

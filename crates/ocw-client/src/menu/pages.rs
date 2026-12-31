@@ -30,29 +30,10 @@ pub enum Page {
     Riders,
     /// Editing one rider (index into the profiles).
     Rider(usize),
-    Workshop,
-    /// A rider's bike and look (index into the profiles; Workshop → Bike).
-    Bike(usize),
-    /// Workshop → Character (spec §14 Phase 4, 4N N10; rows from
-    /// `menu::character`, for the active rider): its categories.
-    Character,
-    /// … the body: base body, shape (any; weight and height propose one,
-    /// *Match my weight*).
-    CharacterBody,
-    /// … face and age: the face shape (4N Q35), the appearance age, skin,
-    /// eye colour, glasses.
-    CharacterFace,
-    /// … hair: style, fringe, colour, hair tie (4S F4) and the page below.
-    CharacterHair,
-    /// … hair with age: *Grey hair with age* and the hairline (4S F4).
-    CharacterHairAge,
-    /// … facial hair: moustache, beard, their colour.
-    CharacterFacialHair,
-    /// … eyes and make-up: eye colour, lip colour, eyeliner (4S F3).
-    CharacterMakeup,
-    /// One attribute's choices as tiles (4N *Visual editor*): a grid, the
-    /// focused tile shown on the rider at once, Confirm applies it.
-    CharacterPick(super::character::Attr),
+    /// Who rides now, whether a profile, the account's rider or neither:
+    /// name, height, weight (rows: [`own_rider_rows`]; from the workshop's
+    /// *Rider* tab, spec 14 Phase 4, 4T).
+    OwnRider,
     /// World (top level, spec §3.2.1): change world, about this world,
     /// routes, time, weather (rows from `ride::world`, like the World
     /// pages below).
@@ -384,9 +365,8 @@ pub enum Page {
 }
 
 impl Page {
-    /// The pages with a tab (Settings sub pages and the Workshop).
-    pub const TABS: [Page; 7] = [
-        Page::Workshop,
+    /// The pages with a tab (Settings sub pages).
+    pub const TABS: [Page; 6] = [
         Page::Riders,
         Page::Controls,
         Page::Devices,
@@ -404,16 +384,7 @@ impl Page {
             Self::Audio => "Audio",
             Self::Riders => "Riders",
             Self::Rider(_) => "Rider",
-            Self::Workshop => "Workshop",
-            Self::Bike(_) => "Bike",
-            Self::Character => "Character",
-            Self::CharacterBody => "Character: body",
-            Self::CharacterFace => "Character: face and age",
-            Self::CharacterHair => "Character: hair",
-            Self::CharacterHairAge => "Character: hair with age",
-            Self::CharacterFacialHair => "Character: facial hair",
-            Self::CharacterMakeup => "Character: eyes and make-up",
-            Self::CharacterPick(a) => a.title(),
+            Self::OwnRider => "Name, height, weight",
             Self::WorldHome => "World",
             Self::Worlds => "Where to ride",
             Self::World(_) => "World",
@@ -598,8 +569,6 @@ impl Page {
             Self::WeatherPresets => Some(super::weather::GRID_COLUMNS),
             // The month grid moves by its own rules (`calendar::navigate`).
             Self::Calendar(_) => Some(super::calendar::COLUMNS),
-            // The character editor's tiles (spec §14 Phase 4, 4N).
-            Self::CharacterPick(a) => Some(a.columns()),
             _ => None,
         }
     }
@@ -689,14 +658,6 @@ impl Page {
     pub fn parent(self) -> Option<Self> {
         match self {
             Self::Rider(_) => Some(Self::Riders),
-            Self::Bike(_) | Self::Character => Some(Self::Workshop),
-            Self::CharacterBody
-            | Self::CharacterFace
-            | Self::CharacterHair
-            | Self::CharacterFacialHair
-            | Self::CharacterMakeup => Some(Self::Character),
-            Self::CharacterHairAge => Some(Self::CharacterHair),
-            Self::CharacterPick(a) => Some(a.page()),
             Self::World(_) => Some(Self::Worlds),
             Self::WorldRoutes(i) | Self::WorldParts(i) => Some(Self::World(i)),
             Self::WorldSource(_) => Some(Self::WorldSources),
@@ -771,28 +732,13 @@ impl Page {
     /// Short explanation shown above the rows.
     pub fn notes(self) -> &'static [&'static str] {
         match self {
-            Self::Workshop => &[
-                "Choose who rides and their bike: weight and bike go into the physics and the trainer (from the next start).",
-            ],
-            Self::Bike(_) => &[
-                "Bike type and setup choose the physics profile (differences capped); colours are only for the looks. From the next start.",
-            ],
             Self::Riders => &[
-                "Your local riders (kept in ocw.toml): weight, height, FTP. You ride as the one chosen in the Workshop.",
+                "Your local riders (kept in ocw.toml): weight, height, FTP. Open one and choose Ride as this rider.",
             ],
-            Self::Character => &["Who you are on the road: a look only, never physics."],
-            Self::CharacterBody => {
-                &["Any shape; Match my weight picks the one your weight and height suggest."]
-            }
             Self::Rider(_) => &["Changes apply from the next start (Restart)."],
-            Self::CharacterFace => &["Age shows on face, body, skin and hair."],
-            Self::CharacterHair => &["Every style fits under every helmet."],
-            Self::CharacterHairAge => &["By age: the hairline your age and body propose."],
-            Self::CharacterFacialHair => {
-                &["The colour follows your hair (greying too) or is its own."]
+            Self::OwnRider => {
+                &["Others see this name. Enter on it, or a tap, rolls the dice for another one."]
             }
-            Self::CharacterMakeup => &["Make-up is a look only, off by default."],
-            Self::CharacterPick(_) => &["Confirm keeps the focused one."],
             Self::Trainer => &[super::devices::TRAINER_NOTE],
             Self::Strava => &[
                 "Only Strava recordings (S ... S) go to Strava, never whole rides; Automatic upload off: by hand on the ride's page.",
@@ -1269,10 +1215,6 @@ pub enum Activate {
     AskRegionCancel(String),
 }
 
-/// The line of the Workshop page's *Character* row (4C *Dressing room*,
-/// v7.96): the workshop's dressing room at its Character tab.
-pub const DRESSING_ROOM_LINE: &str = "workshop.dress character";
-
 /// One row of a page.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
@@ -1589,6 +1531,45 @@ pub fn binding_rows(page: Page, settings: &Settings, desktop: bool) -> Vec<Row> 
 }
 
 /// A rider edit command line: `riders.edit "NAME" ARGS`.
+/// The rows of [`Page::OwnRider`] for the rider `r`. Confirm on the name
+/// rolls the dice for another one that none of `riders` has.
+pub fn own_rider_rows(r: &crate::riders::Rider, riders: &Riders) -> Vec<Row> {
+    use ocw_core::name::dice;
+    let own = |args: String| format!("riders.own {args}");
+    // On from the name the dice gave last.
+    let from = (1000..1400)
+        .find(|k| dice(*k) == r.name)
+        .map_or(1000, |k| k + 1);
+    let name = (from..)
+        .map(dice)
+        .find(|n| *n != r.name && riders.find(n).is_none());
+    let (hmin, hmax) = crate::riders::HEIGHT_RANGE_CM;
+    vec![
+        Row {
+            label: "Name".into(),
+            value: Some(r.name.clone()),
+            left: None,
+            right: None,
+            confirm: name.map(|n| Activate::Command(own(format!("--rename \"{n}\"")))),
+        },
+        number_row("Height", r.height_cm, "cm", (1.0, 175.0, hmin, hmax), |v| {
+            own(format!("--height {v}"))
+        }),
+        number_row(
+            "Weight",
+            Some(r.weight_kg),
+            "kg",
+            (
+                1.0,
+                75.0,
+                ocw_core::MIN_RIDER_WEIGHT_KG,
+                ocw_core::MAX_RIDER_WEIGHT_KG,
+            ),
+            |v| own(format!("--weight {v}")),
+        ),
+    ]
+}
+
 fn edit(name: &str, args: &str) -> String {
     format!("riders.edit \"{name}\" {args}")
 }
@@ -1620,69 +1601,6 @@ fn number_row(
         right: Some(to(1.0)),
         confirm: None,
     }
-}
-
-/// One step through `items` from `current` (wrapping).
-fn cycle<T: Copy + PartialEq>(items: &[T], current: T, dir: isize) -> T {
-    let at = items.iter().position(|x| *x == current).unwrap_or(0) as isize;
-    items[(at + dir).rem_euclid(items.len() as isize) as usize]
-}
-
-/// A row whose ← / → run `line(previous)` / `line(next)`.
-fn choice_row(label: &str, value: String, left: String, right: String) -> Row {
-    Row {
-        label: label.into(),
-        value: Some(value),
-        left: Some(left.clone()),
-        right: Some(right.clone()),
-        confirm: Some(Activate::Command(right)),
-    }
-}
-
-/// The Bike page of a rider (spec §2.5, §3.2.1 Workshop → Bike): the
-/// bike (one of the curated physics profiles, grouped by bike type:
-/// "Road - aero"), the profile's numbers, then the cosmetic colours and
-/// kit; each change is a `riders.edit` line. Six rows (ten-foot limit).
-fn bike_rows(r: &crate::riders::Rider) -> Vec<Row> {
-    use ocw_core::{KitPattern, ProfileId, bike::palette_step};
-    let n = &r.name;
-    let bike = r.bike();
-    let look = r.look();
-    let bike_line = |p: ProfileId| edit(n, &format!("--bike {}", p.id()));
-    let p = bike.profile();
-    let colour = |label: &str, flag: &str, c: ocw_core::Rgb| {
-        let line = |dir| edit(n, &format!("--{flag} {}", palette_step(c, dir)));
-        choice_row(label, c.to_string(), line(-1), line(1))
-    };
-    let kit_line = |k: KitPattern| edit(n, &format!("--kit {}", k.id()));
-    vec![
-        choice_row(
-            "Bike",
-            bike.name().into(),
-            bike_line(cycle(&ProfileId::ALL, bike, -1)),
-            bike_line(cycle(&ProfileId::ALL, bike, 1)),
-        ),
-        // Shown separately: cosmetic choices never change it (§2.5).
-        Row {
-            label: "Physics".into(),
-            value: Some(format!(
-                "{} kg bike, CdA {:.3}, Crr {:.4}",
-                p.bike_mass_kg, p.cda_m2, p.crr
-            )),
-            left: None,
-            right: None,
-            confirm: None,
-        },
-        colour("Frame colour", "frame-color", look.frame),
-        colour("Jersey colour", "jersey-color", look.jersey),
-        colour("Helmet colour", "helmet-color", look.helmet),
-        choice_row(
-            "Kit",
-            look.pattern.id().into(),
-            kit_line(cycle(&KitPattern::ALL, look.pattern, -1)),
-            kit_line(cycle(&KitPattern::ALL, look.pattern, 1)),
-        ),
-    ]
 }
 
 /// The output devices as the audio engine sees them, for the Audio page.
@@ -2126,7 +2044,11 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
                 .enumerate()
                 .map(|(i, r)| Row {
                     label: r.name.clone(),
-                    value: Some(r.summary()),
+                    value: Some(if riders.is_active(&r.name) {
+                        format!("{} - riding", r.summary())
+                    } else {
+                        r.summary()
+                    }),
                     left: None,
                     right: None,
                     confirm: Some(Activate::Open(Page::Rider(i))),
@@ -2190,12 +2112,8 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
                 Row::action("Delete this rider", format!("riders.remove \"{n}\"")),
             ]
         }
-        Page::Bike(i) => {
-            let Some(r) = riders.riders.get(i) else {
-                return Vec::new();
-            };
-            bike_rows(r)
-        }
+        // The menu fills it in ([`own_rider_rows`]).
+        Page::OwnRider => Vec::new(),
         // From the ride catalog (`ride::pages::rows`, `ride::world::rows`).
         Page::WorldHome
         | Page::Worlds
@@ -2232,76 +2150,6 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
         | Page::WeatherCustom
         | Page::WeatherAir
         | Page::WeatherReal => Vec::new(),
-        Page::Workshop => {
-            let mut out: Vec<Row> = riders
-                .riders
-                .iter()
-                .map(|r| Row {
-                    label: r.name.clone(),
-                    value: Some(if riders.is_active(&r.name) {
-                        format!("{} - riding", r.summary())
-                    } else {
-                        r.summary()
-                    }),
-                    left: None,
-                    right: None,
-                    confirm: Some(Activate::Command(format!("riders.select \"{}\"", r.name))),
-                })
-                .collect();
-            if out.is_empty() {
-                let d = crate::riders::Rider::default();
-                out.push(Row {
-                    label: d.name.clone(),
-                    value: Some(format!("{} - riding (default)", d.summary())),
-                    left: None,
-                    right: None,
-                    confirm: None,
-                });
-            }
-            // The bike of the rider who rides next.
-            let active = riders.active();
-            out.push(Row {
-                label: "Bike".into(),
-                value: Some(if riders.riders.is_empty() {
-                    format!("{} (add a rider to change it)", active.bike().name())
-                } else {
-                    active.bike_summary()
-                }),
-                left: None,
-                right: None,
-                confirm: riders
-                    .find(&active.name)
-                    .filter(|_| !riders.riders.is_empty())
-                    .map(|i| Activate::Open(Page::Bike(i))),
-            });
-            // The character of the rider who rides next (spec §14 Phase 4,
-            // 4N N10): body, face and age, hair, facial hair – edited in
-            // the dressing room's Character tab since v7.96 (4C *Dressing
-            // room*: one place for the rider's look; the menu closes).
-            out.push(Row {
-                label: "Character".into(),
-                value: Some(format!("{} - dressing room", active.character().summary())),
-                left: None,
-                right: None,
-                confirm: Some(Activate::Run(DRESSING_ROOM_LINE.into())),
-            });
-            out.push(Row {
-                label: "Edit riders".into(),
-                value: None,
-                left: None,
-                right: None,
-                confirm: Some(Activate::Open(Page::Riders)),
-            });
-            out
-        }
-        Page::Character
-        | Page::CharacterBody
-        | Page::CharacterFace
-        | Page::CharacterHair
-        | Page::CharacterHairAge
-        | Page::CharacterFacialHair
-        | Page::CharacterMakeup
-        | Page::CharacterPick(_) => super::character::rows(page, &riders.active()),
     }
 }
 
@@ -2659,52 +2507,18 @@ mod tests {
     }
 
     #[test]
-    fn workshop_selects_the_rider() {
-        let s = Settings::default();
-        let r = riders();
-        let w = rows(Page::Workshop, &s, &r);
-        assert_eq!(w.len(), 5);
-        assert_eq!(w[0].value.as_deref(), Some("78 kg, FTP 250 W - riding"));
-        assert_eq!(w[1].value.as_deref(), Some("61.5 kg"));
-        assert_eq!(w[1].confirm, cmd("riders.select \"Anna\""));
-        // The bike of the active rider (the first).
-        assert_eq!(w[2].label, "Bike");
-        assert_eq!(
-            w[2].value.as_deref(),
-            Some("Road - standard, frame #1E1E22, jersey #FF1472")
-        );
-        assert_eq!(w[2].confirm, Some(Activate::Open(Page::Bike(0))));
-        // The character (spec §14 Phase 4, 4N N10).
-        assert_eq!(w[3].label, "Character");
-        assert_eq!(
-            w[3].confirm,
-            Some(Activate::Run(DRESSING_ROOM_LINE.into())),
-            "the dressing room (4C, v7.96)"
-        );
-        assert!(w[3].value.as_deref().unwrap().contains("body a, normal"));
-        assert_eq!(w[4].confirm, Some(Activate::Open(Page::Riders)));
-        // Without profiles: the default rider, and the way to the editor.
-        let w = rows(Page::Workshop, &s, &Riders::default());
-        assert_eq!(w[0].value.as_deref(), Some("75 kg - riding (default)"));
-        assert_eq!(w[0].confirm, None);
-        assert_eq!(w[1].confirm, None, "no profile to give a bike");
-        assert_eq!(w[2].confirm, Some(Activate::Run(DRESSING_ROOM_LINE.into())));
-        assert_eq!(w[3].confirm, Some(Activate::Open(Page::Riders)));
-        // The character's pages come from `menu::character`, for the
-        // active rider; they go back to the Workshop.
-        for p in super::super::character::PAGES {
-            assert!(!rows(p, &s, &r).is_empty(), "{p:?}");
-            assert_eq!(p.parent(), Some(Page::Character));
-        }
-        assert_eq!(Page::Character.parent(), Some(Page::Workshop));
-    }
-
-    #[test]
     fn rider_pages_edit_the_profile() {
         let s = Settings::default();
         let r = riders();
         let list = rows(Page::Riders, &s, &r);
         assert_eq!(list[1].confirm, Some(Activate::Open(Page::Rider(1))));
+        // The list says who rides; a rider's own page chooses them.
+        assert_eq!(list[0].value.as_deref(), Some("78 kg, FTP 250 W - riding"));
+        assert_eq!(list[1].value.as_deref(), Some("61.5 kg"));
+        assert_eq!(
+            row(&rows(Page::Rider(1), &s, &r), "Ride as this rider").confirm,
+            cmd("riders.select \"Anna\"")
+        );
         let add = format!("riders.add \"{}\"", r.new_name());
         assert_eq!(list.last().unwrap().confirm, cmd(&add));
         let alex = rows(Page::Rider(0), &s, &r);
@@ -2749,57 +2563,6 @@ mod tests {
             Some("riders.edit \"Kid\" --weight 30")
         );
         assert!(rows(Page::Rider(9), &s, &r).is_empty());
-    }
-
-    #[test]
-    fn bike_page_edits_bike_and_look() {
-        let s = Settings::default();
-        let mut r = riders();
-        let b = rows(Page::Bike(1), &s, &r);
-        let bike = row(&b, "Bike");
-        assert_eq!(bike.value.as_deref(), Some("Road - standard"));
-        assert_eq!(
-            bike.right.as_deref(),
-            Some("riders.edit \"Anna\" --bike road-aero")
-        );
-        assert_eq!(
-            bike.left.as_deref(),
-            Some("riders.edit \"Anna\" --bike folding")
-        );
-        assert_eq!(
-            row(&b, "Physics").value.as_deref(),
-            Some("8 kg bike, CdA 0.320, Crr 0.0040")
-        );
-        let jersey = row(&b, "Jersey colour");
-        assert_eq!(jersey.value.as_deref(), Some("#FF1472"));
-        assert_eq!(
-            jersey.right.as_deref(),
-            Some("riders.edit \"Anna\" --jersey-color #E53935")
-        );
-        assert_eq!(
-            row(&b, "Kit").right.as_deref(),
-            Some("riders.edit \"Anna\" --kit band")
-        );
-        // Another bike: its own numbers; the colours stay.
-        r.edit(
-            "Anna",
-            crate::riders::RiderEdit {
-                bike: Some(ocw_core::ProfileId::Gravel),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let b = rows(Page::Bike(1), &s, &r);
-        assert_eq!(row(&b, "Bike").value.as_deref(), Some("Gravel"));
-        assert_eq!(
-            row(&b, "Physics").value.as_deref(),
-            Some("9 kg bike, CdA 0.325, Crr 0.0045")
-        );
-        assert_eq!(
-            row(&b, "Bike").right.as_deref(),
-            Some("riders.edit \"Anna\" --bike mtb")
-        );
-        assert!(rows(Page::Bike(9), &s, &r).is_empty());
     }
 
     #[test]
@@ -2866,8 +2629,7 @@ mod tests {
 
     #[test]
     fn page_parents() {
-        assert_eq!(Page::Bike(0).parent(), Some(Page::Workshop));
         assert_eq!(Page::Rider(2).parent(), Some(Page::Riders));
-        assert_eq!(Page::Workshop.parent(), None);
+        assert_eq!(Page::Riders.parent(), None);
     }
 }

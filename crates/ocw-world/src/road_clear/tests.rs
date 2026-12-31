@@ -560,3 +560,98 @@ fn the_ground_detail_keeps_off_a_tunnels_road() {
     assert!(!hit(&detail, 106.0), "on the hill over it");
     assert!(!hit(&RoadSpace::for_structures(&pkg, key), 104.0));
 }
+
+/// A flat stretch of detailed water: the terrain cells `cells` (of 5 m or
+/// what the package has) are wet from side to side.
+fn flood(pkg: &mut WorldPackage, key: TileKey, cells: &[(u32, u32)]) {
+    use crate::water_detail::{Cell, Face, Surface, Vertex, WaterTile};
+    let n = pkg.samples - 1;
+    let step = pkg.tile_size_m / n as f32;
+    let mut w = WaterTile {
+        size_m: pkg.tile_size_m,
+        ..Default::default()
+    };
+    for &(i, k) in cells {
+        let a = w.vertices.len() as u32;
+        for (x, z) in [(i, k), (i + 1, k), (i, k + 1), (i + 1, k + 1)] {
+            w.vertices.push(Vertex {
+                bed: [x as f32 * step, FLAT_Y - 0.5, z as f32 * step],
+                level: FLAT_Y,
+                flow: [0.0; 2],
+                station_m: 0.0,
+                shore_m: 1.0,
+            });
+        }
+        w.cells.insert(
+            k * n + i,
+            Cell {
+                replace_area: true,
+                faces: [[a, a + 2, a + 1], [a + 1, a + 2, a + 3]]
+                    .map(|indices| Face {
+                        indices,
+                        surface: Surface::Pond,
+                    })
+                    .to_vec(),
+            },
+        );
+    }
+    w.check(pkg.samples).unwrap();
+    pkg.look.water_detail.insert(key, Arc::new(w));
+}
+
+/// Liechtenstein's test build of 2026-12-29: 14 generated trees and 61
+/// field stands stood in the streams and ponds with a bed.
+#[test]
+fn no_generated_plant_stands_in_detailed_water_and_mapped_trees_stay() {
+    let mut pkg = world();
+    // The 5 m grid of the streamed worlds.
+    pkg.samples = 201;
+    for t in pkg.tiles.values_mut() {
+        t.heights = vec![FLAT_Y; 201 * 201];
+    }
+    let key = TileKey { x: 0, z: 0 };
+    let n = pkg.samples - 1;
+    let step = f64::from(pkg.tile_size_m) / f64::from(n);
+    let before = tile_all(&pkg, key);
+    // Flood every cell that holds a generated tree, a stand or a mapped tree
+    // of the first hundred of each.
+    let mut cells = std::collections::BTreeSet::new();
+    let mut taken = std::collections::BTreeMap::<Source, usize>::new();
+    for (p, _) in &before {
+        let count = taken.entry(p.source).or_default();
+        if *count >= 100 {
+            continue;
+        }
+        *count += 1;
+        cells.insert((
+            ((p.foot[0] / step) as u32).min(n - 1),
+            ((p.foot[2] / step) as u32).min(n - 1),
+        ));
+    }
+    let generated = before.iter().filter(|(_, mapped)| !mapped).count();
+    let mapped = before.iter().filter(|(_, mapped)| *mapped).count();
+    assert!(generated > 50 && mapped > 0, "{taken:?}");
+    flood(&mut pkg, key, &cells.into_iter().collect::<Vec<_>>());
+    let after = tile_all(&pkg, key);
+    assert!(after.iter().filter(|(_, m)| !m).count() < generated);
+    assert_eq!(after.iter().filter(|(_, m)| *m).count(), mapped);
+    let f = tile_violations(&pkg, key);
+    assert!(f.in_water.is_empty(), "{:?}", f.in_water.first());
+    assert!(f.mapped_in_water > 0);
+    // Only the water keeps them out, and only out of its own reach.
+    let space = RoadSpace::for_structures(&pkg, key);
+    let gone = |p: &Placed| {
+        !after
+            .iter()
+            .any(|(q, _)| q.source == p.source && q.foot == p.foot)
+    };
+    for (p, _) in before
+        .iter()
+        .filter(|(p, _)| p.source == Source::Grid && gone(p))
+    {
+        assert!(
+            space.in_water([p.foot[0], p.foot[2]], p.shape.trunk_m),
+            "{p:?}"
+        );
+    }
+}
