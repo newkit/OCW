@@ -3,11 +3,11 @@
 **Cross-Platform Indoor Cycling Simulation**
 
 Project Description and Technical Architecture
-Version 13.29 – December 2026
+Version 13.31 – December 2026
 | Version | Change |
 |---|---|
-| next | **Look around with the phone** (3.2.9). Tap the phone below the active location button to see the game world from your position. Turn or tilt the phone to look around, drag to correct the compass or to look without sensors, and tap again to return to the ride. Direction stays on the device. The phone's camera stays off. Mixing in its picture is an open question (Q2). |
-| next | **Show where I am in the browser** (3.2.9). Tap the location button to see a blue pin and its accuracy circle in the ride and on the map. A solo ride can start near the closest road in the same page. The rider confirms before leaving a shared ride, race, workout or a ride of at least 100 m. The device keeps the exact position private. The recorded start is an open question (Q1). |
+| 13.31 | **Look around with the phone** (3.2.9). Tap the phone below the active location button to see the game world from your position. Turn or tilt the phone to look around, drag to correct the compass or to look without sensors, and tap again to return to the ride. Direction stays on the device. The phone's camera stays off. Mixing in its picture is an open question (Q2). |
+| 13.30 | **Show where I am in the browser** (3.2.9). Tap the location button to see a blue pin and its accuracy circle in the ride and on the map. A solo ride can start near the closest road in the same page. The rider confirms before leaving a shared ride, race, workout or a ride of at least 100 m. The device keeps the exact position private. The recorded start is an open question (Q1). |
 | 13.29 | **Winter grass keeps its straw colour near the rider.** At the start in Bad Herrenalb, loading the ground textures turned the grass pink. Both the detailed ground and the colour map now apply the regional tint to the original colours before the seasons recolour the grass and crops (4.6, 14 Phase 9 S8). |
 | 13.28 | **The Windows catch-up lists only merges still awaiting their tests** (11.2 *Windows after the push*). The list and count now use the same coverage records as the next run. |
 | 13.27 | **The merge checks list both installer tools in the second test half** (11.2 *The check split across machines*). The nightly check test now follows the same voice toolchain rule as the ordinary check. |
@@ -3279,7 +3279,7 @@ Since stage 3 the app no longer starts with a ride; after stage 10 everything as
 
 #### 3.2.9 Where I am in the ride
 
-*Built in the browser app (v-next).* The location button has a ring with a dot and four marks. It follows Devices in the ride's button row. The five buttons fit a 320 px screen. Where the “▲ faster” label would overlap the location button or the phone button below it, the arrow alone sits above the zone mark. The touch areas and power feedback stay the same. Without a row, the button appears to the left of Devices at the bottom right. Browsers without geolocation omit the button on secure pages. On HTTP, tapping it explains how to open the page with HTTPS.
+*Built in the browser app (v13.31).* The location button has a ring with a dot and four marks. It follows Devices in the ride's button row. The five buttons fit a 320 px screen. Where the “▲ faster” label would overlap the location button or the phone button below it, the arrow alone sits above the zone mark. The touch areas and power feedback stay the same. Without a row, the button appears to the left of Devices at the bottom right. Browsers without geolocation omit the button on secure pages. On HTTP, tapping it explains how to open the page with HTTPS.
 
 | State | Look | Tooltip and name |
 |---|---|---|
@@ -3297,7 +3297,7 @@ Since stage 3 the app no longer starts with a ride; after stage 10 everything as
 - **Junctions.** The button, question and notices make room for the choice at a junction (2.2.1).
 - **Implementation and tests.** `ocw_client::here` defines the rules. `ocw_ui::here` connects the browser's `LocationSource` to `ocw_render::here`. The bridge lives in `apps/web/src/here.rs` and `apps/web/web/ocw-here.js`. For the location button and the *Change world* globe, `BlockSource` opens the Earth index around each requested map block, including regions beyond the first one. Unit tests cover the modules. `make test-web-here` runs `scripts/test-web-here.py` with simulated locations. Both phone suites can use a local signed map under `worlds/earth/` or the static test site via `WEB_PHONE_SITE=https://ocw-test.newk.it`.
 
-**Look around with the phone (v-next).** On a touch device that offers orientation events, the phone button appears below the location button once the marker is visible. It moves above it when the controls are at the bottom. It stays out of the junction choice (2.2.1). Flight, guided cameras and a headset keep their own views.
+**Look around with the phone (v13.31).** On a touch device that offers orientation events, the phone button appears below the location button once the marker is visible. It moves above it when the controls are at the bottom. It stays out of the junction choice (2.2.1). Flight, guided cameras and a headset keep their own views.
 
 - **Starting and stopping.** Only a tap on the phone button asks for motion access. On first use the page says “Use this view only when standing still in a safe place.” A second tap restores the previous ride camera. Hiding the location or leaving the page also stops the sensors. The controls ignore late answers to earlier permission requests. The phone's camera stays off.
 - **View.** The game draws the scene from 1.6 m above the ground at the marker. If this is inside a building it looks for a clear spot within 80 m. The picture covers 65° along its longer side. The view looks where the back of the phone points, including straight up and down, in all four screen rotations. The same ring of map tiles surrounds the eye in every direction, so a turn needs no new map files.
