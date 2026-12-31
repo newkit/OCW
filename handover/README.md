@@ -22,7 +22,7 @@ The macOS builds use ad hoc signatures without notarisation. Simulated sensor an
 
 ## Release status
 
-31 December 2026, 20:13 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Public download verification is in progress. Verify the mirror before changing the README.
+31 December 2026, 20:16 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Downloaded every asset again from public GitHub URLs and verified the bytes against SHA256SUMS. The latest tag was advanced to the same commit without force. The file mirror transfer has started. Verify its public index, versioned directory, all file hashes and homepage links before changing the README.
 
 The [test ride](https://ocw-test.newk.it/ride/), [workshop](https://ocw-test.newk.it/workshop/) and [XR](https://ocw-test.newk.it/ride/xr/) serve 0.2.18. Verified all five compressed WebAssembly modules by comparing the uncompressed bytes with the site archive. Live WebKit passed 111/111 checks. An isolated localhost preview encountered cross-origin font and sign-in restrictions. Use the actual test origin for those checks.
 
@@ -30,4 +30,6 @@ The eight payloads total 2,231,241,088 bytes. Release checks cover Linux screens
 
 Chromium joined all four live test rooms (main, Vaduz, Andorra la Vella and Teide) in both WebGL 2 and WebGPU. The page and canvas checks passed in all eight cases. WebKit skipped room joins because this build lacks WebTransport.
 
-[PR #42](https://github.com/newkit/OCW/pull/42) corrects browser test assumptions. Keep it separate from the release commit. Simulated XR, location and orientation checks are still running.
+[PR #42](https://github.com/newkit/OCW/pull/42) corrects browser test assumptions and stays separate from the release. All 106 script tests passed. On Apple silicon all five one-minute WebKit workshop checks kept the rider complete. The test now samples the visible 3D viewport above the phone controls and uses a phone draw-count minimum calibrated against four intact runs.
+
+Simulated XR, location and orientation checks are still running.
