@@ -55,6 +55,8 @@ drags touch pointers on the canvas):
   text bar shows, a tap into it and typed text reach the field (the
   on-screen keyboard's path), Backspace and Done work;
 - (phone) the page log's panel open: the zones are off, steering stays;
+- (phone) the page's full-screen and turn tips wait for the workshop
+  to close and the ride to resume, with a controlled clock;
 - no page error.
 
   OUT/web-touch-<time>-<engine>-<case>-<what>.png   screenshots: controls
@@ -72,6 +74,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -152,6 +155,85 @@ def quarter_zones(size, insets):
     (_, h), (top, _, bottom, _) = size, insets
     zone = (h - top - bottom) / 4
     return top + zone, h - bottom - zone
+
+
+def workshop_tips(browser, engine, directory, check):
+    """Use the built phone page and a controlled clock for the ride's two tips.
+    The app sends workshop(False) on the first frame with the menu up to date.
+    """
+    with open(os.path.join(directory, "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    start = html.index("window.ocwScreen =")
+    screen = html[start:html.index("</script>", start)]
+    bare = re.sub(r"<script\b[^>]*>.*?</script>", "", html, flags=re.S)
+    phone, turned = (dict(width=w, height=h) for w, h in ((390, 844), (844, 390)))
+    ctx = browser.new_context(viewport=phone, screen=phone, is_mobile=True, has_touch=True,
+                              user_agent=IPHONE_UA if engine == "webkit" else ANDROID_UA)
+    ctx.route("**/*", lambda r: r.fulfill(content_type="text/html", body=bare)
+              if r.request.resource_type == "document" else r.fulfill(status=204, body=""))
+    pg = ctx.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+
+    def start_ride():
+        pg.goto("http://127.0.0.1/")
+        pg.evaluate("""() => {
+          document.getElementById("ocw-status").hidden = true;
+          const bar = document.getElementById("ocw-preview-bar");
+          if (bar) bar.hidden = true;
+          if (!navigator.maxTouchPoints) Object.defineProperty(navigator, "maxTouchPoints", {value: 5});
+          window.now = 1000;
+          Object.defineProperty(performance, "now", {value: () => now});
+          window.setInterval = (f, ms) => { if (ms === 500) window.tick = f; };
+          window.step = (ms = 0) => { now += ms; tick(); };
+          window.menu = {};
+          window.controls = {};
+          window.ocw = {menu: () => JSON.stringify(menu), steer: () => JSON.stringify(controls)};
+        }""")
+        pg.add_script_tag(content=screen)
+        pg.evaluate("ocwScreen.ride()")
+
+    def expect(name, action, kind="", seen=False):
+        pg.evaluate("() => {" + action + "}")
+        state = pg.evaluate("""() => {
+          const tip = document.getElementById("ocw-screen-tip");
+          const buttons = Array.from(tip.querySelectorAll("button")).some(b => b.getClientRects().length);
+          return [JSON.parse(ocwScreen.state()).tip, !!tip.getClientRects().length,
+                  buttons, !!localStorage.getItem("ocw.tip.turn")];
+        }""")
+        check(f"{engine} workshop: {name}", state == [kind, bool(kind), kind == "fullscreen", seen], state)
+
+    try:
+        start_ride()
+        expect("visible before entering", "step()", "turn")
+        expect("first catalogue frame", "step(1250); ocwScreen.workshop(true)")
+        expect("choosing takes no hint time", "step(18500)")
+        expect("a quick return to the catalogue", "ocwScreen.workshop(false); ocwScreen.workshop(true)")
+        expect("Back also opens the menu", "ocwScreen.workshop(false); menu.open = true")
+        expect("menu leaves the hint paused", "step(12000)")
+        expect("Resume", "menu.open = false; step(500)", "turn")
+        expect("6750 ms left", "step(6749)", "turn")
+        expect("expires once", "step(1)", seen=True)
+        expect("full screen has buttons", "controls.tip = true; step()", "fullscreen", True)
+        expect("choosing hides those buttons", "ocwScreen.workshop(true); step(9000)", seen=True)
+        expect("Go Ride! restores them", "ocwScreen.workshop(false)", "fullscreen", True)
+
+        start_ride()
+        expect("workshop before first hint", "localStorage.clear(); ocwScreen.workshop(true); step()")
+        pg.set_viewport_size(turned)
+        expect("turn before first hint", "step(15000); ocwScreen.workshop(false)")
+        pg.set_viewport_size(phone)
+        expect("still gets that first hint", "step()", "turn")
+        expect("back in workshop", "ocwScreen.workshop(true)")
+        pg.set_viewport_size(turned)
+        expect("turn ends a seen hint", "step(15000); ocwScreen.workshop(false)", seen=True)
+        pg.set_viewport_size(phone)
+        expect("no repeat in portrait", "step(500)", seen=True)
+        start_ride()
+        expect("no repeat on a fresh ride", "step()", seen=True)
+    finally:
+        ctx.close()
+        check(f"{engine} workshop: no page errors", not errors, errors[:5])
 
 
 def main():
@@ -879,6 +961,11 @@ def main():
                 summary.setdefault("errors", []).append(f"{engine}: {e!r}")
                 check(f"{engine}: the browser starts", False, repr(e))
                 continue
+            if "phone" in cases:
+                try:
+                    workshop_tips(browser, engine, a.dir, check)
+                except Exception as e:  # noqa: BLE001
+                    check(f"{engine} workshop: screen tips checked", False, repr(e))
             for case in cases:
                 try:
                     run(engine, case, browser)

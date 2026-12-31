@@ -1203,6 +1203,30 @@
       };
       let controlsHidden = false;
       let turnUntil = 0;
+      // Pause the remaining time without recording a dismissal.
+      let workshopPaused = false;
+      let workshopSince = null;
+      const workshop = (paused) => {
+        workshopPaused = paused;
+        if (!paused) {
+          // Wait for this app frame's menu and controls to be published.
+          queueMicrotask(tips);
+          return;
+        }
+        if (workshopSince === null) workshopSince = performance.now();
+        if (tipKind === "turn" && workshopSince >= turnUntil) hideTip();
+        tip.hidden = true;
+        tipKind = "";
+      };
+      // A turn still ends a hint the rider saw before the workshop.
+      // Leave an unseen hint for the first ride in portrait.
+      const turnedInWorkshop = () => {
+        if (workshopSince !== null && turnUntil > workshopSince && !portrait()) {
+          turnUntil = workshopSince;
+          mark("ocw.tip.turn");
+        }
+      };
+      addEventListener("resize", turnedInWorkshop);
       const tips = () => {
         if (!riding) return;
         placePreviewBar();
@@ -1210,6 +1234,7 @@
         try { steer = JSON.parse((window.ocw && window.ocw.steer && window.ocw.steer()) || "{}"); } catch (e) { steer = {}; }
         let menu = {};
         try { menu = JSON.parse((window.ocw && window.ocw.menu && window.ocw.menu()) || "{}"); } catch (e) { menu = {}; }
+        turnedInWorkshop();
         // The controls hidden (the eye button): no page button drawn, no
         // tips.
         if (controlsHidden !== !!steer.controls_hidden) {
@@ -1218,6 +1243,7 @@
         }
         if (menu.open || controlsHidden) { if (!tip.hidden) tip.hidden = true; return; }
         const wantFs = steer.tip && !fsElement() && !standalone() && !seen("ocw.tip.fullscreen");
+        if (workshopPaused) return;
         if (wantFs && (fsSupported || iosLike)) {
           if (tipKind !== "fullscreen") {
             showTip("fullscreen", fsSupported
@@ -1228,6 +1254,10 @@
           return;
         }
         if (tipKind === "fullscreen") hideTip();
+        if (workshopSince !== null) {
+          if (turnUntil > workshopSince) turnUntil += performance.now() - workshopSince;
+          workshopSince = null;
+        }
         // Turn the phone (once): in portrait, for 8 s or until turned.
         if (touchFirst() && portrait() && !seen("ocw.tip.turn") && (!turnUntil || performance.now() < turnUntil)) {
           if (!turnUntil) turnUntil = performance.now() + 8000;
@@ -1243,6 +1273,7 @@
         // The insets as JSON (the app follows them every frame).
         safeArea() { return insetsText; },
         insets() { return {...insets}; },
+        workshop,
         fullscreen,
         // The ride started: the page stops moving, the screen stays on.
         ride() {

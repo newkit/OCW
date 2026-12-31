@@ -793,12 +793,32 @@ fn publish_picture_light(
     }
 }
 
+/// Hide the page's ride tips from the workshop's first frame. Back queues
+/// the menu for the next app frame, so wait for that frame before resuming.
+/// A browser may draw many frames in between.
+#[derive(Default)]
+struct WorkshopTips {
+    was_open: bool,
+    paused: bool,
+}
+
+impl WorkshopTips {
+    fn update(&mut self, open: bool) -> Option<bool> {
+        let paused = open || self.was_open;
+        self.was_open = open;
+        let changed = paused != self.paused;
+        self.paused = paused;
+        changed.then_some(paused)
+    }
+}
+
 fn publish_workshop(
     view: Option<Res<ocw_render::workshop::WorkshopView>>,
     drawn: Option<Res<ocw_render::workshop::WorkshopDrawn>>,
     cover: Option<Res<ocw_ui::start_cover::StartCover>>,
     session: Option<Res<crate::plugin::Session>>,
     mut compiled: Local<u64>,
+    mut tips: Local<WorkshopTips>,
 ) {
     if let Some(c) = &cover {
         // While covered and the first seconds after (the frame trace), with
@@ -817,6 +837,13 @@ fn publish_workshop(
         // the start as it was before the cover).
         *START_COVER_JSON.lock().expect("not poisoned") =
             serde_json::json!({"distance_m": s.0.client.state().distance}).to_string();
+    }
+    // A fresh ride can drop the view altogether.
+    if let Some(paused) = tips.update(view.as_ref().is_some_and(|v| v.open)) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = crate::browser::call_page("ocwScreen", "workshop", &[paused.into()]);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = paused;
     }
     let Some(view) = view else { return };
     let drawn_changed = drawn.as_ref().is_some_and(|d| d.is_changed());
@@ -1669,6 +1696,19 @@ mod tests {
     use ocw_render::console::{ConsoleCorePlugin, ConsoleState};
     use ocw_render::menu::MenuView;
     use ocw_worldstore::made_up_site::{Region, Site};
+
+    #[test]
+    fn screen_tips_wait_for_the_queued_menu_and_stay_hidden_on_reentry() {
+        let mut tips = WorkshopTips::default();
+        assert_eq!(tips.update(false), None);
+        assert_eq!(tips.update(true), Some(true));
+        assert_eq!(tips.update(true), None);
+        assert_eq!(tips.update(false), None);
+        assert_eq!(tips.update(true), None);
+        assert_eq!(tips.update(false), None);
+        assert_eq!(tips.update(false), Some(false));
+        assert_eq!(tips.update(false), None);
+    }
 
     /// The user's Firefox of 2026-12-16 (devicePixelRatio 1.25, Low; menu
     /// rows that did not light up under the mouse or could not be reached,
