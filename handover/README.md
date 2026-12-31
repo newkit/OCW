@@ -22,7 +22,7 @@ The macOS builds use ad hoc signatures without notarisation. Simulated sensor an
 
 ## Release status
 
-31 December 2026, 20:27 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Downloaded every asset again from public GitHub URLs and verified the bytes against SHA256SUMS. The latest tag was advanced to the same commit without force.
+31 December 2026, 20:32 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Downloaded every asset again from public GitHub URLs and verified the bytes against SHA256SUMS. The latest tag was advanced to the same commit without force.
 
 [OCW files](https://ocw-files.newk.it/releases/v0.2.18/) lists v0.2.18 as latest. The server verified eight hashes. The [home page](https://ocw.newk.it/) now links to this version on GitHub and the mirror. The home page and the ride page have separate deployment steps. Downloaded SHA256SUMS and the eight mirrored files independently and verified all hashes, sizes and URLs. The release notes link to the mirror. [PR #43](https://github.com/newkit/OCW/pull/43) updates the README download link in a single line.
 
@@ -32,8 +32,10 @@ The eight payloads total 2,231,241,088 bytes. Release checks cover Linux screens
 
 Chromium joined all four live test rooms (main, Vaduz, Andorra la Vella and Teide) in both WebGL 2 and WebGPU. The page and canvas checks passed in all eight cases. WebKit skipped room joins because this build lacks WebTransport.
 
-[PR #42](https://github.com/newkit/OCW/pull/42) corrects browser test assumptions and stays separate from the release. All 106 script tests passed. On Apple silicon all five one-minute WebKit workshop checks kept the rider complete. The test now samples the visible 3D viewport above the phone controls and uses a phone draw-count minimum calibrated against four intact runs.
+The workshop passed all 132 Chromium checks, and all 82 simulated WebXR checks passed. These included six headset and rendering combinations. The standalone ZIP references a production font. For isolated phone checks use the deployed test configuration, including its font URL. The original software-rendered phone run timed out on a tap. The retest used Chromium with Vulkan.
 
-## Follow-up verification
+The 76 WebKit and 85 Chromium location checks passed with simulated locations. Chromium included a loopback shared ride using the exact Linux release server. This case checked the stay and leave choices and checked for location data in the requests, diagnostics, links, stored values and server log. The WebKit test browser cannot run this multiplayer case.
 
-The standalone ZIP references a production font. For isolated phone checks use the deployed test configuration, including its font URL. WebKit also reproduced an intermittent test failure on a new browser context when the previous page closed during a map read. The location check outside the map passed all eight assertions in isolation. Rechecking the full sequences with a change to the test harness that waits for pending reads. The change passed 108 script tests. Simulated XR and phone tests are still running.
+[PR #42](https://github.com/newkit/OCW/pull/42) corrects browser test assumptions and stays separate from the release. All five one-minute WebKit workshop checks kept the rider complete. The test samples the visible 3D viewport above the phone controls and uses a phone draw-count minimum calibrated against four intact runs.
+
+The follow-up to #42 waits for intercepted map reads before tearing down the browser context. 108 script tests passed. Orientation checks with simulated sensors are still running.
