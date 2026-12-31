@@ -44,6 +44,14 @@ import os
 import re
 import time
 
+
+def gps_line_matches(gps, units):
+    """The test route is north and east. The settings check changes display.units before this check."""
+    suffix = {"metric": "m", "imperial": "ft"}.get(units)
+    return (suffix is not None and "° N" in gps and "° E" in gps
+            and re.search(r"\s-?\d+ " + suffix + r"$", gps) is not None)
+
+
 KEYS = {
     "Escape": ("Escape", 27, ""),
     "Enter": ("Enter", 13, "\r"),
@@ -235,8 +243,9 @@ class UiTest:
         (spec 3.2 *The status line*, `hud.details`)."""
         st = self.wait_console(lambda s: "gps" in s)
         gps = st.get("gps") or ""
+        units = self.setting("display.units")
         self.check("hud: the GPS line shows (lat, lon, altitude), the HUD details off",
-                   "° N" in gps and "° E" in gps and gps.endswith(" m"), gps)
+                   gps_line_matches(gps, units), {"gps": gps, "units": units})
         # `rider.gps` prints the position with or without the line.
         self.console("rider.gps")
         st = self.wait_console(lambda s: any("° N" in l for l in s.get("log", [])))

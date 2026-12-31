@@ -28,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import web_browser as wb  # noqa: E402
 import web_phone as phone  # noqa: E402
+import web_ui_test as ui  # noqa: E402
 import shot_check as sc  # noqa: E402
 
 
@@ -46,6 +47,18 @@ rim = load("test_web_room_image", "test-web-room-image.py")
 tw = load("test_web", "test-web.py")
 wf = load("wasm_features", "wasm_features.py")
 KEY = "ab" * 32
+
+
+class GpsLine(unittest.TestCase):
+    def test_altitude_follows_display_units(self):
+        prefix = "47.13642° N  9.52793° E  "
+        self.assertTrue(ui.gps_line_matches(prefix + "41 m", "metric"))
+        self.assertTrue(ui.gps_line_matches(prefix + "136 ft", "imperial"))
+        self.assertFalse(ui.gps_line_matches(prefix + "41 m", "imperial"))
+        self.assertFalse(ui.gps_line_matches(prefix + "136 ft", "metric"))
+        self.assertFalse(ui.gps_line_matches(prefix + "136 ft", None))
+        self.assertFalse(ui.gps_line_matches(prefix + "ft", "imperial"))
+        self.assertFalse(ui.gps_line_matches("136 ft", "imperial"))
 
 
 class PhoneMaps(unittest.TestCase):
