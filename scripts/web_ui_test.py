@@ -562,6 +562,9 @@ class UiTest:
         b = self.god()
         self.key_event("keyUp", "Shift")
         self.check("unicorn: … also while a flight key is held", turned(a, b)[0] > 0.2, turned(a, b))
+        # TouchpadSense treats even a 120-unit delta within SWIPE_S (0.3 s)
+        # as part of the swipe. Start the separate mouse gesture after it ends.
+        self.pump(0.5)
         a = self.god()
         self.wheel(0, -120)
         b = self.god()
