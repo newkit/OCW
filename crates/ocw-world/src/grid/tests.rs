@@ -1063,6 +1063,7 @@ fn damaged_or_foreign_files_are_refused() {
 
 // Spec 4.7.4 S-3c: the signed root and block manifests.
 mod keyed;
+mod tunnel_sections;
 // Spec 4.7.5 E2: dropping blocks behind the rider.
 mod drop;
 mod refit;
