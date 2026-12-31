@@ -22,9 +22,9 @@ The macOS builds use ad hoc signatures without notarisation. Simulated sensor an
 
 ## Release status
 
-31 December 2026, 20:22 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Downloaded every asset again from public GitHub URLs and verified the bytes against SHA256SUMS. The latest tag was advanced to the same commit without force.
+31 December 2026, 20:27 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Downloaded every asset again from public GitHub URLs and verified the bytes against SHA256SUMS. The latest tag was advanced to the same commit without force.
 
-[OCW files](https://ocw-files.newk.it/releases/v0.2.18/) lists v0.2.18 as latest. The server verified eight hashes. The [home page](https://ocw.newk.it/) now links to this version on GitHub and the mirror. The home page and the ride page have separate deployment steps. The independent mirror readback is still running. Keep the README link change separate until the checks finish.
+[OCW files](https://ocw-files.newk.it/releases/v0.2.18/) lists v0.2.18 as latest. The server verified eight hashes. The [home page](https://ocw.newk.it/) now links to this version on GitHub and the mirror. The home page and the ride page have separate deployment steps. Downloaded SHA256SUMS and the eight mirrored files independently and verified all hashes, sizes and URLs. The release notes link to the mirror. [PR #43](https://github.com/newkit/OCW/pull/43) updates the README download link in a single line.
 
 The [test ride](https://ocw-test.newk.it/ride/), [workshop](https://ocw-test.newk.it/workshop/) and [XR](https://ocw-test.newk.it/ride/xr/) serve 0.2.18. Verified all five compressed WebAssembly modules by comparing the uncompressed bytes with the site archive. Live WebKit passed 111/111 checks. An isolated localhost preview encountered cross-origin font and sign-in restrictions. Use the actual test origin for those checks.
 
@@ -34,4 +34,6 @@ Chromium joined all four live test rooms (main, Vaduz, Andorra la Vella and Teid
 
 [PR #42](https://github.com/newkit/OCW/pull/42) corrects browser test assumptions and stays separate from the release. All 106 script tests passed. On Apple silicon all five one-minute WebKit workshop checks kept the rider complete. The test now samples the visible 3D viewport above the phone controls and uses a phone draw-count minimum calibrated against four intact runs.
 
-The location checks against the standalone archive flagged the production font URL. Retesting with the actual test-site configuration keeps the privacy checks intact. Simulated XR and phone checks are still running.
+## Follow-up verification
+
+The standalone ZIP references a production font. For isolated phone checks use the deployed test configuration, including its font URL. WebKit also reproduced an intermittent test failure on a new browser context when the previous page closed during a map read. The location check outside the map passed all eight assertions in isolation. Rechecking the full sequences with a change to the test harness that waits for pending reads. The change passed 108 script tests. Simulated XR and phone tests are still running.
