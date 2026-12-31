@@ -151,11 +151,12 @@ def run(pw, mute_browser, url, seconds, soon, desktop, rider, picture):
         console(f"character --body {body}", 300)
         console(f"kit.design --jersey {jersey} --pattern {kit}", 300)
         console("workshop mirror", 3500)
-        # The command goes via Mirror to Dress. The body hotspots appear
-        # only once the camera stops moving (ocw_ui::workshop).
+        # The mirror opens the Clothes list beside the rider. Check both
+        # the camera view and the populated panel before sampling the scene.
         pg.wait_for_function("""name => {
           const s = JSON.parse(window.ocw.state());
-          return s.rider?.name === name && /^Dress/.test(s.view) && !!s.hotspots?.length;
+          return s.rider?.name === name && s.view === "List(Body)"
+              && s.page?.tab === "Clothes" && s.page.list?.length > 0;
         }""", arg=name, timeout=60000)
         # A fresh sample from the mirror, even on a slow software renderer.
         pg.wait_for_function("frame => window.ocwWatch.at > frame",
