@@ -42,6 +42,8 @@ serde.workspace = true
 ocw-fit.workspace = true
 # The ride map of the training history (pure: the track, its picture).
 ocw-map.workspace = true
+# Quaternions for the look-around view (the same glam as Bevy's).
+glam.workspace = true
 # Sign-in (spec §9.1): the Account page, the token set, the flows' forms.
 ocw-auth.workspace = true
 # The account's wire types (spec 14 Phase 4, 4O): the ride summary.

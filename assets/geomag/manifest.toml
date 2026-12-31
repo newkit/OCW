@@ -1,0 +1,12 @@
+# The Earth's magnetic field for the "look around" view (spec 3.2.9,
+# *Look around with the phone*): the declination between a compass's north
+# and true north, computed on the device.
+# Every file here needs an entry (spec 13; a test checks it).
+
+[[file]]
+path = "WMM2025.COF"
+source = "World Magnetic Model 2025 (NOAA NCEI and the British Geological Survey), WMM2025COF.zip (https://www.ncei.noaa.gov/sites/default/files/2024-12/WMM2025COF.zip), fetched 2026-12-30"
+licence = "public domain"
+licence_text = "https://www.ncei.noaa.gov/products/world-magnetic-model – a work of the United States government and its partner agency, released into the public domain"
+attribution = "World Magnetic Model 2025, NOAA NCEI / BGS (credited though not required)"
+changes = "line ends only; valid 2025.0 – 2030.0"
