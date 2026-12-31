@@ -1,6 +1,5 @@
-//! Compare the actual terrain shader with the colour map on an even
-//! meadow and a field. A 1 × 1 texture per layer removes noise and compression from
-//! the measurement. Run with a GPU or a software Vulkan driver and --ignored.
+//! Check grass in the terrain and road shaders on a 4 m square chart.
+//! Run with a GPU or a software Vulkan driver and --ignored.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,10 +14,16 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::window::ExitCondition;
 use ocw_render::ground::{GROUND_LAYERS, TerrainMaterial, terrain_base, terrain_material};
+use ocw_render::package::{MeshArrays, ROAD_HALF_SCALE};
+use ocw_render::road_material::{RoadMaterial, RoadMaterials};
+use ocw_render::road_mesh::{Kind, RoadContext, decode_b, road_meshes};
 use ocw_render::season::{crop_colour, grass_colour, terrain_uniform};
 use ocw_render::world_globals::WorldGlobals;
 use ocw_render::{OcwRenderPlugins, RideView};
 use ocw_sky::season::SeasonModel;
+use ocw_world::graph::RoadClass;
+use ocw_world::road_dress::MarkCode;
+use ocw_world::{RoadDress, RoadLit, RoadStrip, RoadSurface};
 
 const W: u32 = 128;
 const H: u32 = 128;
@@ -52,7 +57,7 @@ fn seasons() -> impl Fn(ResMut<WorldGlobals>) {
     move |mut world: ResMut<WorldGlobals>| world.season = ramps
 }
 
-fn setup(
+fn terrain(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -119,6 +124,9 @@ fn setup(
             ));
         }
     }
+}
+
+fn camera(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     let t = images.add(Image::new_target_texture(
         W,
         H,
@@ -162,9 +170,7 @@ fn setup(
     commands.insert_resource(Target(t));
 }
 
-#[test]
-#[ignore = "needs a GPU or a software Vulkan driver"]
-fn textured_ground_matches_the_seasonal_colour_map() {
+fn render(scene: impl FnOnce(&mut App)) -> impl Fn(usize, usize) -> [u8; 3] {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -177,8 +183,8 @@ fn textured_ground_matches_the_seasonal_colour_map() {
     )
     .insert_resource(RideView::new(ocw_world::Route::test_loop()))
     .add_plugins(OcwRenderPlugins)
-    .add_systems(Startup, setup)
-    .add_systems(Last, seasons());
+    .add_systems(Startup, camera);
+    scene(&mut app);
     while app.plugins_state() == PluginsState::Adding {
         bevy::tasks::tick_global_task_pools_on_main_thread();
     }
@@ -192,7 +198,7 @@ fn textured_ground_matches_the_seasonal_colour_map() {
             let target = app.world().resource::<Target>().0.clone();
             app.world_mut().spawn(Screenshot::image(target)).observe(
                 move |shot: On<ScreenshotCaptured>| {
-                    // Both columns must have rendered. Cold drivers can
+                    // Both sides must have rendered. Cold drivers can
                     // return the clear colour while pipelines compile.
                     let Some(data) = &shot.image.data else { return };
                     if [32, 96].iter().all(|&x| {
@@ -209,11 +215,20 @@ fn textured_ground_matches_the_seasonal_colour_map() {
         }
         std::thread::sleep(Duration::from_millis(8));
     }
-    let img = result.lock().unwrap().take().expect("terrain image");
-    let pixel = |x: usize, y: usize| {
+    let img = result.lock().unwrap().take().expect("chart image");
+    move |x, y| {
         let start = 4 * (W as usize * y + x);
         [img[start], img[start + 1], img[start + 2]]
-    };
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU or a software Vulkan driver"]
+fn textured_ground_matches_the_seasonal_colour_map() {
+    let pixel = render(|app| {
+        app.add_systems(Startup, terrain)
+            .add_systems(Last, seasons());
+    });
     let values = [16, 48, 80, 112].map(|y| (pixel(32, y), pixel(96, y)));
     assert!(
         values.iter().all(|(near, far)| {
@@ -223,4 +238,118 @@ fn textured_ground_matches_the_seasonal_colour_map() {
         "textured and reference colours {values:?}"
     );
     assert_ne!(values[0].1, values[1].1, "the season must change the chart");
+}
+
+// Each row is a real road strip. Guschgerstrasse and the gravel control
+// above Triesen show why tracktype alone would get both surfaces wrong.
+fn roads() -> [(RoadClass, RoadSurface, bool); 8] {
+    use RoadClass::{Service, Track};
+    let tagged = |surface, grade| {
+        RoadSurface::from_osm(Track, |key| match key {
+            "surface" => surface,
+            "tracktype" => Some(grade),
+            _ => None,
+        })
+    };
+    [
+        (Track, tagged(Some("asphalt"), "grade2"), false),
+        (Track, tagged(Some("asphalt"), "grade1"), false),
+        (Track, tagged(None, "grade1"), false),
+        (Track, RoadSurface::Paving, false),
+        (Track, tagged(Some("gravel"), "grade1"), true),
+        (Track, RoadSurface::Dirt, true),
+        (Track, RoadSurface::of_class(Track), true), // no RSRF
+        (Service, RoadSurface::Gravel, false),
+    ]
+}
+
+fn strip(class: RoadClass, surface: RoadSurface) -> MeshArrays {
+    let road = RoadStrip {
+        class,
+        surface,
+        width_m: 3.,
+        points: vec![[0., 0., -0.25], [0., 0., 0.25]],
+        dress: RoadDress::of_class(class, 3.),
+        lit: RoadLit::Unknown,
+        condition: default(),
+    };
+    road_meshes(
+        &[road],
+        &RoadContext {
+            colours: Some(&[[0.18; 3]; 5]),
+            ground: &|_, _| Some(0.),
+            deck: &|_| false,
+            style: &default(),
+            dead_ends: &[],
+            clip: None,
+            passages: None,
+        },
+    )
+    .roads
+}
+
+#[test]
+fn track_class_and_surface_reach_the_shader_independently() {
+    for (class, surface, grass) in roads() {
+        let m = strip(class, surface);
+        let mut count = 0;
+        for [code, lines] in m.uvs_b {
+            let (layer, kind, extra) = decode_b(code);
+            if kind == Kind::Surface as u8 {
+                let track = MarkCode::decode(lines as u32, extra).track;
+                assert_eq!(track, class == RoadClass::Track);
+                assert_eq!(layer, surface.code());
+                assert_eq!(grass, track && !ocw_render::place_mesh::paved(surface));
+                count += 1;
+            }
+        }
+        assert!(count > 0);
+    }
+}
+
+fn strips(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<RoadMaterial>>,
+) {
+    let material = RoadMaterials::new(&mut materials, None, &default()).strips;
+    // Keep the track ruts and centre visible without random damage.
+    let mut road = materials.get_mut(&material).unwrap();
+    road.extension.look.line_colour.w = 0.;
+    for (row, (class, surface, _)) in roads().into_iter().enumerate() {
+        let mut mesh = strip(class, surface);
+        for colour in &mut mesh.colors {
+            colour[3] /= ROAD_HALF_SCALE;
+        }
+        commands.spawn((
+            Mesh3d(meshes.add(mesh.mesh())),
+            MeshMaterial3d(material.clone()),
+            Transform::from_xyz(0., 0., row as f32 * 0.5 - 1.75),
+            RenderLayers::layer(LAYER),
+        ));
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU or a software Vulkan driver"]
+fn grass_only_between_the_ruts_of_unpaved_tracks() {
+    let pixel = render(|app| {
+        app.add_systems(Startup, strips);
+    });
+    for (row, (class, surface, grass)) in roads().into_iter().enumerate() {
+        let y = 16 * row + 8;
+        let centre = pixel(64, y);
+        let rut = pixel(89, y); // 0.8 m from the centre
+        let side = pixel(105, y);
+        let green = |[r, g, b]: [u8; 3]| g.saturating_sub(r.max(b)) >= 5;
+        let colours = [centre, rut, side];
+        assert!(
+            colours.iter().flatten().all(|v| (5..250).contains(v))
+                && green(centre) == grass
+                && !green(rut)
+                && !green(side)
+                && (class != RoadClass::Track || rut[1] < side[1]),
+            "{class:?} {surface:?}: expected grass={grass}, centre, rut and side {colours:?}"
+        );
+    }
 }

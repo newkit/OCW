@@ -876,6 +876,7 @@ fn fragment(
         grade = select(forced, 0u, forced >= 8u);
     }
     let track = ((extra >> 4u) & 1u) == 1u;
+    let unpaved = layer == 2u || layer == 4u;
     let dmg = look.damage[grade];
     let rep = look.repair[grade];
     let loose = look.loose[grade];
@@ -942,7 +943,7 @@ fn fragment(
     }
     // Unpaved roads (gravel, dirt): two ruts, darker and compacted, the
     // loose material lighter between them.
-    if damaged && (layer == 2u || layer == 4u) {
+    if damaged && unpaved {
         let d = (abs(u) - 0.8) / 0.28;
         let g = exp(-d * d) * wear;
         albedo = albedo * (1.0 - 0.18 * loose.y * g) * (1.0 + 0.08 * loose.y * (1.0 - g));
@@ -950,12 +951,14 @@ fn fragment(
         let tilt = loose.y * 0.6 * (2.0 * d * g) * sign(u);
         N = normalize(N - T * tilt);
     }
-    // Tracks: grass between the wheel ruts.
-    if kind == 0u && ((extra >> 4u) & 1u) == 1u {
-        let wobble = 0.12 * (vnoise(vec2<f32>(v * 0.4, 3.0)) - 0.5);
-        let g = (1.0 - smoothstep(0.22, 0.42, abs(u + wobble))) * wear;
-        let grass = vec3<f32>(0.10, 0.16, 0.05) * (0.7 + 0.6 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 2.3));
-        albedo = mix(albedo, grass, g * 0.85);
+    // Tracks can be paved. Only gravel and dirt grow grass between the ruts.
+    if kind == 0u && track {
+        if unpaved {
+            let wobble = 0.12 * (vnoise(vec2<f32>(v * 0.4, 3.0)) - 0.5);
+            let g = (1.0 - smoothstep(0.22, 0.42, abs(u + wobble))) * wear;
+            let grass = vec3<f32>(0.10, 0.16, 0.05) * (0.7 + 0.6 * vnoise(terrain_shadow::pattern_xz(wp.xz) * 2.3));
+            albedo = mix(albedo, grass, g * 0.85);
+        }
         let r = (abs(u) - 0.8) / 0.25;
         albedo = albedo * (1.0 - 0.15 * exp(-r * r) * wear);
     }
@@ -1017,7 +1020,7 @@ fn fragment(
         var factor = 1.0;
         if layer == 3u {
             factor = 0.3;
-        } else if layer == 2u || layer == 4u {
+        } else if unpaved {
             factor = 1.5;
         }
         let V = normalize(view.world_position.xyz - wp);
@@ -1026,9 +1029,8 @@ fn fragment(
         if main_road {
             zone = min(zone, 1.2);
         }
-        let unpaved_hole = layer == 2u || layer == 4u;
         // Hollows on gravel and dirt are never filled.
-        let sh = vec4<f32>(crk.w, hls.z, select(hls.x, 0.0, unpaved_hole), hls.y);
+        let sh = vec4<f32>(crk.w, hls.z, select(hls.x, 0.0, unpaved), hls.y);
         hole = pothole(u, du, v, dv, half, dmg.w * factor, zone, track, vt, sh, seed);
         if hole.fill > 0.0 {
             // A hole filled with fresh tarmac: darker, finer, smoother,
@@ -1057,7 +1059,6 @@ fn fragment(
         // Loose stones and grit (bad roads; every unpaved road a few):
         // mostly at the edges and between the wheel tracks, swept out of
         // the tracks themselves.
-        let unpaved = layer == 2u || layer == 4u;
         // Grit broken out of the potholes lies around them.
         var chance = loose.x + select(0.0, 0.06, unpaved) + 0.3 * hole.near * (1.0 - hole.cover);
         if chance > 0.0 && fpx < 0.05 {

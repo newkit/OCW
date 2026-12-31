@@ -2765,10 +2765,11 @@ climb at 1.5–2.1 km) and grass beside the road roll increasingly harder
   (`assets/road-styles.toml`: German, Swiss / Liechtenstein with yellow
   zebras and cycle lanes, Spanish), drawn in the road shader (crisp near,
   no shimmer far away), with tyre tracks, repaired patches and cracks on the
-  asphalt and grass between the ruts of tracks. The road edge slopes into
-  the terrain as a gravel verge (no slab edge on flat ground), with a wall
-  where the ground falls away. Package section `RDRS` (optional; older apps
-  skip it, older packages get the markings of their road class).
+  asphalt and grass between the ruts of gravel and dirt tracks. The road
+  edge slopes into the terrain as a gravel verge (no slab edge on flat
+  ground), with a wall where the ground falls away. Package section `RDRS`
+  (optional; older apps skip it, older packages get the markings of their
+  road class).
   `world-builder check` lists what a package contains; older packages
   without land use still load (plain grass and placeholder tree patches).
 - Default arguments: `ocw-desktop.args` beside the executable (or
