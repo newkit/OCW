@@ -674,7 +674,8 @@ pub struct MarkCode {
     pub lane_lines: bool,
     pub town: bool,
     pub cycle: [CycleLane; 2],
-    /// A track (`highway=track`): grass in the middle, wheel ruts.
+    /// Wheel ruts on a track (`highway=track`), with grass between them on
+    /// gravel and dirt.
     pub track: bool,
     /// The wear grade (`crate::road_wear::wear_grade`, 0 … 7: OSM
     /// `smoothness`, else estimated): cracks, patches, potholes and loose
