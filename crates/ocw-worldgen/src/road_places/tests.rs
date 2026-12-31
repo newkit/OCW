@@ -1141,3 +1141,230 @@ fn side_dress_without_tiles_is_the_strips_dress() {
     assert_eq!(side_dress(&g, &edges), from_tiles);
     assert_eq!(from_tiles[0].sidewalk_m, [2.0, 1.5]);
 }
+
+/// A ramp from the portal loops round and crosses the tunnel again on
+/// the way up to a higher carriageway, like Carretera Este. The slip
+/// lanes touch at both ends. Joining all five roads at one level gave
+/// the bike an abrupt climb onto the upper lane at the tunnel entrance.
+fn loop_ramp(rise: f64) -> RoadGraph {
+    let v = [
+        [0., 0.],
+        [-40., -20.],
+        [30., 10.],
+        [80., -55.],
+        [-140., 70.],
+        [160., -100.],
+    ];
+    let mut ramp = Road::straight(&v, 0, 3, RoadClass::Trunk, 7.5, move |s| {
+        2.0 + rise * (s / 120.).min(1.0)
+    });
+    ramp.points = vec![
+        v[0],
+        [15., 20.],
+        [15., 40.],
+        [0., 52.],
+        [-20., 45.],
+        [-28., 30.],
+        [-20., 12.],
+        [-8., 0.],
+        v[3],
+    ];
+    let lane = |a, b, h| road(&v, a, b, RoadClass::Trunk, 7.5, 2.0 + h);
+    let mut g = graph(
+        &v,
+        vec![
+            ramp,
+            lane(0, 1, 0.),
+            lane(2, 0, 0.),
+            lane(4, 3, rise),
+            lane(3, 5, rise),
+        ],
+    );
+    g.edges[1].tunnel = true;
+    g
+}
+
+#[test]
+fn the_ramp_and_the_tunnel_are_ridden_on_their_own_levels() {
+    use ocw_world::RoadNetwork;
+    use ocw_world::junction::section::JunctionIndex;
+    use std::sync::Arc;
+
+    for rise in [4.5, 7.] {
+        let g = loop_ramp(rise);
+        let mut index = JunctionIndex::of_set(&g, &JunctionSet::new(&g), 0);
+        let (stored, _) =
+            places_of_graph_in_blocks(&g, Arc::new(index.clone()), &side_dress(&g, &[]), None);
+        // A lower junction and the two disconnected stretches on
+        // either side of the upper crossing. The gap belongs to the strips.
+        assert_eq!(stored.len(), 3);
+        index.places = stored.into();
+        let net = RoadNetwork::new(Arc::new(g)).with_junction_index(Some(Arc::new(index)));
+        for (edge, from, to) in [(0, 125, 165), (1, 0, 10), (3, 125, 180)] {
+            for i in from * 4..=to * 4 {
+                let s = f64::from(i) / 4.0;
+                let [x, y, z] = net.geometry(edge).point_at(s);
+                let actual = net.surface_height(edge, s, [x, z]);
+                assert!(
+                    (actual - y).abs() < 0.001,
+                    "edge {edge} at {s}: {actual} vs {y}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_layout_at_grade_keeps_its_shared_surface() {
+    let flat = run(&loop_ramp(0.0));
+    assert_eq!(flat.levels, 0);
+    assert_eq!(flat.places.len(), 1);
+    let high = run(&loop_ramp(4.5));
+    assert!(high.levels > 0);
+    assert_eq!(high.places.len(), 3);
+    let mut upper = Vec::new();
+    for p in &high.places {
+        let has = |edge| p.members.iter().any(|m| m.edge == edge);
+        if has(1) {
+            assert!(has(2) && !has(3) && !has(4));
+        } else {
+            assert!(has(3) && !has(2));
+            let m = p.members.iter().find(|m| m.edge == 0).unwrap();
+            upper.push((m.s0, m.s1));
+        }
+    }
+    upper.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(upper.len(), 2);
+    assert!(upper[0].1 < 146.5 && upper[1].0 > 146.5);
+}
+
+/// Two ordinary roads diverge at a steep fork. At 14 m the profiles
+/// differ by 1.54 m, but only their estimated shoulders still overlap.
+#[test]
+fn the_shoulders_at_a_steep_fork_do_not_split_the_place() {
+    let v = [[0.0, 0.0], [50., 0.], [48., 14.], [-50., 0.]];
+    let lane = |a, b, grade: f64| {
+        Road::straight(&v, a, b, RoadClass::Secondary, 4.5, move |s| {
+            2.0 + grade * s
+        })
+    };
+    // A hub without a planned junction surface, as on a minor street.
+    let fork_graph = |rise| graph(&v, vec![lane(0, 1, 0.), lane(0, 2, rise), lane(3, 0, 0.)]);
+    let g = fork_graph(0.11);
+    // A structural layer still needs the full clearance test. At a
+    // steeper fork the separation reaches beyond the shoulders too.
+    assert!(group(&g, &[], |_| 1).levels > 0);
+    assert!(group(&fork_graph(0.14), &[], |_| 0).levels > 0);
+    let fork = group(&g, &[], |_| 0);
+    assert_eq!(fork.levels, 0);
+    assert_eq!(fork.places.len(), 1);
+    let members = &fork.places[0].members;
+    for edge in [0, 1] {
+        assert!(
+            members
+                .iter()
+                .any(|m| m.edge == edge && m.s0 == 0.0 && m.s1 > 19.0)
+        );
+    }
+}
+
+// Isolate the link graph from the surface fit. All three arms are 120 m.
+fn three_arms(g: &RoadGraph) -> Ctx<'_> {
+    Ctx {
+        g,
+        cum: g.edges.iter().map(|e| vec![0.0, e.length_m()]).collect(),
+    }
+}
+
+#[test]
+fn a_sample_pointing_into_a_cut_cannot_attach_to_a_distant_run() {
+    let g = ocw_world::junction::fixtures::t_junction(RoadClass::Secondary, 0., 0.);
+    let cx = three_arms(&g);
+    let mut away = vec![vec![]; 3];
+    let held = vec![vec![], vec![(47., 53.)], vec![]];
+    let mut touches = vec![
+        vec![
+            (Partner::Hub(1), 20., 0.),
+            (Partner::Edge(2), 50., 5.),
+            (Partner::Hub(1), 80., 0.),
+        ],
+        vec![(Partner::Hub(0), 50., 0.)],
+        vec![(Partner::Edge(0), 5., 50.), (Partner::Hub(0), 5., 0.)],
+    ];
+    let l = link_runs(&cx, 0, 4, &touches, &away);
+    assert!(part_levels(
+        &cx,
+        &l,
+        &[(0, 50., 1, 50.)],
+        &held,
+        &mut touches,
+        &mut away
+    ));
+    // With no matching sample left at 50 m, the return link used to
+    // attach to the arm at 20 m and connect the two hubs again.
+    let after = link_runs(&cx, 0, 4, &touches, &away);
+    assert_ne!(after.comp_of[&0], after.comp_of[&1]);
+    assert_eq!(touches[2], [(Partner::Hub(0), 5., 0.)]);
+}
+
+#[test]
+fn a_one_sided_sample_cannot_reach_through_a_cut() {
+    let g = ocw_world::junction::fixtures::t_junction(RoadClass::Secondary, 0., 0.);
+    let cx = three_arms(&g);
+    let away = vec![vec![(47., 53.)], vec![], vec![]];
+    // The projected point at 54 m is beyond the cut. Its nearest
+    // surviving sample at 46 m belongs to the far side of the cut.
+    let touches = vec![
+        vec![(Partner::Hub(1), 46., 0.)],
+        vec![(Partner::Hub(0), 50., 0.), (Partner::Edge(0), 50., 54.)],
+        vec![],
+    ];
+    let l = link_runs(&cx, 0, 4, &touches, &away);
+    assert_ne!(l.comp_of[&0], l.comp_of[&1]);
+}
+
+#[test]
+fn a_level_crossing_in_a_gap_keeps_the_strip_between_runs_out_of_the_place() {
+    let g = ocw_world::junction::fixtures::t_junction(RoadClass::Secondary, 0., 0.);
+    let cx = three_arms(&g);
+    for gap in [22., STRETCH_GAP_M, STRETCH_GAP_M + 0.1] {
+        let held = vec![vec![], vec![(47., 53.)], vec![]];
+        let mut away = vec![vec![]; 3];
+        let mut touches = vec![
+            vec![(Partner::Hub(0), 39., 0.), (Partner::Hub(0), 39. + gap, 0.)],
+            vec![(Partner::Hub(0), 50., 0.)],
+            vec![],
+        ];
+        for round in 0..2 {
+            let l = link_runs(&cx, 0, 4, &touches, &away);
+            let cut = part_levels(&cx, &l, &[(0, 50., 1, 50.)], &held, &mut touches, &mut away);
+            assert_eq!(
+                cut,
+                gap <= STRETCH_GAP_M && round == 0,
+                "gap {gap}, round {round}"
+            );
+        }
+        assert_eq!(crosses(&away[0], 39., 39. + gap), gap <= STRETCH_GAP_M);
+        assert!(away[1].is_empty());
+    }
+}
+
+#[test]
+fn both_held_arms_stay_and_ties_are_independent_of_sample_order() {
+    let g = ocw_world::junction::fixtures::t_junction(RoadClass::Secondary, 0., 0.);
+    let cx = three_arms(&g);
+    for crossing in [(0, 50., 1, 50.), (1, 50., 0, 50.)] {
+        for protected in [true, false] {
+            let held = vec![if protected { vec![(50., 50.)] } else { vec![] }; 3];
+            let mut away = vec![vec![]; 3];
+            let mut touches = vec![vec![(Partner::Hub(0), 50., 0.)]; 3];
+            let l = link_runs(&cx, 0, 4, &touches, &away);
+            assert_eq!(
+                part_levels(&cx, &l, &[crossing], &held, &mut touches, &mut away),
+                !protected
+            );
+            assert!(away[0].is_empty());
+            assert_eq!(away[1].is_empty(), protected);
+        }
+    }
+}
