@@ -42,7 +42,13 @@ diff -qr control/grid/blocks enhanced/grid/blocks
 Use the same builder, profile and source data in both runs. The flag
 requires area import and the regular cleaning and safety checks. Inspect
 the build findings and the reported counts of ponds, runs, spans,
-unsolved inputs and rejected candidates. Byte counts in the builder
+unsolved inputs and rejected candidates. The line `water detail:` gives
+the kilometres with a bed and those left plain by reason, and
+`build.water-detail.tsv` lists every stretch left plain with its way,
+reason, length and place. It also counts the breaks under 25 m inside a
+stream by reason, the breaks that keep the stream's colour (up to 40 m,
+also over a tile border) and the ponds left plain because they would stand
+more than 1 m above the ground. Byte counts in the builder
 report are before compression. Compare the sizes of the actual tiles too.
 
 To check the old reader, cut both intermediate results with an unmodified
@@ -71,10 +77,23 @@ the arrival order and checks that the second pass uses cached objects.
 
 ## What to inspect
 
+* At a border a 40 m gap keeps the colour on both ends. At 45 m the
+  colour fades. Count the repeated crossing span once. Exercise both
+  cases in `the_repeated_span_counts_once_in_the_forty_metre_break`.
+* Compare the waterline to the original ground on the downhill shore,
+  including points clipped between rows. The limit is 0.5 m in the
+  channel and 0.7 m in its 10 m transitions. Check the dip at 47.082515,
+  9.576497 and the pond at 42.45211, 1.46944. The latter must stay plain
+  when the detailed shore would rise more than 1 m.
+
 * Inspect tile 32N/457/5404 at the Rennbach and Mittelbach confluence
   and at pond 912451858. Check from above and obliquely. Look for an
   uncovered bed, a triangular gap at a transition, a duplicated surface,
   water on a road and a pond extending beyond the mapped shore.
+* Look at the ends of the runs from a rider's height. Over the last 10 m
+  the bank, stones, colour and current fade into the plain ribbon. No
+  isolated run is shorter than 50 m. `world-builder plants-check` counts
+  the plants in detailed water (0, a gate) and on plain streams.
 * Check the same views after eviction and after changing which neighbour
   loads first. Compare old and new clients. Test a zone cut, an island,
   a culvert and a steep bank. Keep the existing safety gates enabled.

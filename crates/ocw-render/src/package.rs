@@ -1191,6 +1191,13 @@ impl<'a> TileGround<'a> {
         self.bed.filter(|_| crate::water::detail::banks_enabled())
     }
 
+    /// Whether detailed water stands within `r` metres of local (x, z).
+    pub(crate) fn wet(&self, x: f64, z: f64, r: f32) -> bool {
+        self.bed.zip(self.mesh).is_some_and(|(t, (_, o))| {
+            t.wet(self.pkg.samples, (x - o[0]) as f32, (z - o[1]) as f32, r)
+        })
+    }
+
     /// The drawn ground's height at local (x, z).
     pub fn height(&self, x: f64, z: f64) -> Option<f64> {
         let Some((m, o)) = self.mesh else {

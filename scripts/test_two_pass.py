@@ -170,6 +170,28 @@ printf 'HOOK=%s\\n' "$(declare -F routes_hook || true)"
             self.assertTrue(c.get("SIGN_KEY"), name)
             self.assertEqual(c.get("PATCHES"), f"{name} {name}", name)
 
+    def test_water_detail_reaches_the_package_step(self):
+        # WATER_DETAIL=1 in the config, or OCW_TP_WATER_DETAIL for one run
+        # (1 or 0, it wins), adds --water-detail to every piece's package.
+        step = (CONFS / "step.sh").read_text(encoding="utf-8")
+        line = [x for x in step.splitlines() if "--water-detail)" in x]
+        self.assertEqual(len(line), 1)
+        self.assertGreater(step.index(line[0]), step.index("\nsources\n"), "after the config's sources()")
+        self.assertIn('"${PIECE_ARGS[@]}"', step)
+        for env, want in [
+            ("", ""),
+            ("WATER_DETAIL=0", ""),
+            ("WATER_DETAIL=1", "--water-detail"),
+            ("WATER_DETAIL=1 OCW_TP_WATER_DETAIL=0", ""),
+            ("OCW_TP_WATER_DETAIL=1", "--water-detail"),
+        ]:
+            script = f"set -euo pipefail\nPIECE_ARGS=()\n{env}\n{line[0]}\necho ${{PIECE_ARGS[*]:-}}"
+            clean = {k: v for k, v in os.environ.items() if not k.endswith("WATER_DETAIL")}
+            p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=clean)
+            self.assertEqual((p.returncode, p.stdout.strip()), (0, want), f"{env}: {p.stderr}")
+        driver = (HERE / "two-pass-build.sh").read_text(encoding="utf-8")
+        self.assertIn("${OCW_TP_WATER_DETAIL:+OCW_TP_WATER_DETAIL=$OCW_TP_WATER_DETAIL }", driver)
+
     def test_step_and_driver_parse(self):
         for s in ("two-pass-build.sh", "two-pass/step.sh"):
             p = subprocess.run(["bash", "-n", str(HERE / s)], capture_output=True, text=True)
