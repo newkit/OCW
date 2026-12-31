@@ -22,10 +22,12 @@ The macOS builds use ad hoc signatures without notarisation. Simulated sensor an
 
 ## Release status
 
-31 December 2026, 20:10 UTC. The annotated tag [v0.2.18](https://github.com/newkit/OCW/tree/v0.2.18) resolves to the release source. The draft upload is in progress. Verify all nine files and the draft status before publishing. The mirror and live release still need verification.
+31 December 2026, 20:13 UTC. The [v0.2.18 GitHub prerelease](https://github.com/newkit/OCW/releases/tag/v0.2.18) was published at 20:11 UTC from the annotated tag at 5764d1ec1. Verified the expected names, sizes and SHA-256 digests of all nine assets both before and after publication. Public download verification is in progress. Verify the mirror before changing the README.
 
 The [test ride](https://ocw-test.newk.it/ride/), [workshop](https://ocw-test.newk.it/workshop/) and [XR](https://ocw-test.newk.it/ride/xr/) serve 0.2.18. Verified all five compressed WebAssembly modules by comparing the uncompressed bytes with the site archive. Live WebKit passed 111/111 checks. An isolated localhost preview encountered cross-origin font and sign-in restrictions. Use the actual test origin for those checks.
 
 The eight payloads total 2,231,241,088 bytes. Release checks cover Linux screenshots from both formats, four Windows executables, both macOS disk images, all 123 standalone UI checks each on WebGPU and WebGL 2, and the portrait worker with a simulated local service. Three older portrait fixtures failed. All nine rendered outputs matched the verified 0.2.17 binary byte-for-byte on the same renderer.
 
-[PR #42](https://github.com/newkit/OCW/pull/42) corrects browser test assumptions. Keep it separate from the release commit. More WebKit test changes are under verification. Live Chromium room checks and simulated XR are running. The README link is prepared locally and must wait for the public URLs.
+Chromium joined all four live test rooms (main, Vaduz, Andorra la Vella and Teide) in both WebGL 2 and WebGPU. The page and canvas checks passed in all eight cases. WebKit skipped room joins because this build lacks WebTransport.
+
+[PR #42](https://github.com/newkit/OCW/pull/42) corrects browser test assumptions. Keep it separate from the release commit. Simulated XR, location and orientation checks are still running.
