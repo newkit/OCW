@@ -3,10 +3,10 @@
 **Cross-Platform Indoor Cycling Simulation**
 
 Project Description and Technical Architecture
-Version 13.51 – January 2027
+Version 13.52 – January 2027
 | Version | Change |
 |---|---|
-| next | **Wild mode suspends the route** (2.2.1, 2.3.1, 3.2.1, 5.2.1, 6.1, 13A). The rider steers freely with a map and a position. Guidance and course exchange resume on leaving Wild. Races, time trials and group rides require the host to opt in before anyone can use Wild. |
+| 13.52 | **Wild mode suspends the route** (2.2.1, 2.3.1, 3.2.1, 5.2.1, 6.1, 13A). The rider steers freely with a map and a position. Guidance and course exchange resume on leaving Wild. Races, time trials and group rides require the host to opt in before anyone can use Wild. |
 | 13.51 | **Keep workshop answers separate from earlier Phase 4 decisions** (4T, 11.2, dashboard 1.35.2). The eleven new questions continue at Q43 through Q53. Lint reports both lines of a repeated ID. The dashboard hides answers for that ID while it is ambiguous and rejects replies to ambiguous or already decided questions. |
 | 13.50 | **Paved tracks keep their surface between the wheel ruts.** The road shader in both apps draws a grass strip only on gravel and dirt tracks (4.6 *Track surfaces*). This clears the green band across the asphalt on Guschgerstrasse in Liechtenstein. The wheel ruts and the ride stay the same. |
 | 13.49 | **Road markings reach the tunnel mouth across a block boundary.** When exporting a road in pieces, keep its tunnel sections and road layer on the pieces the app loads (4.7.5 E1). At the entrance to Andorra's Túnel de la Tàpia the normal asphalt and lane markings now reach the tunnel. Existing worlds need their road blocks exported again. |
