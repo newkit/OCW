@@ -558,7 +558,8 @@ function renderQuestions(q, force) {
         `<div class="qtext">${esc(it.text)}</div>` +
         (it.proposal ? `<div class="qprop">Proposal: ${esc(it.proposal)}</div>` : "") +
         (it.status === "decided" && it.answer ? `<div class="qprop">Your answer (${esc(it.answer.time)}): ${esc(it.answer.answer)}</div>` : "") +
-        (canAnswer && getToken() && it.status === "open" ? answerForm(it) : "") + `</div>`;
+        (it.id_conflict ? `<div class="err">Duplicate question ID on line ${esc(it.id_conflict)}. Answers paused for this ID.</div>` :
+          canAnswer && getToken() && it.status === "open" ? answerForm(it) : "") + `</div>`;
     }
     html += `</details>`;
   }

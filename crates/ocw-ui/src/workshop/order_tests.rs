@@ -213,7 +213,7 @@ fn reachable_today(g: &Garage, bike: &Bike) -> Vec<What> {
 /// The heart of stage 1: on every bike, for a new rider and for one who owns
 /// everything, what today's workshop can choose is on the new pages once;
 /// what is missing has no choice (it is the only one and it is on), or comes
-/// with its gear set (Q7 (a)).
+/// with its gear set (Q49 (a)).
 #[test]
 fn everything_of_today_is_reachable_exactly_once_on_every_bike() {
     for (who, w) in [("new", new_rider()), ("collector", collector())] {
@@ -340,7 +340,7 @@ fn the_pages_invent_nothing() {
     }
 }
 
-/// What came with a gear set (Q7 (a)): its cassette, chain and crank are
+/// What came with a gear set (Q49 (a)): its cassette, chain and crank are
 /// fitted with it, and each of these gear sets is on the Gears page of a
 /// bike.
 #[test]
@@ -378,7 +378,7 @@ fn cassettes_and_chains_come_with_a_gear_set_of_the_page() {
     }
 }
 
-/// Q7 (b) puts them under *More*, for a rider with a second one only.
+/// Q49 (b) puts them under *More*, for a rider with a second one only.
 #[test]
 fn the_other_answer_to_q7_shows_owned_cassettes_and_chains() {
     let answers = Answers {
@@ -673,7 +673,7 @@ fn a_press_does_what_the_picture_says() {
         },
         ..undo
     };
-    assert_eq!(button(&ask, &c).unwrap().does, Does::Ask(buy), "Q3 (b)");
+    assert_eq!(button(&ask, &c).unwrap().does, Does::Ask(buy), "Q45 (b)");
     let tried = Here {
         tried: Some(&c.what),
         ..h

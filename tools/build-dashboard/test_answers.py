@@ -25,6 +25,7 @@ SPEC = ("Version 2.63 – November 2026\n\n### Phase 12 – Collisions\n\n#### 1
         "- **Q1 – Defaults:** collisions on by default (proposal), or both off?\n"
         "- **Q2 – Bots " + EVIL + ":** perfect " + EVIL + ", or chaotic?\n"
         "- **Q3 – Falls: decided (2026-11-13):** scripted.\n")
+CONFLICT = SPEC + "\n#### 12K – Later work\n\n- **Q3 (open) – Tracks:** gravel?\n"
 
 
 class StoreTest(unittest.TestCase):
@@ -192,6 +193,35 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(self.req("/api/answers", {"id": "Phase 12 Q1", "answer": ""}, self.dash.token)[0], 400)
         self.assertEqual(self.req("/api/answers", ["not", "an", "object"], self.dash.token)[0], 400)
 
+    def test_duplicate_id_cannot_show_or_overwrite_an_earlier_answer(self):
+        original = spec_questions.parse_questions(SPEC)[2]
+        saved = self.dash.answers.add(original, "scripted")
+        (self.dir / "SPECIFICATION.md").write_text(CONFLICT, encoding="utf-8")
+        items = self.dash.snapshot()["questions"]["groups"][0]["items"]
+        matches = [it for it in items if it["id"] == original["id"]]
+        self.assertEqual(len(matches), 2)
+        self.assertTrue(all("answer" not in it for it in matches))
+        code, res = self.req("/api/answers", {"id": original["id"], "answer": "gravel"}, self.dash.token)
+        self.assertEqual(code, 409)
+        self.assertIn("Phase 12 Q3", res["error"])
+        self.assertEqual(self.dash.answers.all(), [saved])
+        self.assertEqual(self.req("/api/answers", {"id": "Phase 12 Q1", "answer": "on"}, self.dash.token)[0], 200)
+
+    def test_renumbering_keeps_the_old_answer_and_rejects_a_stale_form(self):
+        fixed = CONFLICT.replace("Q3 (open)", "Q4 (open)")
+        (self.dir / "SPECIFICATION.md").write_text(fixed, encoding="utf-8")
+        original = spec_questions.parse_questions(SPEC)[2]
+        self.dash.answers.add(original, "scripted")
+        body = {"id": original["id"], "answer": "gravel"}
+        self.assertEqual(self.req("/api/answers", body, self.dash.token)[0], 409)
+        body["id"] = "Phase 12 Q4"
+        code, res = self.req("/api/answers", body, self.dash.token)
+        self.assertEqual(code, 200)
+        self.assertIsNone(res["answer"]["supersedes"])
+        items = self.dash.snapshot()["questions"]["groups"][0]["items"]
+        self.assertEqual([(it["title"], it["answer"]["answer"]) for it in items if "answer" in it],
+                         [("Falls", "scripted"), ("Tracks", "gravel")])
+
     def test_round_trip_since_and_status(self):
         code, first = self.req("/api/answers", {"id": "Phase 12 Q2", "answer": EVIL}, self.dash.token)
         self.assertEqual(code, 200)
@@ -211,8 +241,8 @@ class XssTest(unittest.TestCase):
     """Renders the page's questions panel in node with a fake DOM: question
     and answer text containing HTML must come out escaped."""
 
-    def test_question_and_answer_text_escaped(self):
-        qs = answers.annotate(spec_questions.summary(spec_questions.parse_questions(SPEC)),
+    def render(self, spec):
+        qs = answers.annotate(spec_questions.summary(spec_questions.parse_questions(spec)),
                               {"Phase 12 Q2": {"time": "t", "epoch": 1, "answer": EVIL, "choice": None}})
         qs.update(answers_enabled=True, mtime=1)
         page = (HERE / "index.html").read_text(encoding="utf-8")
@@ -230,7 +260,16 @@ global.setInterval = () => 0; global.fetch = async () => ({ json: async () => ({
         finally:
             os.unlink(f.name)
         self.assertEqual(out.returncode, 0, out.stderr[-2000:])
-        html = out.stdout
+        return out.stdout
+
+    def test_duplicate_id_has_a_warning_instead_of_an_answer_box(self):
+        html = self.render(CONFLICT)
+        self.assertIn("Duplicate question ID", html)
+        self.assertNotIn('data-q="Phase 12 Q3"', html)
+        self.assertIn('data-q="Phase 12 Q1"', html)
+
+    def test_question_and_answer_text_escaped(self):
+        html = self.render(SPEC)
         self.assertIn("answered – waiting for the coordinator", html)
         self.assertIn("&lt;script&gt;", html)
         self.assertNotIn("<script", html)

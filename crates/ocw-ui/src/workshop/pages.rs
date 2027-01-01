@@ -157,7 +157,7 @@ fn index(row: RowId, id: GroupId) -> usize {
 pub fn row_of_part(slot: Slot) -> (RowId, GroupId) {
     let group = match slot {
         Slot::Paint => GroupId::Paint,
-        // They come with the gear set (4T Q7).
+        // They come with the gear set (4T Q49).
         Slot::Cassette | Slot::Chain => GroupId::Part(Slot::Groupset),
         Slot::Lens => GroupId::Colour(Field::Lens),
         s => GroupId::Part(s),

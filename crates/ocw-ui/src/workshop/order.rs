@@ -32,15 +32,15 @@ use super::wallet::{Bike, Garage, Item, MAX_BIKES, UNLIMITED, repair_quote};
 use ocw_core::hearts::format as hearts;
 
 /// The answers to the plan's open questions that this order depends on
-/// (4T Q3, Q4, Q7); the default is the proposal, (a) of each.
+/// (4T Q45, Q46, Q49); the default is the proposal, (a) of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Answers {
-    /// Q3 (b): "Buy?" is asked after every price button, also where the
+    /// Q45 (b): "Buy?" is asked after every price button, also where the
     /// purchase can be undone.
     pub always_ask: bool,
-    /// Q4 (b): three rows of clothes instead of seven.
+    /// Q46 (b): three rows of clothes instead of seven.
     pub merged_clothes: bool,
-    /// Q7 (b): the cassettes and chains of a second gear set under *More*
+    /// Q49 (b): the cassettes and chains of a second gear set under *More*
     /// (and its crank among the cranks).
     pub loose_drivetrain: bool,
 }
@@ -110,9 +110,9 @@ pub enum RowId {
     Shorts,
     Socks,
     Shoes,
-    /// Q4 (b): shorts, gloves, socks and shoes on one page.
+    /// Q46 (b): shorts, gloves, socks and shoes on one page.
     Below,
-    /// Q4 (b): helmet and glasses on one page.
+    /// Q46 (b): helmet and glasses on one page.
     Head,
     /// Opens the rider's own page (name, height, weight).
     Profile,
@@ -339,7 +339,7 @@ pub enum How {
 }
 
 impl GroupId {
-    /// Its title on `row`'s page (in the merged rows of Q4 (b) a group says
+    /// Its title on `row`'s page (in the merged rows of Q46 (b) a group says
     /// whose it is).
     pub fn title(self, row: RowId) -> String {
         let merged = matches!(row, RowId::Below | RowId::Head);
@@ -936,7 +936,7 @@ pub fn choices(here: &Here, id: GroupId) -> Vec<Choice> {
                 });
             std::iter::once(standard).chain(sold.map(part)).collect()
         }
-        // Q7 (b): what the rider owns of them.
+        // Q49 (b): what the rider owns of them.
         GroupId::Part(s @ (Slot::Cassette | Slot::Chain)) => cat
             .for_slot(s, bike.profile().bike())
             .into_iter()
@@ -1394,7 +1394,7 @@ pub fn button(here: &Here, c: &Choice) -> Option<Button> {
         };
         return Some(Button {
             label: format!("{verb} · {}", hearts(p)),
-            // Asked where it cannot be undone (Q3 (a)), or always (b). A
+            // Asked where it cannot be undone (Q45 (a)), or always (b). A
             // bike bought is not undone: it can be sold.
             does: if here.undo && !new_bike && !here.answers.always_ask {
                 Does::Run(line)

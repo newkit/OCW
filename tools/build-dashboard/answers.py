@@ -151,7 +151,7 @@ def annotate(questions: dict, latest: dict) -> dict:
         items = []
         for it in g.get("items") or []:
             it = dict(it)
-            a = latest.get(it["id"])
+            a = None if it.get("id_conflict") else latest.get(it["id"])
             if a:
                 it["answer"] = {k: a.get(k) for k in ("time", "epoch", "answer", "choice")}
             if it["status"] == "decided":

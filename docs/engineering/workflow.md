@@ -52,10 +52,11 @@ the spec. Keep operational instructions in these guides.
 - For a new decision or feature put a row beginning with `| next |` at the
   top of the version table. Leave the version header alone. Use `v-next` in
   the body when needed. The landing process assigns numbers.
-- Write open questions as `- **QN (open) – Title:** …`. Describe what the
-  rider sees, include relevant numbers, list the options and finish with
-  a proposal. Regenerate Appendix C after adding or answering a question
-  and review the generated changes in the same commit.
+- Write open questions as `- **QN (open) – Title:** …`. Continue numbering
+  across subsections of a phase. A decided question keeps its number.
+  Describe what the rider sees, include relevant numbers, list the options
+  and finish with a proposal. Regenerate Appendix C after adding or answering
+  a question and review the generated changes in the same commit.
 
 ```sh
 python3 tools/build-dashboard/spec_questions.py overview --write SPECIFICATION.md

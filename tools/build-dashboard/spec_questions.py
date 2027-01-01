@@ -134,7 +134,8 @@ def parse_questions(text: str) -> list:
     """Every "Q<n> –" bullet of the spec, in document order: dicts with
     phase (int or None), phase_title, section ("4L"), heading, id
     ("Phase 4 Q1"), n, title, text, proposal, status ("open"/"decided"),
-    status_note ("decided (2026-11-13)"), line (1-based)."""
+    status_note ("decided (2026-11-13)"), line (1-based). If two bullets
+    share an id, id_conflict points to another line using that id."""
     out = []
     phase = phase_title = None
     section = heading = None
@@ -176,6 +177,13 @@ def parse_questions(text: str) -> list:
             "options": [] if decided else options_of(q.group(4)),
             "status": "decided" if decided else "open", "status_note": note, "line": no,
         })
+    # Answers are keyed by id. Even the first occurrence is ambiguous.
+    first_by_id = {}
+    for item in out:
+        first = first_by_id.setdefault(item["id"], item)
+        if first is not item:
+            first.setdefault("id_conflict", item["line"])
+            item["id_conflict"] = first["line"]
     return out
 
 
@@ -325,14 +333,16 @@ def write_overview(text: str) -> str:
     return text.rstrip("\n") + "\n\n" + section
 
 def lint(text: str) -> list:
-    """Format problems of the spec's question bullets: dicts with line, kind
-    ("unparsed" / "decision outside the label") and the line's start."""
+    """Question bullet problems, with the line, kind and a short explanation."""
     out = []
     parsed = {q["line"]: q for q in parse_questions(text)}
     for no, line in enumerate(text.splitlines(), 1):
         if _LOOKS_LIKE_Q.match(line) and no not in parsed:
             out.append({"line": no, "kind": "unparsed", "text": line.strip()[:120]})
         q = parsed.get(no)
+        if q and q.get("id_conflict", no) < no:
+            out.append({"line": no, "kind": "duplicate question id",
+                        "text": "%s (first used on line %d)" % (q["id"], q["id_conflict"])})
         if q and q["status"] == "open" and _DECIDED_IN_BODY.search(plain(q["text"]) or ""):
             out.append({"line": no, "kind": "decision outside the label", "text": line.strip()[:120]})
     return out
@@ -385,7 +395,7 @@ if __name__ == "__main__":
     r = sub.add_parser("refresh", help="fast-forward the main checkout and lint the questions (the periodic job)")
     r.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
     r.add_argument("--report", type=Path, help="JSON report (default: REPO/test-output/answers/questions-refresh.json)")
-    sub.add_parser("lint", help="list question bullets the dashboard cannot read").add_argument("spec", type=Path)
+    sub.add_parser("lint", help="check question labels and unique ids").add_argument("spec", type=Path)
     o = sub.add_parser("overview", help="print (or --write into the spec) Appendix C, the overview of the open questions")
     o.add_argument("spec", type=Path)
     o.add_argument("--write", action="store_true", help="replace the generated block in the spec (adds Appendix C if missing)")
