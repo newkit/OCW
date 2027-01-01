@@ -1913,11 +1913,12 @@ fn update_map(
         }
     }
     let turn_key = navi_unit::turn_deg(&b);
+    let show_arrow = !view.wild || view.flight.is_some();
     if let Ok((icon, parent, mut visible)) = banner_icon.single_mut() {
-        let arrow = if view.wild && view.flight.is_none() {
-            Visibility::Hidden
-        } else {
+        let arrow = if show_arrow {
             Visibility::Inherited
+        } else {
+            Visibility::Hidden
         };
         if *visible != arrow {
             *visible = arrow;
@@ -1935,7 +1936,8 @@ fn update_map(
             }
         }
     }
-    let text = b.text();
+    // The text exposed by the browser must match the visible banner.
+    let text = if show_arrow { b.text() } else { b.street };
     let auto = zoom_mode.0 == ZoomMode::Auto;
     let flight = pose.flight;
     if info.banner != text
@@ -2871,7 +2873,7 @@ mod tests {
         assert!(!cleared.is_empty() && !cleared.contains(&true));
         let info = app.world().resource::<NaviMapInfo>();
         assert_eq!(info.route_ahead_m, 0.0);
-        assert!(info.banner.contains("Wild mode"));
+        assert_eq!(info.banner, "Wild mode");
         assert!(app.world().resource::<NaviMapFrame>().crossed.is_empty());
         assert_eq!(
             crate::navi_bar::next_junction_m(app.world().resource::<RideView>()),

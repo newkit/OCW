@@ -56,6 +56,9 @@ impl ClientCore {
     /// acknowledgement. The original course is retained only for leaving
     /// wild mode. An incoming reset will confirm the resumed road.
     pub(super) fn switch_guidance(&mut self, suspend: bool) {
+        if suspend {
+            self.event.suspend_course();
+        }
         self.clear_guidance_inputs();
         let st = self.predictor.state();
         let rule = self.ring_rule();

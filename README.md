@@ -3211,7 +3211,8 @@ event status | event cancel | event dismiss
   effort per route and length is kept in `~/OCW/Profiles/ghosts/`
   (`$OCW_DATA_DIR/ghosts`) and rides with you the next time as a
   translucent rider beside you (casting no shadow). It exists only on your
-  client - nobody drafts it.
+  client - nobody drafts it. A time trial ridden in Wild after the start
+  still has a result, but it cannot replace your course best.
 - Events need a route (test routes, route files, package routes); free ride
   has no fixed course.
 

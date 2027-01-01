@@ -343,3 +343,82 @@ fn wild_is_blocked_by_default_for_every_event_even_from_a_held_menu() {
         assert!(h.client.wild_allowed());
     }
 }
+
+#[test]
+fn wild_does_not_replace_a_time_trial_ghost_or_show_course_progress() {
+    let mut h = Harness::new(0, true);
+    let tt = ocw_sim::EventSpec::TimeTrial {
+        laps: None,
+        length_m: Some(250.0),
+    };
+    let start = ClientCore::event_start_message_organiser(
+        &tt,
+        Some(0),
+        None,
+        &ocw_sim::event::Rules {
+            allow_wild: true,
+            ..Default::default()
+        },
+    );
+    // A time trial needs a course from the start to the finish to
+    // count as a best. A toggle in the pen alone must not spoil it.
+    for (wild_at_start, leave_during) in [(true, false), (false, true), (false, false)] {
+        h.send(&start);
+        h.ride(250.0, 0.5);
+        assert!(h.client.wants_ghost().is_some());
+        wild(&mut h, true);
+        assert!(h.client.wants_ghost().is_none());
+        let pen = h.client.event_view(h.time_s).unwrap();
+        assert!(!pen.lines.iter().any(|s| s.contains("ghost")));
+        if !wild_at_start {
+            wild(&mut h, false);
+        }
+        h.ride(250.0, 9.0);
+        if leave_during {
+            wild(&mut h, true);
+        }
+        let was_wild = wild_at_start || leave_during;
+        let running = h.client.event_view(h.time_s).unwrap();
+        assert_eq!(
+            running.lines.iter().any(|s| s.contains("to go")),
+            !was_wild,
+            "{running:?}"
+        );
+        assert_eq!(
+            running.lines.iter().any(|s| s.contains("ghost")),
+            !was_wild,
+            "{running:?}"
+        );
+        if was_wild {
+            h.ride(250.0, 1.0);
+            wild(&mut h, false);
+        }
+        // The harness has no one to steer through the upcoming bends.
+        h.ride(250.0, 0.2);
+        h.client.set_autodrive(true);
+        let steer = h.client.steer_message(h.time_s).unwrap();
+        h.send(&steer);
+        for _ in 0..90 {
+            h.ride(250.0, 1.0);
+            if h.client.results_showing(h.time_s) {
+                break;
+            }
+        }
+        let view = h.client.event_view(h.time_s).unwrap();
+        let results = view.results.as_ref().unwrap_or_else(|| {
+            panic!(
+                "start={wild_at_start}, during={leave_during}, {:?}, {view:?}",
+                h.client.state()
+            )
+        });
+        assert!(!results.rows.is_empty());
+        assert_eq!(
+            results
+                .footer
+                .iter()
+                .any(|s| s.contains("Course best unchanged")),
+            was_wild
+        );
+        assert_eq!(h.client.take_finished_trace().is_some(), !was_wild);
+    }
+}

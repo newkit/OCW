@@ -1615,6 +1615,9 @@ impl ClientCore {
                     self.lateral_target = None;
                     self.lean = None;
                     self.steer_sent = None;
+                } else if self.guidance_suspended() {
+                    // Wild can already be on when the start signal arrives.
+                    self.event.suspend_course();
                 }
                 self.refresh_physics();
                 None
@@ -4935,12 +4938,13 @@ impl ClientCore {
     /// The event's HUD view at client time `now_s` (spec §2.3).
     pub fn event_view(&self, now_s: f64) -> Option<ocw_render::EventView> {
         let others: Vec<f64> = self.others_now.iter().map(|(_, s)| s.distance).collect();
-        let mut v = self.event.view(
+        let mut v = self.event.view_for_ride(
             now_s,
             self.server_tick_now(now_s),
             self.rider_id,
             self.predictor.state().distance,
             &others,
+            !self.guidance_suspended(),
         )?;
         if let Some(reason) = self.wild_denial() {
             v.lines.push(reason.to_owned());
@@ -5011,6 +5015,9 @@ impl ClientCore {
 
     /// The time trial's ghost to load, if not loaded yet.
     pub fn wants_ghost(&self) -> Option<GhostKey> {
+        if self.guidance_suspended() {
+            return None;
+        }
         self.event.wants_ghost()
     }
 

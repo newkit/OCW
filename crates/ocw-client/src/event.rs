@@ -72,6 +72,8 @@ pub struct EventClient {
     info: Option<EventInfo>,
     /// The course id for ghosts.
     course: String,
+    /// A time trial ridden partly without a course cannot set a course best.
+    wild_effort: bool,
     /// The own effort of the running time trial (event id, trace).
     trace: Option<(u32, GhostTrace)>,
     /// A finished time trial's trace, to save.
@@ -405,6 +407,9 @@ impl EventClient {
 
     /// The time trial's ghost key.
     fn key(&self) -> Option<GhostKey> {
+        if self.wild_effort {
+            return None;
+        }
         let info = self.info.as_ref()?;
         match info.kind {
             EventKind::TimeTrial { length_m, .. } => Some(GhostKey {
@@ -426,6 +431,7 @@ impl EventClient {
         };
         if new {
             self.outcome = None;
+            self.wild_effort = false;
             self.results_since = None;
             self.finished_trace = None;
             self.trace = None;
@@ -438,6 +444,7 @@ impl EventClient {
             return false;
         };
         if self.trace.is_none()
+            && !self.wild_effort
             && self.completed != Some(info.id)
             && matches!(info.kind, EventKind::TimeTrial { .. })
         {
@@ -462,6 +469,20 @@ impl EventClient {
             self.completed = Some(id);
         }
         new
+    }
+
+    /// Keep the event result, but never replace the best time for a
+    /// course with an effort that left it. The pen is still untimed.
+    pub(crate) fn suspend_course(&mut self) {
+        if self.trace.is_some()
+            && self
+                .info
+                .as_ref()
+                .is_some_and(|i| i.phase == EventPhase::Running)
+        {
+            self.wild_effort = true;
+            self.trace = None;
+        }
     }
 
     /// The own rider's authoritative distance at server tick `tick`:
@@ -646,6 +667,20 @@ impl EventClient {
         own_distance: f64,
         others: &[f64],
     ) -> Option<EventView> {
+        self.view_for_ride(now_s, tick, own, own_distance, others, true)
+    }
+
+    /// The race clock and placings still apply while riding without
+    /// guidance. Course distances, laps and ghost gaps do not.
+    pub(crate) fn view_for_ride(
+        &self,
+        now_s: f64,
+        tick: f64,
+        own: Option<RiderId>,
+        own_distance: f64,
+        others: &[f64],
+        guided: bool,
+    ) -> Option<EventView> {
         let info = self.info.as_ref()?;
         let t = info.race_time_s(tick);
         let progress = own_distance - info.start_line_m;
@@ -712,6 +747,7 @@ impl EventClient {
             }
             EventKind::Race { .. } | EventKind::TimeTrial { .. } => {
                 let is_tt = matches!(info.kind, EventKind::TimeTrial { .. });
+                let show_ghost = is_tt && guided && !self.wild_effort;
                 if let Some(me) = mine
                     && let Some(time) = me.finish_s
                 {
@@ -738,7 +774,7 @@ impl EventClient {
                     } else {
                         format!("{n} riders on the start line")
                     });
-                    if is_tt {
+                    if show_ghost {
                         view.lines.push(match self.ghost() {
                             Some(g) => format!("Ghost: your best {}", race_time(g.duration_s())),
                             None => "No ghost yet: this effort becomes it".into(),
@@ -751,12 +787,12 @@ impl EventClient {
                         view.lines.push(line);
                     }
                     let mut line = format!("Time {}", race_time(t.max(0.0)));
-                    if let Some(go) = to_go(&info.kind, progress, self.units) {
+                    if guided && let Some(go) = to_go(&info.kind, progress, self.units) {
                         line.push_str(" | ");
                         line.push_str(&go);
                     }
                     view.lines.push(line);
-                    if is_tt {
+                    if show_ghost {
                         view.lines.push(match self.ghost() {
                             Some(g) if t > 0.0 => {
                                 ghost_line(g.gap_s(t, progress.max(0.0)).unwrap_or(0.0))
@@ -772,6 +808,9 @@ impl EventClient {
                         && let (Some(o), Some(t)) = (self.outcome, mine.and_then(|m| m.finish_s))
                     {
                         footer.push(outcome_line(o, t));
+                    }
+                    if is_tt && self.wild_effort {
+                        footer.push("Wild mode used. Course best unchanged.".into());
                     }
                     footer.push(mode_line(info.physics));
                     if let Some(w) = &info.weather {
