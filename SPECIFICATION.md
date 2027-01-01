@@ -3,10 +3,10 @@
 **Cross-Platform Indoor Cycling Simulation**
 
 Project Description and Technical Architecture
-Version 13.50 – December 2026
+Version 13.51 – January 2027
 | Version | Change |
 |---|---|
-| next | **Keep workshop answers separate from earlier Phase 4 decisions** (4T, 11.2, dashboard 1.35.2). The eleven new questions continue at Q43 through Q53. Lint reports both lines of a repeated ID. The dashboard hides answers for that ID while it is ambiguous and rejects replies to ambiguous or already decided questions. |
+| 13.51 | **Keep workshop answers separate from earlier Phase 4 decisions** (4T, 11.2, dashboard 1.35.2). The eleven new questions continue at Q43 through Q53. Lint reports both lines of a repeated ID. The dashboard hides answers for that ID while it is ambiguous and rejects replies to ambiguous or already decided questions. |
 | 13.50 | **Paved tracks keep their surface between the wheel ruts.** The road shader in both apps draws a grass strip only on gravel and dirt tracks (4.6 *Track surfaces*). This clears the green band across the asphalt on Guschgerstrasse in Liechtenstein. The wheel ruts and the ride stay the same. |
 | 13.49 | **Road markings reach the tunnel mouth across a block boundary.** When exporting a road in pieces, keep its tunnel sections and road layer on the pieces the app loads (4.7.5 E1). At the entrance to Andorra's Túnel de la Tàpia the normal asphalt and lane markings now reach the tunnel. Existing worlds need their road blocks exported again. |
 | 13.48 | **Keep opposite lanes in one tunnel at one height** (4.8.6, 4.8.10 W2c). When two one-way roads occupy the same deck from portal to portal, the height solve levels both lanes and their immediate approaches. In Andorra's Túnel de la Tàpia the largest step between the two road surfaces falls from 1.61 m to 3.6 cm. Existing maps keep their stored heights until rebuilt. |
