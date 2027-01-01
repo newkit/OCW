@@ -39,6 +39,7 @@ button, or `systemctl --user restart ocw-build-dashboard.service`).
 
 | Version | Date | Change | Unit changed |
 |---|---|---|---|
+| 1.35.2 | 2027-01-01 | **Keep each answer with its question** (spec 11.2). Questions within a phase show their own sections. Lint reports duplicate IDs. The dashboard hides answers for an ambiguous ID and rejects replies to ambiguous or already decided questions. | no |
 | 1.35.1 | 2026-12-30 | **Workflow reviewers keep separate rows and agent slots** (spec 11.2.1). The eight characters in the diary can be the same for every reviewer in a workflow. The dashboard uses the numbered reviewer name so that one report finishes only that review. | no |
 | 1.35.0 | 2026-12-28 | **The jobs of a second build account on a machine are seen and counted** (spec 11.2 *Two build accounts on one machine*): the task files of every account are read (`/tmp/ocw-tasks` and `/tmp/ocw-tasks-UID`), by the janitor and `remote-gc.sh` too; jobs and branches of the other account carry "(second account)"; a merge slot held by a run without a task file is busy. The unit is unchanged. |
 | 1.34.1 | 2026-12-27 | *GitHub CI*: a run whose jobs never got a runner at GitHub is amber ("no runner") without an alert, not red; green with a pass of `scripts/ci-mac-local.sh` on our own Mac, red with a failure there | no |
@@ -460,6 +461,13 @@ proposal from "Proposal: …", "(proposal: …)" or the option marked
 `SPECIFICATION.md` when its mtime changes (`--spec FILE` overrides); the
 spec stays the only place where questions are written and decided.
 
+Question numbers run through the whole phase, across subsections. Keep
+decided numbers reserved. For example, the workshop in 4T continues at
+`Phase 4 Q43` after Q42. Run `python3 tools/build-dashboard/spec_questions.py
+lint SPECIFICATION.md` before refreshing Appendix C. A duplicate diagnostic
+names both lines. Keep the older ID and renumber the new question and its
+references. Saved answers are keyed by ID and stay in the log.
+
 ### Answering on the page
 
 Every open question has an answer box and quick buttons: "Accept proposal"
@@ -475,6 +483,9 @@ answer" stores it. Large touch targets, real buttons (keyboard: Tab, Enter),
   answer, the chosen option, the spec version, and which earlier answer it
   supersedes. A new answer to the same question supersedes the old one (the
   page shows the latest; "Send new answer" edits).
+- A duplicate ID disables the answer box and hides previous answers for
+  that ID until the spec is fixed. A POST for an ambiguous or already
+  decided question returns HTTP 409 and writes nothing.
 - **The coordinator:** each answer is also one line in
   `test-output/answers/inbox.log` (`tail -f` it), and `GET
   /api/answers?since=<unix time>` lists the answers after that time. A

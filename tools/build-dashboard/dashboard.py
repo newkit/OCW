@@ -65,7 +65,7 @@ HERE = Path(__file__).resolve().parent
 # page knows the version it was served with and reloads itself when the
 # server runs another one (after a pull and a restart), so an open tab never
 # keeps an old page.
-VERSION = "1.35.1"
+VERSION = "1.35.2"
 POLL_INTERVAL_S = 5.0
 # Build slots per machine, as in scripts/remote.sh: the machine's `slots`
 # (or [defaults] slots) in machines.toml, else these per-OS defaults.
@@ -2381,6 +2381,10 @@ def make_handler(dash: Dashboard):
                 question = next((it for g in qs.get("groups") or [] for it in g["items"] if it["id"] == qid), None)
                 if question is None:
                     return self._json(400, {"error": "no question %s in the spec" % qid[:40]})
+                if question.get("id_conflict"):
+                    return self._json(409, {"error": "duplicate question ID %s in the spec" % qid[:40]})
+                if question["status"] != "open":
+                    return self._json(409, {"error": "question %s is no longer open" % qid[:40]})
                 e = store.add(question, body.get("answer"), body.get("choice"), qs.get("spec_version"))
             except (ValueError, AttributeError, UnicodeDecodeError) as ex:
                 return self._json(400, {"error": str(ex)[:200]})

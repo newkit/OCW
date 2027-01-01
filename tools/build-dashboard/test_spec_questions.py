@@ -194,13 +194,27 @@ class BracketStatusAndLint(unittest.TestCase):
         self.assertIn((8, "unparsed"), kinds)
         self.assertEqual(len(kinds), 2)
 
+    def test_question_numbers_span_sections_but_can_restart_in_another_phase(self):
+        text = """### Phase 4 – Workshop
+#### 4L – Garage
+- **Q1 – Bikes: decided (2026-11-13):** yes.
+#### 4T – Layout
+- **Q1 (open) – Names:** a list?
+- **Q1 – Rows:** how many?
+### Phase 5 – Routes
+- **Q1 – Length:** how far?
+"""
+        problems = sq.lint(text)
+        self.assertEqual([(p["line"], p["kind"]) for p in problems],
+                         [(5, "duplicate question id"), (6, "duplicate question id")])
+        for p in problems:
+            self.assertIn("Phase 4 Q1", p["text"])
+            self.assertIn("line 3", p["text"])
+
     def test_the_real_spec_has_no_format_problems(self):
         spec = Path(__file__).resolve().parents[2] / "SPECIFICATION.md"
         if spec.exists():
             self.assertEqual(sq.lint(spec.read_text(encoding="utf-8")), [])
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class OverviewTest(unittest.TestCase):
@@ -224,3 +238,7 @@ class OverviewTest(unittest.TestCase):
         self.assertNotIn("Phase 4 Q3**", once)  # superseded counts as closed
         self.assertIn("1 open questions (of 3)", once)
         self.assertEqual(sq.write_overview(once), once)
+
+
+if __name__ == "__main__":
+    unittest.main()
