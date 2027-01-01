@@ -268,6 +268,13 @@ global.setInterval = () => 0; global.fetch = async () => ({ json: async () => ({
         self.assertNotIn('data-q="Phase 12 Q3"', html)
         self.assertIn('data-q="Phase 12 Q1"', html)
 
+    def test_questions_show_their_own_section_within_the_phase(self):
+        html = self.render(CONFLICT.replace("Q3 (open)", "Q4 (open)"))
+        self.assertIn("12J · Q1", html)
+        self.assertIn("12K · Q4", html)
+        self.assertNotIn("12J · Q4", html)
+        self.assertIn('data-q="Phase 12 Q4"', html)
+
     def test_question_and_answer_text_escaped(self):
         html = self.render(SPEC)
         self.assertIn("answered – waiting for the coordinator", html)
