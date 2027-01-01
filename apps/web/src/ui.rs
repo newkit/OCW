@@ -127,7 +127,7 @@ fn save_ride_photo(
                 .get_resource::<crate::world::WorldStream>()
                 .and_then(|s| s.identity.clone())
                 .unwrap_or_default(),
-            route: view.map(|v| v.route.name().to_string()).unwrap_or_default(),
+            route: view.map(|v| v.course_name().to_owned()).unwrap_or_default(),
             lat: gps.map(|g| g.lat),
             lon: gps.map(|g| g.lon),
             height_m: t.pose.eye[1],
@@ -1190,7 +1190,7 @@ fn web_rows(world: &World, page: sub::Page) -> Option<Vec<Row>> {
                 .or_else(|| {
                     world
                         .get_resource::<RideView>()
-                        .map(|v| v.route.name().to_string())
+                        .map(|v| v.course_name().to_owned())
                 })
                 .unwrap_or_default();
             let tm = world
@@ -1549,7 +1549,7 @@ pub(crate) fn save_ride(world: &mut World) -> Result<String, String> {
         .unwrap_or_default();
     let route = world
         .get_resource::<RideView>()
-        .map(|v| v.route.name().to_string())
+        .map(|v| v.course_name().to_owned())
         .unwrap_or_default();
     let entry = ocw_client::history::RideEntry::from_activity(
         &ride.activity,

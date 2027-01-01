@@ -75,6 +75,12 @@ pub fn event_command() -> Command {
                 .help("The riding aids (last-moment warning, proximity arrow and bell) allowed (default: yes, races too)"),
         )
         .arg(
+            Arg::new("allow-wild")
+                .long("allow-wild")
+                .value_parser(["on", "off"])
+                .help("Allow wild mode in this event, including the pen (default off)"),
+        )
+        .arg(
             Arg::new("chaotic-bots")
                 .long("chaotic-bots")
                 .value_parser(["on", "off"])
@@ -272,6 +278,7 @@ pub struct OrganiserDefaults {
     pub damage: String,
     pub aids: String,
     pub chaotic_bots: String,
+    pub allow_wild: bool,
     pub neutral_service: bool,
     pub dnf_injured: bool,
 }
@@ -289,6 +296,7 @@ impl OrganiserDefaults {
             collisions: text("event.collisions"),
             damage: text("event.damage"),
             aids: text("event.aids"),
+            allow_wild: crate::settings::setting_on(world, "event.allow_wild"),
             chaotic_bots: text("event.chaotic_bots"),
             neutral_service: crate::settings::setting_on(world, "event.neutral_service"),
             dnf_injured: crate::settings::setting_on(world, "event.dnf_injured"),
@@ -345,6 +353,7 @@ pub fn organiser_rules(
             service_s,
         }),
         aids: on_off(opt("aids"), &defaults.aids),
+        allow_wild: opt("allow-wild").map_or(defaults.allow_wild, |v| v == "on"),
         chaotic_bots: on_off(opt("chaotic-bots"), &defaults.chaotic_bots),
         time_limit_s,
         pen_s: args
@@ -396,11 +405,34 @@ mod tests {
         organiser_rules(args, d)
     }
 
+    #[test]
+    fn only_a_host_opt_in_allows_wild_for_an_event() {
+        let enabled = OrganiserDefaults {
+            allow_wild: true,
+            ..auto()
+        };
+        for kind in ["race", "group", "tt"] {
+            assert!(!rules(kind, &auto()).unwrap().allow_wild);
+            assert!(
+                rules(&format!("{kind} --allow-wild on"), &auto())
+                    .unwrap()
+                    .allow_wild
+            );
+            assert!(rules(kind, &enabled).unwrap().allow_wild);
+            assert!(
+                !rules(&format!("{kind} --allow-wild off"), &enabled)
+                    .unwrap()
+                    .allow_wild
+            );
+        }
+    }
+
     fn auto() -> OrganiserDefaults {
         OrganiserDefaults {
             collisions: "auto".into(),
             damage: "auto".into(),
             aids: "auto".into(),
+            allow_wild: false,
             chaotic_bots: "auto".into(),
             neutral_service: false,
             dnf_injured: false,

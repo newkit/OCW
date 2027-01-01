@@ -40,7 +40,8 @@ pub fn fill(
     // The keys' part on top of a trainer (spec 3.2, 2026-12-12).
     view.key_power_w = client.key_power_on_trainer_w();
     // Interpolate between the last two 50 Hz prediction steps.
-    client.view_into(now, overstep, &mut view.riders);
+    view.off_road = client.off_road_tracks(now);
+    client.view_with_terrain(now, overstep, &mut view.riders, &view.off_road);
     // The own Echo rider (spec 7 *Echo bot*): its label and map dot.
     view.echo = client
         .echo_rider()
@@ -58,13 +59,12 @@ pub fn fill(
     view.closure_signs = here
         .map(|p| client.closure_signs_view(p))
         .unwrap_or_default();
-    // Riders off the road ride the terrain's track (spec §14 Phase 13A).
-    view.off_road = client.off_road_tracks(now);
     view.position = view
         .local()
         .and_then(|l| crate::gps::position(client.track(), client.geo_frames().as_ref(), &l.state));
     // The route's distance to go for the status line (spec 3.2).
     view.route_to_go_m = client.route_to_go_m();
+    view.wild = client.guidance_suspended();
     // The navi's lap and weight fields (spec 3.2 H3).
     view.route_lap = client.route_lap();
     view.event_lap = client.event_lap_segment();
@@ -81,8 +81,8 @@ pub fn fill(
         // Why ↑ or ↓ does nothing more goes before the ride's own notices:
         // it stays for a moment, "Off the route" for as long as one is off.
         view.notice = hint.clone().or_else(|| client.notice());
-        view.route_status = client.route_status();
     }
+    view.route_status = client.route_status();
     // A dropped connection matters more than any ride notice; a ride
     // being loaded (ride switch) shows over the ride's own notices.
     if let Some(line) = notices.link {

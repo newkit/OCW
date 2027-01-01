@@ -1081,8 +1081,14 @@ pub fn u_turn(world: &mut World) -> Result<String, String> {
 /// Route ride: back to the route (key J, console `ride.rejoin`).
 pub fn rejoin_route(world: &mut World) -> Result<String, String> {
     let msg = ride_mut(world)?.0.rejoin_route()?;
+    let road = ride_mut(world)?.0.rejoining_road();
     ride_link(world)?.send_bytes(msg);
-    Ok("rejoining the route".into())
+    Ok(if road {
+        "returning to the road"
+    } else {
+        "rejoining the route"
+    }
+    .into())
 }
 
 /// What else the view needs: the loading notice, the camera shake setting
@@ -1317,13 +1323,17 @@ fn register_commands(app: &mut App) {
         Permission::User,
         Command::new("rider.wild")
             .about(
-                "Wild mode on (not bound to the road, ride anywhere; autodrive off) or off (key W; switching autodrive on leaves it too)",
+                "Wild mode on or off (W). Ride without a route. Events require host permission. A returns to the road.",
             )
             .arg(Arg::new("on").required(true).value_parser(["on", "off"])),
         |world, m| {
             let on = m.get_one::<String>("on").expect("required") == "on";
-            ride_mut(world)?.0.set_wild(on);
-            Ok(format!("wild mode {}", if on { "on" } else { "off" }))
+            let mut client = ride_mut(world)?;
+            client.0.set_wild(on);
+            if client.0.wild() != on {
+                return Err(client.0.key_hint().unwrap_or("Return to the road with A or J first").into());
+            }
+            Ok(client.0.wild_status().into())
         },
     ))
     .console_command(ConsoleCommand::new(
@@ -1408,6 +1418,9 @@ fn register_commands(app: &mut App) {
         Command::new("ride.route").about("Route ride: the route's name, progress and whether you are on it"),
         |world, _| {
             let c = ride(world)?;
+            if c.guidance_suspended() {
+                return Ok("Wild mode. No active route.".into());
+            }
             c.route_status()
                 .map(|s| match c.on_route() {
                     Some(false) => format!("{s}\nride.rejoin (key J) returns to the route"),
@@ -1698,6 +1711,28 @@ pub(crate) mod tests {
         assert_eq!(view.riders.len(), 1);
         assert!(view.riders[0].is_local);
         assert!(view.local().is_some());
+    }
+
+    #[test]
+    fn wild_console_cannot_override_the_event_host() {
+        let mut app = app();
+        assert!(update_until(&mut app, |c| c.rider_id().is_some()));
+        run(&mut app, "event race --km 1 --pen 60");
+        assert!(update_until(&mut app, |c| c.event_info().is_some()));
+        let log = run(&mut app, "rider.wild on");
+        assert!(log.iter().any(|l| l.contains("event host")), "{log:?}");
+        assert!(!app.world().resource::<ClientState>().0.wild());
+        run(&mut app, "event race --km 1 --allow-wild on");
+        assert!(update_until(&mut app, |c| c
+            .event_info()
+            .is_some_and(|e| e.allow_wild)));
+        run(&mut app, "rider.wild on");
+        assert!(update_until(&mut app, ClientCore::wild));
+        assert!(
+            run(&mut app, "ride.route")
+                .iter()
+                .any(|l| l.contains("No active route"))
+        );
     }
 
     #[test]

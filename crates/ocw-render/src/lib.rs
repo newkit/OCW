@@ -211,6 +211,9 @@ pub struct RideView {
     pub off_road: BTreeMap<RiderId, Arc<ocw_world::ground::OffRoadTrack>>,
     /// Free ride on the road graph (no route centre line or start arch).
     pub free_ride: bool,
+    /// The local rider is steering freely. Keep the map and physical
+    /// tracks, omit all route guidance (including fixed-road rides).
+    pub wild: bool,
     /// No ride at all: the app is in its start room (spec 3.2.8).
     /// [`Self::route`] is a placeholder then and nothing of it is drawn
     /// (no terrain, road, trees or sun).
@@ -482,6 +485,15 @@ impl UnicornView {
 }
 
 impl RideView {
+    /// The fixed road still supplies geometry while guidance is suspended.
+    pub fn course_name(&self) -> &str {
+        if self.wild {
+            "Wild mode"
+        } else {
+            self.route.name()
+        }
+    }
+
     pub fn new(route: Route) -> Self {
         Self {
             route,
@@ -499,6 +511,7 @@ impl RideView {
             terrain_base: None,
             paths: BTreeMap::new(),
             free_ride: false,
+            wild: false,
             no_ride: false,
             junction: None,
             notice: None,

@@ -219,7 +219,7 @@ fn the_cells_follow_the_rider_and_go_after_it() {
     let near = s.world.wood_cells();
     assert!((1..=4).contains(&near), "{near} cells around one rider");
     // Back on the road: after 10 s the cells are dropped.
-    s.rejoin_route(me, None).unwrap();
+    s.rejoin_road(me).unwrap();
     pedal(&mut s, me, 2, 150.0);
     for _ in 0..(16.0 / SIM_DT) as usize {
         s.step();

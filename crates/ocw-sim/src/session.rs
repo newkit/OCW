@@ -279,9 +279,8 @@ struct Rider {
     /// ([`crate::offroad`]); the path is kept but not ridden until the
     /// rider joins a road again.
     off_road: Option<ocw_world::ground::OffRoadTrack>,
-    /// The route state where the rider left the road for the terrain in
-    /// a route ride (spec 5.2.1 *Wild mode leaves the road on a route
-    /// ride*): the path the rider joins goes on from it (step, lap).
+    /// Saved once on entering wild. Only read when leaving wild, even
+    /// across changes of road or a spell on terrain.
     route_left: Option<ocw_world::RouteState>,
     /// Collisions (spec §14 Phase 12): the crash under way, the last soft
     /// bump, autodrive's passing line, a chaotic bot's (or a staged)
@@ -352,6 +351,8 @@ pub struct RiderSnapshot {
     /// direction of travel; the state's distance is the track's there
     /// (lateral offset and heading 0).
     pub off_road: Option<crate::offroad::OffRoadPose>,
+    /// Only the current physical reference in wild mode, never the rider's route.
+    pub wild: Option<crate::wild::Position>,
     /// A crash under way (spec §14 Phase 12C).
     pub crash: Option<crate::collide::CrashView>,
     /// The last soft bump (for the wobble and the sound).
@@ -868,13 +869,22 @@ impl Session {
                 .is_some_and(|(n, _)| n.ground().is_some())
     }
 
-    /// Whether a wild rider who leaves wild mode's band rides on into the
-    /// terrain (spec 5.2.1 *Wild mode leaves the road on a route ride*,
-    /// 14 Phase 13A): a free ride or a route ride – the route does not
-    /// bind a wild rider –, outside events, on a world with ground. Where
-    /// the unicorn may land stays [`Self::off_road_allowed`].
+    /// Event hosts must opt in explicitly, including for the start pen,
+    /// group rides and time trials. This is a room rule, also for late joins.
+    pub fn wild_allowed(&self) -> bool {
+        self.event
+            .as_ref()
+            .is_none_or(|e| e.phase == event::Phase::Finished || e.allow_wild)
+    }
+
+    pub fn wild(&self, id: RiderId) -> bool {
+        self.riders.get(&id).is_some_and(|r| r.wild)
+    }
+
+    /// Wild riders can leave the road band on a world with ground.
+    /// Ordinary free rides also permit landing here (see [Self::off_road_allowed]).
     pub fn wild_terrain_allowed(&self) -> bool {
-        self.event.is_none()
+        self.wild_allowed()
             && self
                 .free
                 .as_ref()
@@ -928,7 +938,7 @@ impl Session {
         let Some(r) = self.riders.get_mut(&id) else {
             return false;
         };
-        if r.control != Control::Client {
+        if r.control != Control::Client || r.wild {
             return false;
         }
         r.ring = RingRule::of_rider(exit, session_seed, id.0);
@@ -1484,6 +1494,7 @@ impl Session {
         r.bump = None;
         r.wild = false;
         r.scraping = false;
+        r.route_left = None;
         r.skid = Default::default();
         r.leaf_wobble = 0.0;
         r.mistake_until = 0;
@@ -1668,6 +1679,7 @@ impl Session {
             }
             let state = o.state;
             let restarts = o.restarts;
+            let wild = o.wild;
             let power = o.input.power_w;
             let cadence = o.input.cadence_rpm;
             let span = match &o.path {
@@ -1711,6 +1723,8 @@ impl Session {
             e.line_m = line;
             // A restart of the owner is one of its Echo rider too: the
             // clients draw both at the start at once (spec 6.1).
+            // A private Echo follows the same physical frame as its owner.
+            e.wild = wild;
             e.restarts = restarts;
             e.steering = Steering::Auto(lateral - line);
             e.input = RiderInput {
@@ -1782,16 +1796,40 @@ impl Session {
         }
     }
 
-    /// Wild mode of a client rider: not bound to the road.
+    /// Switch just this rider between route guidance and free steering.
+    /// A repeated steering sample must never rebuild the road or advance
+    /// the saved position in the route.
     pub fn set_wild(&mut self, id: RiderId, wild: bool) -> bool {
-        match self.riders.get_mut(&id) {
-            Some(r) if r.control == Control::Client => {
-                // Off the road the rider is always free of the road.
-                r.wild = wild || r.off_road.is_some();
-                true
-            }
-            _ => false,
+        if wild && !self.wild_allowed() {
+            return false;
         }
+        let Some(r) = self
+            .riders
+            .get_mut(&id)
+            .filter(|r| r.control == Control::Client)
+        else {
+            return false;
+        };
+        let wild = wild || r.off_road.is_some();
+        if r.wild == wild {
+            return true;
+        }
+        r.wild = wild;
+        r.turns.clear();
+        if let Some(path) = &mut r.path {
+            let (d, speed) = (r.state.distance, r.state.speed);
+            if wild {
+                r.route_left = path.route_state_before(d);
+                path.change_guidance(d, speed, None, None, RingRule::default());
+            } else {
+                path.change_guidance(d, speed, self.plan.clone(), r.route_left.take(), r.ring);
+            }
+            // Upon leaving wild, start path replication anew. No edit may
+            // refer to steps that the other clients have never received.
+            r.path_reset = true;
+            r.path_changed = None;
+        }
+        true
     }
 
     /// Exit choice of a client rider for `junction` (spec §6.5); `None` =
@@ -1807,7 +1845,10 @@ impl Session {
     ) -> bool {
         match self.riders.get_mut(&id) {
             Some(r)
-                if r.control == Control::Client && r.path.is_some() && seq > r.last_turn_seq =>
+                if r.control == Control::Client
+                    && !r.wild
+                    && r.path.is_some()
+                    && seq > r.last_turn_seq =>
             {
                 r.last_turn_seq = seq;
                 freeride::set_pending(&mut r.turns, junction, choice);
@@ -1860,7 +1901,7 @@ impl Session {
         let Some(r) = self.riders.get_mut(&id) else {
             return LateTurn::Pending;
         };
-        if r.control != Control::Client {
+        if r.control != Control::Client || r.wild {
             return LateTurn::Pending;
         }
         let (d, v) = (r.state.distance, r.state.speed);
@@ -1981,7 +2022,7 @@ impl Session {
         let Some(r) = self.riders.get_mut(&id) else {
             return false;
         };
-        if r.last_u_turn_s.is_some_and(|t| now - t < UTURN_INTERVAL_S) {
+        if r.wild || r.last_u_turn_s.is_some_and(|t| now - t < UTURN_INTERVAL_S) {
             return false;
         }
         let (d, v) = match from {
@@ -2001,33 +2042,31 @@ impl Session {
         }
     }
 
+    /// A wild rider asked to stop free steering on the terrain. Place
+    /// them on the closest road first. Only leaving wild resumes guidance.
+    pub fn rejoin_road(&mut self, id: RiderId) -> Result<(), String> {
+        let r = self.riders.get(&id).ok_or("no such rider")?;
+        let terrain = r.off_road.as_ref().ok_or("already on the road")?;
+        let at = terrain
+            .sample(r.state.distance)
+            .offset_position(r.state.lateral_offset);
+        if !self.teleport_to(id, at[0], at[2]) {
+            return Err("no road to rejoin".into());
+        }
+        let r = self.riders.get_mut(&id).expect("checked");
+        r.state.speed = 0.0;
+        r.state.turn_curvature = 0.0;
+        self.set_wild(id, false);
+        Ok(())
+    }
+
     /// Back to the route after leaving it (spec §2.2.1): the shortest way
     /// to the route is added to the rider's path. `from` is where the
     /// client asked (distance, speed), used when close to the server's
     /// state so both find the same way.
     pub fn rejoin_route(&mut self, id: RiderId, from: Option<(f64, f64)>) -> Result<(), String> {
-        // Off the road (spec §14 Phase 13A): J puts the rider on the
-        // nearest road, standing (like the unicorn's landing).
-        if let Some(t) = self.riders.get(&id).and_then(|r| r.off_road.clone()) {
-            let r = self.riders.get_mut(&id).expect("checked");
-            let st = r.state;
-            let at = t.sample(st.distance).offset_position(st.lateral_offset);
-            if !self.teleport_to(id, at[0], at[2]) {
-                return Err("no road to rejoin".into());
-            }
-            let r = self.riders.get_mut(&id).expect("checked");
-            r.state.speed = 0.0;
-            r.state.turn_curvature = 0.0;
-            // A route ride (spec 5.2.1): on from that road back to the
-            // route, as J does on the road.
-            if let Some(path) = r.path.as_mut()
-                && path.plan().is_some()
-                && let Ok(i) = path.rejoin_route(r.state.distance, 0.0)
-            {
-                r.path_changed = Some(r.path_changed.map_or(i, |c| c.min(i)));
-                r.turns.clear();
-            }
-            return Ok(());
+        if self.wild(id) {
+            return Err("leave wild mode before rejoining a route".into());
         }
         let r = self.riders.get_mut(&id).ok_or("no such rider")?;
         let (d, v) = match from {
@@ -2051,7 +2090,9 @@ impl Session {
         let finish = self.route.finish();
         let r = self.riders.get_mut(&id)?;
         r.off_road = None;
-        r.route_left = None;
+        if !r.wild {
+            r.route_left = None;
+        }
         match &mut r.path {
             Some(path) => {
                 if let Some(i) = path.extend(distance, &mut |j| j.default) {
@@ -2087,9 +2128,12 @@ impl Session {
         let forward = net.edge(edge).oneway.allows(true);
         let next = r.path.as_ref().map_or(0, RidePath::next_index);
         let d = r.state.distance;
-        let mut path = RidePath::start(net, edge, offset, forward, d, next)
-            .with_plan_after(self.plan.clone(), r.route_left.take())
-            .with_ring_rule(r.ring);
+        let mut path = RidePath::start(net, edge, offset, forward, d, next);
+        if !r.wild {
+            path = path
+                .with_plan_after(self.plan.clone(), r.route_left.take())
+                .with_ring_rule(r.ring);
+        }
         path.extend(d, &mut |j| j.default);
         r.path = Some(path);
         r.path_reset = true;
@@ -2167,15 +2211,17 @@ impl Session {
             return;
         };
         let net = net.clone();
-        let plan = self.plan.clone();
         let Some(r) = self.riders.get_mut(&id) else {
             return;
         };
         let next = r.path.as_ref().map_or(0, RidePath::next_index);
         let d = r.state.distance;
-        let mut path = RidePath::start(net, join.edge, join.offset_m, join.forward, d, next)
-            .with_plan_after(plan, r.route_left.take())
-            .with_ring_rule(r.ring);
+        let mut path = RidePath::start(net, join.edge, join.offset_m, join.forward, d, next);
+        if !r.wild {
+            path = path
+                .with_plan_after(self.plan.clone(), r.route_left.take())
+                .with_ring_rule(r.ring);
+        }
         path.extend(d, &mut |j| j.default);
         r.path = Some(path);
         r.path_reset = true;
@@ -2186,14 +2232,23 @@ impl Session {
         r.state.heading = join.heading;
     }
 
-    /// Path changes since the last call (for broadcasting).
+    /// Path changes for the shared broadcast. Wild riders report positions.
     pub fn take_path_changes(&mut self) -> Vec<PathChange> {
+        self.take_path_changes_for(false)
+    }
+
+    /// Only legacy observers need a wild rider's physical road frame.
+    /// Drain the dirty flags either way, without copying unused segments.
+    pub fn take_path_changes_for(&mut self, legacy: bool) -> Vec<PathChange> {
         let mut out = Vec::new();
         for (id, r) in &mut self.riders {
             let Some(path) = &r.path else { continue };
             let changed = r.path_changed.take();
             let reset = std::mem::take(&mut r.path_reset)
                 || changed.is_some_and(|i| i <= path.first_index());
+            if r.wild && (!legacy || r.off_road.is_some()) {
+                continue;
+            }
             let first = if reset {
                 path.first_index()
             } else if let Some(i) = changed {
@@ -2212,10 +2267,18 @@ impl Session {
         out
     }
 
-    /// Every rider's whole path (for a client that just joined).
+    /// Paths for a client that just joined.
     pub fn all_paths(&self) -> Vec<PathChange> {
+        self.all_paths_for(false)
+    }
+
+    /// Same compatibility rule as [Self::take_path_changes_for].
+    pub fn all_paths_for(&self, legacy: bool) -> Vec<PathChange> {
         self.riders
             .iter()
+            // Even on the terrain, old clients require a road frame
+            // before they will draw the rider at its off-road pose.
+            .filter(|(_, r)| !r.wild || legacy)
             .filter_map(|(id, r)| {
                 let p = r.path.as_ref()?;
                 Some(PathChange {
@@ -2835,10 +2898,6 @@ impl Session {
                 )
             {
                 let t = crate::offroad::from_band(g.clone(), track, &rider.state);
-                rider.route_left = rider
-                    .path
-                    .as_ref()
-                    .and_then(|p| p.route_state_before(rider.state.distance));
                 rider.state.lateral_offset = 0.0;
                 rider.state.heading = 0.0;
                 rider.off_road = Some(t);
@@ -3016,6 +3075,16 @@ impl Session {
                 last_input_seq: r.last_input_seq,
                 god: r.god.map(|g| g.pose),
                 off_road: r.off_road.as_ref().map(crate::offroad::OffRoadPose::of),
+                wild: r.wild.then(|| crate::wild::Position {
+                    road: r
+                        .path
+                        .as_ref()
+                        .filter(|_| r.off_road.is_none())
+                        .and_then(|path| {
+                            let (edge, forward, offset) = path.locate(r.state.distance)?;
+                            Some((path.network().edge(edge).id, forward, offset))
+                        }),
+                }),
                 crash: r.crash.and_then(|c| c.view(self.tick)),
                 bump: r.bump,
                 build_hash: r.build.as_ref().map_or(0, |b| b.hash()),
@@ -3207,6 +3276,7 @@ impl Session {
         let (steering, avoid) = start_steering(r.control, r.lane.is_some(), rel, line + rel);
         r.wild = false;
         r.scraping = false;
+        r.route_left = None;
         r.slot = slot;
         // An event's start formation ends god mode, any crash and the
         // ride off the road.
@@ -4361,6 +4431,7 @@ mod tests {
         steps(&mut s, 120.0);
         let ev = s.event().unwrap();
         assert_eq!(ev.phase, Phase::Finished, "{ev:?}");
+        assert!(s.wild_allowed(), "the restriction ends with the event");
         let st = s.event_standings();
         assert_eq!(
             st.iter().map(|r| r.id).collect::<Vec<_>>(),

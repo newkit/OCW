@@ -205,6 +205,9 @@ pub fn rules_lines(info: &EventInfo) -> Vec<String> {
         }
         .into(),
     );
+    if info.allow_wild {
+        first.push("wild mode allowed".into());
+    }
     if info.chaotic_bots {
         first.push("chaotic bots".into());
     }
@@ -730,6 +733,8 @@ impl EventClient {
                     let n = info.standings.len();
                     view.lines.push(if is_tt {
                         "Alone on the start line".into()
+                    } else if n == 1 {
+                        "1 rider on the start line".into()
                     } else {
                         format!("{n} riders on the start line")
                     });
@@ -844,6 +849,7 @@ mod tests {
             weather_physics: false,
             damage: Default::default(),
             aids: true,
+            allow_wild: false,
             chaotic_bots: false,
             time_limit_s: None,
             conditions: Vec::new(),
@@ -1025,7 +1031,7 @@ mod tests {
             [
                 "Profile mode: only the frame's profile counts, parts are cosmetic",
                 "Rules: collisions off, riding aids allowed",
-                "1 riders on the start line"
+                "1 rider on the start line"
             ]
         );
         let v = c

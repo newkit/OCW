@@ -357,6 +357,8 @@ pub struct Rules {
     /// The riding aids (the "last moment" warning, the proximity arrow and
     /// bell) allowed: by default yes, races too (Phase 12 Q8).
     pub aids: Option<bool>,
+    /// Only an explicit organiser opt-in permits wild riding during this event.
+    pub allow_wild: bool,
     /// Chaotic bots (Q3; the session's switch).
     pub chaotic_bots: Option<bool>,
     /// The time limit after the winner (s; [`DNF_GRACE_MIN_S`] or
@@ -437,6 +439,8 @@ pub struct Event {
     /// The organiser's rule on the riding aids (spec §14 Phase 12 K6,
     /// 12D; `None`: by its kind, [`Event::aids_allowed`]).
     pub aids: Option<bool>,
+    /// Only an explicit organiser opt-in permits wild riding during this event.
+    pub allow_wild: bool,
     /// The organiser's chaotic bots (Q3; `None`: the session's switch).
     pub chaotic_bots: Option<bool>,
     /// The organiser's time limit after the winner (s; `None`: the
@@ -488,6 +492,7 @@ impl Event {
             weather_physics: false,
             damage: crate::damage::Rules::default(),
             aids: None,
+            allow_wild: false,
             chaotic_bots: None,
             time_limit_s: None,
             duration_s: None,
@@ -562,6 +567,7 @@ impl Event {
         self.weather_physics = r.weather_physics.unwrap_or(false);
         self.damage = r.damage.unwrap_or_default();
         self.aids = r.aids;
+        self.allow_wild = r.allow_wild;
         self.chaotic_bots = r.chaotic_bots;
         self.time_limit_s = r
             .time_limit_s

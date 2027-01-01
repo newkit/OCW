@@ -286,6 +286,7 @@ parity_rows! {
     parity_echo_only_for_its_owner: "Echo rider: only its owner sees it",
         ["RiderUpdate.echo"] => echo;
     parity_off_road_pose: "off-road pose on the terrain", ["RiderUpdate.off_road"] => off_road;
+    parity_wild_position: "wild rider on a road", ["RiderUpdate.wild"] => wild_position;
     parity_reverse: "reverse: negative power, backwards",
         ["RiderUpdate.backwards", "RiderUpdate.power_negative"] => reverse;
 }
@@ -657,6 +658,45 @@ fn echo() {
             .all(|u| u.rider_id != echo.0),
         "not even on B's wire"
     );
+}
+
+fn wild_position() {
+    let mut p = Parity::free(off_road_world(), 0, 100.0);
+    let id = p.a.id();
+    let paths = p.b.client.stats().path_updates;
+    p.a.client.set_wild(true);
+    let steer = p.a.client.steer_message(p.t).unwrap();
+    p.send_a(&steer);
+    p.run(3.0);
+    let (own, seen) = p.both();
+    for side in [&p.a, &p.b] {
+        let riders = &side.snapshot.as_ref().unwrap().riders;
+        let pos = riders
+            .iter()
+            .find(|r| r.rider_id == id.0)
+            .unwrap()
+            .wild
+            .unwrap();
+        assert!(pos.edge_id.is_some() && pos.forward && pos.offset_cm > 10_000);
+        assert!(
+            riders
+                .iter()
+                .find(|r| r.rider_id == p.b.id().0)
+                .unwrap()
+                .wild
+                .is_none()
+        );
+    }
+    let track = &p.b.client.free.as_ref().unwrap().others[&id];
+    let a = p.a.client.track().sample(own.state.distance);
+    let b = track.sample(seen.state.distance);
+    assert!(close(
+        a.position,
+        b.position,
+        own.state.speed * (INTERPOLATION_DELAY_S + 0.25) + 2.0
+    ));
+    assert_eq!(p.b.client.stats().path_updates, paths);
+    assert!(p.a.client.wild() && !p.b.client.wild());
 }
 
 fn off_road() {

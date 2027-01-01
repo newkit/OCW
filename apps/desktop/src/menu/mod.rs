@@ -238,6 +238,7 @@ mod tests {
             HistoryWaiting,
             StravaWaiting,
             EventRules,
+            EventIncidents,
             TrustedKeys,
             TrustedKey(0),
             Devices,
@@ -301,12 +302,12 @@ mod tests {
                 | Bindings | BindGroup(_) | BindReset | Accessibility | Camera | Hud | History
                 | HistoryRides | HistoryRide(_) | HistoryClimbs(_) | HistoryRideFile(_)
                 | HistoryWeeks | HistoryMonths | HistoryBests | HistoryWaiting | StravaWaiting
-                | EventRules | Account | TrustedKeys | TrustedKey(_) | Join | HostWorld
-                | HostRoute | HostTime | HostWeather | HostOptions | HostSummary | HostLink
-                | HostGpx | Devices | Steering | DeviceSearch | Device(_) | Bridge | Ant
-                | AntDriver | AntAccess | Calendar(_) | CalendarDates(_) | Season | Traffic
-                | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_) | Regions
-                | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_)
+                | EventRules | EventIncidents | Account | TrustedKeys | TrustedKey(_) | Join
+                | HostWorld | HostRoute | HostTime | HostWeather | HostOptions | HostSummary
+                | HostLink | HostGpx | Devices | Steering | DeviceSearch | Device(_) | Bridge
+                | Ant | AntDriver | AntAccess | Calendar(_) | CalendarDates(_) | Season
+                | Traffic | TrafficMore | HeartRate | HeartRateScan | HeartRateSensor(_)
+                | Regions | RegionLevel(_) | RegionReady | RegionDownloads | RegionDownload(_)
                 | PlacesFeatured | PlacesRecent | PlacesNear | PlaceInfo | OfflineArea
                 | OpenRooms | OpenRoom(_) | PlannedRides | PlannedDays | PlannedDay(_)
                 | PlannedRide(_) | PlacesMore | PlaceCard | PlaceRoutes => {}

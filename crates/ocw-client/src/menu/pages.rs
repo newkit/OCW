@@ -245,6 +245,8 @@ pub enum Page {
     /// "Start the event?" → Organiser rules (spec §14 Phase 12 K6): the
     /// rules of the events this rider starts (the `event.*` settings).
     EventRules,
+    /// Neutral service and retirement after a serious injury.
+    EventIncidents,
     /// Settings → Account → Trusted world keys (spec §4.7 *User keys*;
     /// rows from `menu::trust`): the user keys trusted here.
     TrustedKeys,
@@ -462,6 +464,7 @@ impl Page {
             Self::HistoryWaiting => "Waiting recordings",
             Self::StravaWaiting => "Upload to Strava?",
             Self::EventRules => "Organiser rules",
+            Self::EventIncidents => "Service and injuries",
             Self::TrustedKeys => "Trusted world keys",
             Self::TrustedKey(_) => "Trusted key",
             Self::Devices => "Devices",
@@ -855,7 +858,10 @@ impl Page {
                 &["The unicorn: flying in unicorn mode. The dot: hurt, or the bike damaged."]
             }
             Self::EventRules => &[
-                "The rules of the events you start; riders cannot change them until the event is over. Auto: by the kind of event (races: no riding aids).",
+                "Choose the rules before starting. With permission, riders can select Wild in the pen and ride freely after the start.",
+            ],
+            Self::EventIncidents => &[
+                "Neutral service supplies a spare bike. DNF ends the event for a badly injured rider.",
             ],
             Self::Workouts => &[
                 "Structured workouts in ERG mode: yours from the workouts folder (.toml, .erg, .mrc), then the examples. % FTP targets use the rider's FTP.",
@@ -1893,7 +1899,11 @@ pub fn rows(page: Page, settings: &Settings, riders: &Riders) -> Vec<Row> {
             setting_row(settings, "event.collisions", "Collisions"),
             setting_row(settings, "event.damage", "Damage"),
             setting_row(settings, "event.aids", "Riding aids allowed"),
+            setting_row(settings, "event.allow_wild", "Allow wild mode"),
             setting_row(settings, "event.chaotic_bots", "Chaotic bots"),
+            open_row("Service and injuries", None, Page::EventIncidents),
+        ],
+        Page::EventIncidents => vec![
             setting_row(settings, "event.neutral_service", "Neutral service"),
             setting_row(settings, "event.dnf_injured", "DNF when badly injured"),
         ],
@@ -2495,6 +2505,17 @@ mod tests {
         assert_eq!(c.value.as_deref(), Some("auto"));
         assert_eq!(c.right.as_deref(), Some("set event.collisions off"));
         assert_eq!(row(&r, "Riding aids allowed").value.as_deref(), Some("on"));
+        assert_eq!(row(&r, "Allow wild mode").value.as_deref(), Some("off"));
+        assert_eq!(
+            row(&r, "Allow wild mode").confirm,
+            cmd("set event.allow_wild on")
+        );
+        assert_eq!(
+            row(&r, "Service and injuries").confirm,
+            Some(Activate::Open(Page::EventIncidents))
+        );
+        let r = rows(Page::EventIncidents, &s, &Riders::default());
+        assert!(r.len() <= 6);
         assert_eq!(
             row(&r, "Neutral service").confirm,
             cmd("set event.neutral_service on")

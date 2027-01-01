@@ -102,6 +102,8 @@ weather_physics = true
 # The riding aids allowed: last-moment warning, proximity arrow, bell
 # (default true).
 aids = true
+# Allow wild mode in the pen and during this event (true or false, default false).
+# allow_wild = false
 # Chaotic bots (default: the server's `--chaotic-bots`).
 chaotic_bots = false
 # The time limit after the winner (s, 30 to 7200; default 120 s or a

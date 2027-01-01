@@ -2025,7 +2025,7 @@ fn grow_lean(world: &mut World, stream: &mut WorldStream, now: f64) {
                 let s = &session.0;
                 in_use.extend(s.client.edges_in_use());
                 if lean.routed {
-                    in_use.extend(s.client.route_edges());
+                    in_use.extend(s.client.stored_route_edges());
                     waits = s.client.waits_for_roads();
                 }
                 if let crate::session::ServerLink::Local(server) = &s.server {

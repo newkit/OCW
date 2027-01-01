@@ -1631,9 +1631,9 @@ console first if it is open and never quits the app: only *Quit* in the menu
 (with a confirmation), the window's close button and the console's `quit` do.
 The ride does not pause under the menu: the trainer keeps its mode, the ride
 time, the recording and a video go on, and the ride keys (↑ ↓ ← →, A, W, U,
-R, V, …, the mouse camera) are ignored while it is open. Steering falls back
-to autodrive and junctions take their default exit, so the rider stays on
-the road; closing the menu restores manual steering / wild mode. *Workshop*
+R, V, …, the mouse camera) are ignored while it is open. The menu holds the current line and
+clears any pending turn. Wild mode stays active. Closing the menu brings
+manual steering back upright. *Workshop*
 opens the workshop scene (see [The workshop](#the-workshop-bikes-parts-and-hearts)), *Settings* has Riders, Controls, Trainer, Audio, Display
 and Strava: ← / → (D-pad left / right) change the focused value, Q / E,
 PgUp / PgDn or LB / RB switch between these pages (see
@@ -2396,16 +2396,22 @@ menu leads back to the room. The browser app has its own start page instead.
   until you straighten up with the other key. Nobody steers the road's bends
   for you: miss one and the rider drifts to the edge, where it scrapes along
   and slows down.
-- **Wild** (key W): not bound to the road; ride onto the meadows, up to 60 m
-  either side. Switching it on also switches autodrive off (upright, manual
-  lean steering), so ← / → steer you off the road; switching it off keeps the
-  steering mode (press A for autodrive). The HUD shows "manual | WILD". The
-  camera follows over terrain and trees. You go where you lean at any speed
-  and slope (the road's bends no longer pull you along; leaning up to 40°,
-  a 33 m curve at 60 km/h); riding across a descent is flat, and beside the
-  road its slow-down before hairpins does not brake you. In a free ride,
-  turning further than ~83° to the road (or reaching 60 m) takes you on
-  into the terrain, where you can ride full circles.
+- **Wild** (W or the pad's West button) gives you manual steering and
+  suspends the route. The navi keeps the map and your position. The pink
+  route, turn arrows, elevation profile, distance to go, laps and off-route
+  messages disappear. Your course stays available when you leave Wild.
+  Other riders keep their own guidance.
+  - Steer with ← / →. You can turn around on a road network, ride across a
+    descent or leave the road on worlds with terrain. Riding back onto a
+    road keeps Wild active.
+  - Press W on a road to resume guidance with manual steering. A brings
+    you back to the road with autodrive. On terrain, J puts you on the
+    nearest road and leaves Wild. Once guidance resumes, J can guide you
+    back to the course.
+  - Races, time trials and group rides start with Wild off. To allow it,
+    the host must enable *Allow wild mode* under *Organiser rules* when
+    creating the event, or pass `--allow-wild on`. This also covers the
+    start pen and countdown.
 
 **Traffic** (spec 14 Phase 18; *World → Traffic*, console `traffic`): the
 switches are built, the vehicles come in the next steps. *Traffic* turns
@@ -3150,6 +3156,7 @@ event group [--watts W] [--bots N]          # bots hold W (default 150) and regr
 event tt [--laps N | --km X]                # alone, no drafting, against your best effort
 event race --physics open                   # race mode: open | profile (default) | equal
 event race --weather thunderstorm           # the organiser's weather, fixed for the event
+event race --allow-wild on                  # let riders switch to Wild during the race
 event race --aids on --chaotic-bots on      # the organiser's rules (below)
 event group --traffic light                 # road traffic in the event (default: none, races too)
 event status | event cancel | event dismiss
@@ -3164,14 +3171,16 @@ event status | event cancel | event dismiss
   | `--collisions off\|soft\|full` | collisions (group rides soft bumps only, races the full model) |
   | `--damage on\|off` | damage (your `ride.damage`) |
   | `--aids on\|off` | the riding aids – the last-moment warning, the proximity arrow and bell – allowed (not in races, else yes) |
+  | `--allow-wild on\|off` | permit Wild from the start pen through the event (default `event.allow_wild` is off) |
   | `--chaotic-bots on\|off` | bots that make mistakes (your `ride.chaotic_bots`) |
   | `--neutral-service [--service-s S]` | a spare bike for a broken one (else DNF), a 30 s stop restores the bike; S: the wait for a spare wheel or bike (a puncture 30 s, a spare bike 60 s) |
   | `--dnf-injured` | a badly injured rider is DNF |
   | `--time-limit MIN` | time limit after the winner, 0.5–120 min (2 min or a quarter of the winner's time) |
 
   The menu's *Ride* items use the page **"Start the event?" → Organiser
-  rules** (collisions, damage, riding aids, chaotic bots, neutral service,
-  DNF when badly injured; `auto` = the default); the console options win
+  rules** for collisions, damage, riding aids, Wild and chaotic bots. Open
+  *Service and injuries* for neutral service and DNF when badly injured.
+  Choose `auto` for the default. The console options win
   over it. The rules show on the start line and under the results
   ("Rules: collisions on, damage off, riding aids not allowed"), and a DNF
   row says why (badly injured, bike broken, over the time limit, left).
@@ -3877,7 +3886,7 @@ you can run are offered (no *Dev* commands on a remote server).
 | `audio.play SOUND` | Play a sound: `move`, `value`, `confirm`, `back`, `beep`, `go`, `finish`, `step`, `shift`, `bump`, `crash`, `remount`, `proximity`, `test`, `test-music`, `test-effects`, `test-voice`, `test-others` |
 | **Rider** | |
 | `rider.autodrive on\|off` | Autodrive (key A) |
-| `rider.wild on\|off` | Wild mode (key W; on also switches autodrive off) |
+| `rider.wild on\|off` | Wild mode (W) suspends guidance and turns off autodrive. Events require host permission. |
 | `ground_detail [auto\|off\|low\|full]` | The ground detail beside and on the roads (`display.ground_detail`; `on` = auto); without an argument: share, distance, chunks and bits drawn |
 | `road_barriers on\|off` | Draw the gates, bollards and barriers on the roads (`display.road_barriers`; they are never solid there) |
 | `rider.lean DEGREES` | Lean into a curve (positive = right, 0 = upright; manual steering) |

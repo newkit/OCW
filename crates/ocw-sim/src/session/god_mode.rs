@@ -157,8 +157,12 @@ impl Session {
     /// the route ([`crate::offroad::Landing::Road`] marks only that it is
     /// allowed there).
     pub fn landing(&mut self, x: f64, z: f64, yaw: f64) -> crate::offroad::Landing {
+        self.landing_for(false, x, z, yaw)
+    }
+
+    fn landing_for(&mut self, wild: bool, x: f64, z: f64, yaw: f64) -> crate::offroad::Landing {
         let tick = self.tick;
-        if self.off_road_allowed()
+        if (self.off_road_allowed() || (wild && self.wild_terrain_allowed()))
             && let Some((net, _)) = &self.free
         {
             return crate::offroad::landing(net, x, z, yaw, Some(&mut self.world), tick);
@@ -178,7 +182,7 @@ impl Session {
     pub fn leave_god(&mut self, id: RiderId, how: GodLeave) -> Result<[f64; 3], String> {
         let yaw = self.god(id).ok_or("not in god mode")?.pose.yaw;
         let ground = match how {
-            GodLeave::Land { x, z } => match self.landing(x, z, yaw) {
+            GodLeave::Land { x, z } => match self.landing_for(self.wild(id), x, z, yaw) {
                 crate::offroad::Landing::Refused { why, .. } => {
                     return Err(format!("cannot land here: {why}"));
                 }
@@ -220,6 +224,7 @@ impl Session {
         let Some(ground) = self.free.as_ref().and_then(|(n, _)| n.ground().cloned()) else {
             return;
         };
+        self.set_wild(id, true);
         let r = self.riders.get_mut(&id).expect("checked");
         let d = r.state.distance;
         r.state = RiderState {
@@ -228,7 +233,6 @@ impl Session {
         };
         r.off_road = Some(crate::offroad::OffRoadPose { x, z, yaw }.track(ground, d));
         r.turns.clear();
-        r.wild = true;
         r.scraping = false;
         r.steering = Steering::Lean(0.0);
     }
@@ -240,8 +244,10 @@ impl Session {
             ..Default::default()
         };
         let graph_route = match (&self.free, &self.plan) {
-            (Some((net, _)), Some(plan)) => Some(Some((net.clone(), plan.clone()))),
-            (Some(_), None) => Some(None),
+            (Some((net, _)), Some(plan)) if !self.wild(id) => {
+                Some(Some((net.clone(), plan.clone())))
+            }
+            (Some(_), _) => Some(None),
             (None, _) => None,
         };
         match graph_route {
@@ -285,7 +291,9 @@ impl Session {
             }
         }
         let r = self.riders.get_mut(&id).expect("checked");
-        r.wild = false;
+        if r.wild {
+            r.steering = Steering::Lean(0.0);
+        }
         r.scraping = false;
         r.off_road = None;
     }

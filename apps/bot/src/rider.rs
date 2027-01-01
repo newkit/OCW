@@ -183,6 +183,7 @@ impl BotRider {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: true,
+            wild_positions: false,
             roundabout_exit: 0,
             start_at: None,
             rides_earth: true,

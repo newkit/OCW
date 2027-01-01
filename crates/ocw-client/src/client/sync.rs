@@ -313,11 +313,12 @@ impl ClientCore {
     /// is kept to be repeated by the next ones.
     pub(super) fn sample_extras(&mut self, sample: &mut v1::SensorSample) {
         let at = self.predictor.state().distance;
+        let suspended = self.guidance_suspended();
         let s = &mut self.sync;
         sample.client_tick = s.steps;
         sample.recent = s.recent.iter().cloned().collect();
         sample.steer = s.steer_copy;
-        if s.turn_copy.as_ref().is_some_and(|(_, j)| at > *j) {
+        if suspended || s.turn_copy.as_ref().is_some_and(|(_, j)| at > *j) {
             s.turn_copy = None;
         }
         sample.turn = s.turn_copy.as_ref().map(|(t, _)| *t);

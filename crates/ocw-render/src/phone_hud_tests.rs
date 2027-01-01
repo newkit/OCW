@@ -104,6 +104,34 @@ fn app_with(w: f32, h: f32, dpr: f32, view: RideView, more: impl FnOnce(&mut App
     app
 }
 
+/// The recording clock takes the top right of a desktop capture. Adding
+/// or removing the distance to go must not slide the panel over it for a
+/// single frame (the motion check flagged both Wild transitions).
+#[test]
+fn wild_switch_places_the_new_status_line_on_the_same_frame() {
+    use crate::hud::HudTopRight;
+    for width in [1440.0, 1920.0] {
+        let mut view = crate::status_line::tests::full_view();
+        view.recording_s = Some(1.0);
+        view.damage = None;
+        let mut app = app(width, 900.0, 1.0, view);
+        settle(&mut app);
+        for wild in [true, false] {
+            app.world_mut().resource_mut::<RideView>().wild = wild;
+            app.update();
+            let first = only::<HudTopPanel>(&mut app);
+            let clock = only::<HudTopRight>(&mut app);
+            settle(&mut app);
+            let settled = only::<HudTopPanel>(&mut app);
+            assert!(first.max.x <= clock.min.x, "{first:?} overlaps {clock:?}");
+            assert!(
+                (first.min.x - settled.min.x).abs() <= 1.0,
+                "{width} wild={wild} {first:?} then {settled:?}"
+            );
+        }
+    }
+}
+
 fn settle(app: &mut App) {
     for _ in 0..6 {
         app.update();

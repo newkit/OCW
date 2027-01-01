@@ -604,11 +604,21 @@ fn update_notice(
     mut notice: Query<&mut Text, With<NoticeText>>,
     mut notice_box: Query<&mut Node, With<NoticeBox>>,
 ) {
-    let want = view.notice.clone().unwrap_or_default();
+    // In the pen a separate notice would cover the event's start time.
+    // Keep the text available to the bike computer, draw it only once here.
+    let want = view
+        .notice
+        .as_deref()
+        .filter(|line| {
+            !view.event.as_ref().is_some_and(|event| {
+                event.results.is_none() && event.lines.iter().any(|message| message == *line)
+            })
+        })
+        .unwrap_or_default();
     if let Ok(mut t) = notice.single_mut()
         && t.0 != want
     {
-        t.0 = want.clone();
+        t.0 = want.to_owned();
     }
     if let Ok(mut n) = notice_box.single_mut() {
         let d = if want.is_empty() {
@@ -758,6 +768,33 @@ mod tests {
     /// Bevy's default 4 px shadow under yellow text on a light sky, partly
     /// under the HUD panel. Now one line on a dark box below the panel,
     /// a hair of shadow, and no box without a notice.
+    #[test]
+    fn wild_denial_in_the_race_panel_does_not_cover_the_start_time() {
+        let mut app = App::new();
+        let mut view = RideView::new(ocw_world::Route::test_loop());
+        let denial = "Wild mode is disabled by the event host".to_owned();
+        view.notice = Some(denial.clone());
+        view.event = Some(crate::EventView {
+            lines: vec!["Start in 0:45".into(), denial],
+            ..default()
+        });
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(view)
+            .add_plugins(JunctionPlugin);
+        app.update();
+        let shown = |app: &mut App| {
+            let w = app.world_mut();
+            w.query_filtered::<&Node, With<NoticeBox>>()
+                .single(w)
+                .unwrap()
+                .display
+        };
+        assert_eq!(shown(&mut app), Display::None);
+        app.world_mut().resource_mut::<RideView>().notice = Some("Disconnected".into());
+        app.update();
+        assert_eq!(shown(&mut app), Display::Flex);
+    }
+
     #[test]
     fn the_notice_is_one_line_on_a_box_below_the_hud() {
         let mut app = App::new();

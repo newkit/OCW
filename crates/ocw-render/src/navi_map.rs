@@ -1302,6 +1302,9 @@ pub fn map_pose(view: &RideView) -> Option<MapPose> {
 /// The route layer's key: it changes when the lines must be drawn again
 /// (every 400 m, a new path or junction choice); cheap, every frame.
 fn route_key(view: &RideView) -> Option<u64> {
+    if view.wild {
+        return None;
+    }
     let local = view.local()?;
     let bucket = (local.state.distance / 400.0).floor() as i64;
     let mut key = bucket as u64;
@@ -1419,9 +1422,9 @@ fn update_map(
         ResMut<NaviMapFrame>,
         Res<crate::navi_screens::NaviShown>,
     ),
-    (mut banner_bg, banner_icon, arrow_image, mut scale_ink): (
+    (mut banner_bg, mut banner_icon, arrow_image, mut scale_ink): (
         Query<&mut BackgroundColor, (With<BannerBox>, Without<Dot>, Without<Label>)>,
-        Query<(&ImageNode, &ChildOf), With<BannerIcon>>,
+        Query<(&ImageNode, &ChildOf, &mut Visibility), With<BannerIcon>>,
         Query<&ImageNode, With<RiderArrow>>,
         Query<&mut TextColor, (With<ScaleText>, Without<Label>)>,
     ),
@@ -1626,10 +1629,13 @@ fn update_map(
     // The route layer: same ring as the front.
     let route_work = crate::frame_load::Work::start("map route");
     let rkey = route_key(&view).map(|k| (k, flook.level as i64, flook.shade));
-    if rkey.is_some()
-        && cache.route_key != rkey
-        && let Some((_, lines)) = route_lines(&view, &ahead)
-    {
+    if cache.route_key != rkey {
+        // Some -> None must invalidate the previous route, including the
+        // filled texture slots, pass labels and distance counter. Empty
+        // lines make the regular tile pass clear just the occupied slots.
+        let lines = route_lines(&view, &ahead)
+            .map(|(_, l)| l)
+            .unwrap_or_default();
         cache.route_key = rkey;
         cache.route_lines = lines.lines(&Palette::of(flook.shade));
         cache.route_dirty = true;
@@ -1907,7 +1913,15 @@ fn update_map(
         }
     }
     let turn_key = navi_unit::turn_deg(&b);
-    if let Ok((icon, parent)) = banner_icon.single() {
+    if let Ok((icon, parent, mut visible)) = banner_icon.single_mut() {
+        let arrow = if view.wild && view.flight.is_none() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        if *visible != arrow {
+            *visible = arrow;
+        }
         if cache.turn_key != Some(turn_key)
             && let Some(mut i) = images.get_mut(&icon.image)
         {
@@ -1985,6 +1999,13 @@ pub fn flight_banner(f: &crate::FlightView, imperial: bool) -> Banner {
 /// The banner of the ride now: the junction ahead (the exit that will be
 /// taken), else the street ridden.
 pub fn make_banner(view: &RideView, imperial: bool) -> Banner {
+    if view.wild {
+        return Banner {
+            angle_deg: None,
+            distance: None,
+            street: "Wild mode".into(),
+        };
+    }
     let street_now = view
         .local()
         .map(|l| view.track(l.id).name_at(l.state.distance))
@@ -2812,6 +2833,56 @@ mod tests {
         let mut view = RideView::new(Route::test_loop());
         view.riders.push(local_rider(distance));
         view
+    }
+
+    /// Test the texture patches themselves. Ignoring a missing route key
+    /// leaves an old line on the GPS until the next zoom or tile change.
+    #[test]
+    fn wild_clears_and_restores_the_route_layer_without_moving() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<NaviMapMaterial>()
+            .init_resource::<LookAhead>();
+        add_logic(&mut app);
+        app.add_systems(Startup, spawn_device)
+            .add_systems(Update, map_after_look_ahead());
+        let mut view = ride_view(100.0);
+        view.junction = Some(junction_view(120.0, 0));
+        app.insert_resource(view);
+        app.world_mut().resource_mut::<NaviMapInfo>().rect = Some([0.0, 0.0, 300.0, 300.0]);
+        app.world_mut().resource_mut::<NaviMapInfo>().map = [260.0, 260.0];
+        for _ in 0..30 {
+            app.update();
+        }
+        let route = app.world().resource::<NaviMapFrame>().route.id();
+        let patches = |app: &mut App| {
+            std::mem::take(&mut app.world_mut().resource_mut::<TexturePatches>().0)
+                .into_iter()
+                .filter(|p| p.image == route)
+                .map(|p| p.data.iter().any(|b| *b != 0))
+                .collect::<Vec<_>>()
+        };
+        assert!(patches(&mut app).contains(&true));
+        assert!(app.world().resource::<NaviMapInfo>().route_ahead_m > 0.0);
+        app.world_mut().resource_mut::<RideView>().wild = true;
+        app.update();
+        let cleared = patches(&mut app);
+        assert!(!cleared.is_empty() && !cleared.contains(&true));
+        let info = app.world().resource::<NaviMapInfo>();
+        assert_eq!(info.route_ahead_m, 0.0);
+        assert!(info.banner.contains("Wild mode"));
+        assert!(app.world().resource::<NaviMapFrame>().crossed.is_empty());
+        assert_eq!(
+            crate::navi_bar::next_junction_m(app.world().resource::<RideView>()),
+            None
+        );
+        app.update();
+        assert!(patches(&mut app).is_empty(), "no per-frame repaint");
+        app.world_mut().resource_mut::<RideView>().wild = false;
+        app.update();
+        assert!(patches(&mut app).contains(&true));
+        assert!(app.world().resource::<NaviMapInfo>().route_ahead_m > 0.0);
     }
 
     /// The map as the app draws it while the rider rides on (spec 11.4.2
