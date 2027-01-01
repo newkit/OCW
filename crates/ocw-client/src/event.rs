@@ -324,6 +324,18 @@ pub fn result_rows(
     own: Option<RiderId>,
     units: Units,
 ) -> Vec<ResultRow> {
+    result_rows_for_ride(kind, standings, own, units, true)
+}
+
+/// Keep the event standings, but a rider without a course has no
+/// personal course distance to go. Other riders keep their own progress.
+pub fn result_rows_for_ride(
+    kind: &EventKind,
+    standings: &[Standing],
+    own: Option<RiderId>,
+    units: Units,
+    guided: bool,
+) -> Vec<ResultRow> {
     let winner = standings.first().and_then(|s| s.finish_s);
     let length = kind.length_m().unwrap_or(0.0);
     let row = |s: &Standing| {
@@ -344,6 +356,9 @@ pub fn result_rows(
                     .map(|r| r.label().to_string())
                     .unwrap_or_default(),
             ),
+            (None, false) if !guided && Some(s.id) == own => {
+                (s.position.to_string(), "riding".into(), "Wild mode".into())
+            }
             (None, false) => (
                 s.position.to_string(),
                 "riding".into(),
@@ -831,7 +846,13 @@ impl EventClient {
                                 "provisional results"
                             }
                         ),
-                        rows: result_rows(&info.kind, &info.standings, own, self.units),
+                        rows: result_rows_for_ride(
+                            &info.kind,
+                            &info.standings,
+                            own,
+                            self.units,
+                            guided,
+                        ),
                         footer,
                     });
                 }
@@ -1131,6 +1152,14 @@ mod tests {
             ]
         );
         assert!(rows[1].is_local && !rows[0].is_local);
+        let wild = result_rows_for_ride(&RACE, &st, Some(RiderId(3)), Units::Metric, false);
+        assert!(wild[2].is_local);
+        assert_eq!(wild[2].gap, "Wild mode");
+        assert_eq!(wild[1].gap, "+4.3 s");
+        assert_eq!(
+            result_rows_for_ride(&RACE, &st, Some(RiderId(1)), Units::Metric, false)[2].gap,
+            "1.00 km to go"
+        );
         // Long fields: the top ten and the local rider.
         let many: Vec<Standing> = (1..=20)
             .map(|i| standing(i, i, 8000.0, Some(600.0 + f64::from(i)), None))

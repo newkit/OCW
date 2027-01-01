@@ -375,11 +375,12 @@ pub fn event_status(client: &ClientCore, now_s: f64) -> String {
         s.push_str("\n  ");
         s.push_str(l);
     }
-    for r in ocw_client::event::result_rows(
+    for r in ocw_client::event::result_rows_for_ride(
         &info.kind,
         &info.standings,
         client.rider_id(),
         client.units(),
+        !client.guidance_suspended(),
     ) {
         s.push_str(&format!(
             "\n{:>4} {:<16} {:>10} {}{}",
