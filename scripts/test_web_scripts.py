@@ -21,13 +21,14 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import web_browser as wb  # noqa: E402
 import web_phone as phone  # noqa: E402
+import web_ui_test as ui  # noqa: E402
 import shot_check as sc  # noqa: E402
 
 
@@ -48,7 +49,48 @@ wf = load("wasm_features", "wasm_features.py")
 KEY = "ab" * 32
 
 
+class GpsLine(unittest.TestCase):
+    def test_altitude_follows_display_units(self):
+        prefix = "47.13642° N  9.52793° E  "
+        self.assertTrue(ui.gps_line_matches(prefix + "41 m", "metric"))
+        self.assertTrue(ui.gps_line_matches(prefix + "136 ft", "imperial"))
+        self.assertFalse(ui.gps_line_matches(prefix + "41 m", "imperial"))
+        self.assertFalse(ui.gps_line_matches(prefix + "136 ft", "metric"))
+        self.assertFalse(ui.gps_line_matches(prefix + "136 ft", None))
+        self.assertFalse(ui.gps_line_matches(prefix + "ft", "imperial"))
+        self.assertFalse(ui.gps_line_matches("136 ft", "imperial"))
+
+
 class PhoneMaps(unittest.TestCase):
+    def test_camera_waits_for_an_evicted_road_without_retrying_on_pixels(self):
+        look = load("test_web_look", "test-web-look.py")
+        page, capture = Mock(), Mock()
+        # draw_frames reads the frame number once on each attempt. Lose the
+        # road before the first capture and during the second.
+        page.evaluate.side_effect = [10, False, 50, True, False, 90, True, True]
+        capture.side_effect = ["evicted", "stable"]
+        self.assertEqual(look.ride_picture(page, capture, 10), "stable")
+        self.assertEqual(capture.call_count, 2)
+        page.evaluate.side_effect = [10, False, 50, False, 90, False]
+        with self.assertRaisesRegex(RuntimeError, "road texture"):
+            look.ride_picture(page, capture, 10)
+
+    def test_phone_teardown_waits_for_reads_after_the_last_page(self):
+        context = Mock()
+        context.pages = [context.ride, context.tab]
+        phone.close_phone_context(context)
+        self.assertEqual(context.mock_calls, [
+            call.ride.close(), call.tab.close(), call.unroute_all(behavior="wait"), call.close(),
+        ])
+
+    def test_phone_teardown_closes_context_and_propagates_errors(self):
+        context = Mock()
+        context.pages = []
+        context.unroute_all.side_effect = RuntimeError("read failed")
+        with self.assertRaisesRegex(RuntimeError, "read failed"):
+            phone.close_phone_context(context)
+        context.close.assert_called_once_with()
+
     def test_motion_readings_do_not_match_perf_timestamps(self):
         readings = {180.349, -73.198, 9.88}
         self.assertFalse(phone.reading_in("+ 180.371 P memory: wasm 263 MB", readings))
@@ -817,6 +859,24 @@ class SafariAndSmallSimdFunctions(unittest.TestCase):
             self.assertEqual((build / name).read_bytes(), m)
             self.assertEqual((out / "dev" / name).read_bytes(), m)
             self.assertEqual((out / "xr" / "xr" / name).read_bytes(), w.padded(m)[0])
+
+    def test_phone_mirror_samples_the_floor_above_the_panel(self):
+        t = load("test_workshop_webkit", "test-workshop-webkit.py")
+        # A bright control panel must not mask a missing floor, nor a
+        # dark panel fail a lit room. Rows 15 through 18 show the floor.
+        lit = [70] * (30 * 19) + [20] * (30 * 31)
+        dark = [70] * (30 * 15) + [20] * (30 * 4) + [70] * (30 * 31)
+        phone = t.scene_grid(lit, False)
+        missing = t.scene_grid(dark, False)
+        self.assertEqual(t.scene_grid(lit, True), lit)
+        self.assertGreater(t.floor(phone), t.FLOOR)
+        self.assertLess(t.floor(missing), t.FLOOR)
+        self.assertLess(100, t.DRAWS_MIN[False])
+        self.assertLessEqual(t.DRAWS_MIN[False], 118)
+        watch = t.Watcher(phone, 118)
+        for _ in range(t.LOST_LOOKS - 1):
+            self.assertFalse(watch.look(missing, 118))
+        self.assertTrue(watch.look(missing, 118))
 
     def test_the_watch_of_the_dressing_room(self):
         t = load("test_workshop_webkit", "test-workshop-webkit.py")
