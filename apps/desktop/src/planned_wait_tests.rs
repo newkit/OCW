@@ -271,6 +271,42 @@ pub(crate) fn done(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The list has asked for the room, but its answer arrives just as the
+/// card opens. It must not put off the card's own request for a poll period.
+#[test]
+fn list_reply_as_the_card_opens() {
+    let dir = temp("wait-list-reply");
+    let mut t = test(&dir, 2 * MIN);
+    let held = Arc::new(Mutex::new(None));
+    let fetch = t.app.world().resource::<PlannedSource>().fetch.clone();
+    let (to_hold, other) = (held.clone(), fetch.clone());
+    t.app.world_mut().resource_mut::<PlannedSource>().fetch = Arc::new(move |url, inbox| {
+        if url == ROOM {
+            *to_hold.lock().unwrap() = Some(inbox);
+        } else {
+            other(url, inbox);
+        }
+    });
+    queue(&mut t.app, Action::OpenSub(Sub::PlannedRides));
+    hears(&mut t.app, "the list's room request", 3.0, |_| {
+        held.lock().unwrap().is_some()
+    });
+    t.app.world_mut().resource_mut::<PlannedSource>().fetch = fetch.clone();
+    // Menu input follows the room checks. Deliver the reply before the
+    // first room check that sees the new card.
+    t.app
+        .world_mut()
+        .resource_mut::<MenuState>()
+        .queue(Action::OpenSub(Sub::PlannedRide(key_of("7"))));
+    t.app.update();
+    assert_eq!(page(&t.app), Some(card()));
+    fetch(ROOM.into(), held.lock().unwrap().take().unwrap());
+    wait(&mut t.app, 1.0);
+    assert_eq!(view(&t.app).items[0], "Do not join");
+    assert!(t.host.asked().iter().any(|(_, u)| u.contains("&wait=")));
+    done(&dir);
+}
+
 /// From more than an hour before to the open room: the date, then the
 /// countdown second by second with how many wait, a notice, and the ride –
 /// joined once.

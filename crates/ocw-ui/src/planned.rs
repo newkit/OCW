@@ -637,19 +637,13 @@ pub(crate) fn open_card(world: &World) -> Option<u32> {
 }
 
 /// Asks when the room of the ride that is looked at opens.
-fn ask_room(world: &mut World, mut opened: Local<Option<u32>>) {
+fn ask_room(world: &mut World) {
     let now = crate::now(world);
     let seen = world
         .get_resource::<MenuState>()
         .and_then(|m| ride_seen(&m.menu));
     let card = open_card(world);
     let mut r = world.resource_mut::<Rides>();
-    // A card that opens asks at once: from now on it is counted.
-    if std::mem::replace(&mut *opened, card) != card
-        && let Some(k) = card
-    {
-        r.next_ask.remove(&k);
-    }
     let Some(key) = seen else {
         r.rest = None;
         return;
@@ -789,7 +783,7 @@ fn pump_room(world: &mut World) {
 
 /// The open card counts down, and joins when its ride's room is open: it
 /// presses its *Join*, once.
-fn follow_card(world: &mut World, mut wanted: Local<bool>) {
+fn follow_card(world: &mut World, mut wanted: Local<bool>, mut opened: Local<Option<u32>>) {
     let card = open_card(world);
     let (server, now) = (server_ms(world), crate::now(world));
     // (Every frame: nothing on the wall follows from it.)
@@ -798,8 +792,12 @@ fn follow_card(world: &mut World, mut wanted: Local<bool>) {
     let wants = p.0.wants_its_word();
     let mut r = world.resource_mut::<Rides>();
     r.joins_s = joins.then(|| r.joins_s.unwrap_or(now));
-    if !std::mem::replace(&mut *wanted, wants)
-        && wants
+    // Do this after pump_room and watch: a list or subscription reply on
+    // this very frame still belonged to the old page. Its next poll must
+    // not delay the card's first counted request (and its countdown).
+    let opening = std::mem::replace(&mut *opened, card) != card;
+    let check_room = !std::mem::replace(&mut *wanted, wants) && wants;
+    if (opening || check_room)
         && let Some(k) = card
     {
         r.next_ask.remove(&k);
