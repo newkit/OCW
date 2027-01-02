@@ -1,6 +1,8 @@
 # OCW: handover of the open work
 
-State: 30 December 2026, 15:00 (CET). Main is `0f688830` (spec 13.23, version 0.2.18, not released); GitHub's checks of it passed.
+**Update, 2 January 2027: these notes are history.** The jobs below stopped on 30 December. Another agent took the open work over and landed it on main through pull request 41 (31 December); 0.2.18 is released. For the present state see main, the open pull requests and the branch `codex/218-handover`. Do not continue from the `wip/` branches.
+
+Old state: 30 December 2026, 15:00 (CET). Main is `0f688830` (spec 13.23, version 0.2.18, not released); GitHub's checks of it passed.
 This branch (`wip/handover`) holds only these notes on top of main. Never merge it.
 
 ## How to take over
