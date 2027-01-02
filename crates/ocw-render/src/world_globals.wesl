@@ -73,12 +73,16 @@ fn near_band(b: vec2<f32>) -> vec2<f32> {
     return select(b, world.flight_bands.xy, b.x >= 0.0 && world.flight.x > 0.0);
 }
 
+// Shared with the fully loaded interior in lod_blend.rs.
+const FLIGHT_WIDTH: i32 = 11;
+const FLIGHT_EDGE: f32 = 0.32;
+
 // The fraction of a tile that has arrived since it became drawable.
 fn flight_tile(cell: vec2<i32>) -> f32 {
-    if any(cell < vec2<i32>(0)) || any(cell >= vec2<i32>(11)) {
+    if any(cell < vec2<i32>(0)) || any(cell >= vec2<i32>(FLIGHT_WIDTH)) {
         return 0.0;
     }
-    let i = u32(cell.y * 11 + cell.x);
+    let i = u32(cell.y * FLIGHT_WIDTH + cell.x);
     let word = world.flight_tiles[i / 16u][(i / 4u) % 4u];
     return f32((word >> ((i % 4u) * 8u)) & 255u) / 255.0;
 }
@@ -91,7 +95,12 @@ fn flight_land(p: vec2<f32>) -> f32 {
     if grid.z <= 0.0 || world.flight.x <= 0.0 || world.flight.w <= 24.0 {
         return 1.0;
     }
-    let q = (p - grid.xy) * grid.w;
+    let q = (p - grid.xy) * grid.z;
+    // Fully loaded terrain around the camera needs no grid reads.
+    let delta = abs(q - vec2<f32>(0.5 * f32(FLIGHT_WIDTH)));
+    if max(delta.x, delta.y) < grid.w {
+        return 1.0;
+    }
     let c = vec2<i32>(floor(q));
     let f = fract(q);
     // GLSL ES 3.00 has no integer vector mix for a component-wise
@@ -99,7 +108,7 @@ fn flight_land(p: vec2<f32>) -> f32 {
     // weight is zero, so either neighbour gives the same result.
     let side = vec2<i32>(2.0 * step(vec2<f32>(0.5), f) - 1.0);
     let d = min(f, 1.0 - f);
-    let edge = vec2<f32>(1.0) - smoothstep(vec2<f32>(0.0), vec2<f32>(0.32), d);
+    let edge = vec2<f32>(1.0) - smoothstep(vec2<f32>(0.0), vec2<f32>(FLIGHT_EDGE), d);
     let own = flight_tile(c);
     var across = own;
     var along = own;

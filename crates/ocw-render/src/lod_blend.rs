@@ -168,6 +168,8 @@ impl GroundMask {
 const SITES: usize = (GROUND_TILES * GROUND_TILES) as usize;
 pub(crate) const FLIGHT_WORDS: usize = SITES.div_ceil(16);
 const ARRIVAL_SECONDS: f32 = 0.65;
+// Keep in step with the interpolation in world_globals.wesl.
+const FLIGHT_EDGE: f32 = 0.32;
 
 pub(crate) struct FlightTiles {
     previous: GroundMask,
@@ -234,7 +236,22 @@ impl FlightTiles {
                 let byte = (a * a * (3.0 - 2.0 * a) * 255.0).round() as u32;
                 bytes[i / 16][i / 4 % 4] |= byte << (8 * (i % 4));
             }
-            grid.w = 1.0 / grid.z;
+            // Keep the square around the camera's tile on which all
+            // four samples of the shader are necessarily 1. The outside
+            // of the array counts as missing, and a neighbour contributes
+            // over 0.32 of a tile. Reserve a little extra at that edge.
+            let half = GROUND_TILES / 2;
+            let mut first_gap = half + 1;
+            for (i, &weight) in next.iter().enumerate() {
+                if weight < 1.0 {
+                    let i = i as i32;
+                    let x = (i % GROUND_TILES - half).abs();
+                    let z = (i / GROUND_TILES - half).abs();
+                    first_gap = first_gap.min(x.max(z));
+                }
+            }
+            grid.z = 1.0 / grid.z;
+            grid.w = (first_gap as f32 - (0.5 + FLIGHT_EDGE + 0.01)).max(0.0);
         }
         self.previous = mask;
         self.age = next;
@@ -653,6 +670,40 @@ pub(crate) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_flight_interior_keeps_the_entire_blend_around_each_missing_tile() {
+        let shader = include_str!("world_globals.wesl");
+        assert!(shader.contains(&format!("const FLIGHT_WIDTH: i32 = {GROUND_TILES};")));
+        assert!(shader.contains(&format!("const FLIGHT_EDGE: f32 = {FLIGHT_EDGE};")));
+
+        let half = GROUND_TILES / 2;
+        let points = (-half..=half).flat_map(|z| {
+            (-half..=half).map(move |x| [1000.0 * f64::from(x), 1000.0 * f64::from(z)])
+        });
+        let full = GroundMask::new(points, 1000.0, [500.0; 2]);
+        let mut g = crate::world_globals::WorldGlobals::default();
+        for n in 0..SITES {
+            let mut gap = full;
+            gap.bits[n / 32] &= !(1 << (n % 32));
+            let x = (n as i32 % GROUND_TILES - half).abs();
+            let z = (n as i32 / GROUND_TILES - half).abs();
+            let distance = x.max(z) as f32;
+            let mut tiles = FlightTiles::default();
+            tiles.update(&mut g, gap, 0.1);
+            let safe = g.flight_grid.w;
+            assert_eq!(g.flight_grid.z, 0.001);
+            assert!(safe <= (distance - 0.5 - FLIGHT_EDGE).max(0.0));
+            assert!(safe >= distance - 1.0);
+            tiles.update(&mut g, full, 0.1);
+            assert_eq!(g.flight_grid.w, safe, "tile is still arriving");
+            for _ in 0..7 {
+                tiles.update(&mut g, full, 0.1);
+            }
+            assert!(g.flight_grid.w > half as f32);
+            assert!(g.flight_grid.w <= half as f32 + 0.5 - FLIGHT_EDGE);
+        }
+    }
 
     #[test]
     fn arrival_follows_the_land_as_the_camera_crosses_a_tile() {

@@ -23,13 +23,20 @@ fn vnoise(p: vec2<f32>) -> f32 {
 // becomes smaller than a pixel. Both sides of the terrain blend sample
 // the same sites in session metres.
 fn forest_pattern(p: vec2<f32>, pixel: f32, sun: vec2<f32>) -> vec2<f32> {
+    // Once even stands are smaller than a pixel, both ramps are zero.
+    if pixel >= 110.0 {
+        return vec2<f32>(0.0);
+    }
     let q = vec2<f32>(0.8 * p.x + 0.6 * p.y, 0.8 * p.y - 0.6 * p.x);
-    let clump = vnoise(q / 26.0 + vec2<f32>(17.0, 3.0));
+    var clump = 0.5;
+    if pixel < 29.0 {
+        clump = vnoise(q / 26.0 + vec2<f32>(17.0, 3.0));
+    }
     let coarse = vnoise(p / 96.0) * 0.62 + vnoise(q / 225.0) * 0.38;
     let groups = (clump - 0.5) * (1.0 - smoothstep(10.0, 29.0, pixel));
     let stands = (coarse - 0.5) * (1.0 - smoothstep(32.0, 110.0, pixel));
     var crowns = 0.0;
-    if pixel < 9.0 {
+    if pixel < 7.5 {
         let site = q / 6.5 + vec2<f32>(1.16, -0.92) * clump;
         let light = vnoise(site);
         let light_dir = vec2<f32>(0.8 * sun.x + 0.6 * sun.y, 0.8 * sun.y - 0.6 * sun.x);

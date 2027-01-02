@@ -547,12 +547,14 @@ fn fragment(
                 // The forest floor contributes 60% on unbroken forest.
                 forest = clamp(splat_weights(in.uv, 0.0).z / 0.6, 0.0, 1.0);
             }
-            let sun = vec2<f32>(world.sky_sun.w, world.sky_high.w);
-            let p = forest_pattern(pw, max(length(pdx.xz), length(pdy.xz)), sun);
-            let base = pbr_input.material.base_color;
-            let crown = canopy_tone(base.rgb, forest, max(world.wind.w, season_snow(in.world_position.y)));
-            let relief = max(0.33, 1.0 + forest * dot(p, vec2<f32>(0.35, 0.20)));
-            pbr_input.material.base_color = vec4<f32>(mix(base.rgb, crown * relief, away), base.a);
+            if forest > 0.0 {
+                let sun = vec2<f32>(world.sky_sun.w, world.sky_high.w);
+                let p = forest_pattern(pw, max(length(pdx.xz), length(pdy.xz)), sun);
+                let base = pbr_input.material.base_color;
+                let crown = canopy_tone(base.rgb, forest, max(world.wind.w, season_snow(in.world_position.y)));
+                let relief = max(0.33, 1.0 + forest * dot(p, vec2<f32>(0.35, 0.20)));
+                pbr_input.material.base_color = vec4<f32>(mix(base.rgb, crown * relief, away), base.a);
+            }
         }
     }
 

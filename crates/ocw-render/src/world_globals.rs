@@ -95,7 +95,7 @@ pub struct WorldGlobals {
     /// The season ([`crate::season::terrain_uniform`]): altitude ramps of
     /// the snow, the grass and the degree days, and the crop calendars.
     pub season: [Vec4; 10],
-    /// Origin, tile size and inverse size of the flight's arrival mask.
+    /// Flight grid origin, inverse tile size and fully loaded half-width in tiles.
     pub flight_grid: Vec4,
     /// Packed arrival weights of the 11 by 11 grid, one byte per tile.
     pub flight_tiles: [UVec4; crate::lod_blend::FLIGHT_WORDS],
