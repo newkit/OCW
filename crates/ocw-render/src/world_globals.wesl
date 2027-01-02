@@ -41,6 +41,8 @@ struct World {
     // The close level of the plants (spec 4.6.1 T2): x, y the camera
     // across the ground, z the close radius, w the shadow radius.
     close: vec4<f32>,
+    // Level zero reach (0 off), altitude fade, tree range and height.
+    flight: vec4<f32>,
     // The ambient light by where a surface faces (spec 4.6.7,
     // `terrain_shadow::sky_light`; rgb, shares of the flat ambient light):
     // from the sky above, from the ground below, and what the sun on the
@@ -54,10 +56,75 @@ struct World {
     // frost lo, hi; 4-8 the cereal and maize calendars (lo, hi pairs);
     // 9 the high pastures' brown ramp a, b, the region's tree line (m).
     season: array<vec4<f32>, 10>,
+    // Arrival of near terrain in flight. One byte per site of the
+    // eleven by eleven grid. No per-tile material changes.
+    flight_grid: vec4<f32>,
+    flight_tiles: array<vec4<u32>, 8>,
+    // Shared transition bands for terrain (xy) and objects (zw).
+    flight_bands: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(120)
 var<uniform> world: World;
+
+// Ground materials retain the switch for a missing neighbour. A
+// changing flight height costs a single uniform write for every tile.
+fn near_band(b: vec2<f32>) -> vec2<f32> {
+    return select(b, world.flight_bands.xy, b.x >= 0.0 && world.flight.x > 0.0);
+}
+
+// The fraction of a tile that has arrived since it became drawable.
+fn flight_tile(cell: vec2<i32>) -> f32 {
+    if any(cell < vec2<i32>(0)) || any(cell >= vec2<i32>(11)) {
+        return 0.0;
+    }
+    let i = u32(cell.y * 11 + cell.x);
+    let word = world.flight_tiles[i / 16u][(i / 4u) % 4u];
+    return f32((word >> ((i % 4u) * 8u)) & 255u) / 255.0;
+}
+
+// At a shared edge take the less advanced neighbour, then blend back
+// to this tile over 32% of its width. The diagonal closes the corners.
+// Keep the immediate ground stable at take-off and on landing.
+fn flight_land(p: vec2<f32>) -> f32 {
+    let grid = world.flight_grid;
+    if grid.z <= 0.0 || world.flight.x <= 0.0 || world.flight.w <= 24.0 {
+        return 1.0;
+    }
+    let q = (p - grid.xy) * grid.w;
+    let c = vec2<i32>(floor(q));
+    let f = fract(q);
+    let side = select(vec2<i32>(-1), vec2<i32>(1), f > vec2<f32>(0.5));
+    let d = min(f, 1.0 - f);
+    let edge = vec2<f32>(1.0) - smoothstep(vec2<f32>(0.0), vec2<f32>(0.32), d);
+    let own = flight_tile(c);
+    var across = own;
+    var along = own;
+    if edge.x > 0.0 {
+        across = min(own, flight_tile(c + vec2<i32>(side.x, 0)));
+    }
+    if edge.y > 0.0 {
+        along = min(own, flight_tile(c + vec2<i32>(0, side.y)));
+    }
+    var corner = min(across, along);
+    if edge.x * edge.y > 0.0 {
+        corner = min(corner, flight_tile(c + side));
+    }
+    let a = mix(mix(own, across, edge.x), mix(along, corner, edge.x), edge.y);
+    return mix(1.0, a, smoothstep(24.0, 170.0, world.flight.w));
+}
+
+// The detailed objects finish before the terrain rises or sinks to
+// the coarser surface. While riding this stays off.
+fn flight_detail(d: f32) -> f32 {
+    return world.flight.y * (1.0 - smoothstep(world.flight_bands.z, world.flight_bands.w, d));
+}
+
+// A short tree setting also clips chunks by their 3D distance.
+fn flight_trees(d: f32, slant: f32) -> f32 {
+    let end = world.flight.z;
+    return flight_detail(d) * (1.0 - smoothstep(0.68 * end, 0.94 * end, slant));
+}
 
 // The season's climatological snow at the height `y` (m), 0 … 1.
 fn season_snow(y: f32) -> f32 {

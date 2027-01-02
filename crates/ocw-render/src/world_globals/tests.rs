@@ -29,18 +29,26 @@ fn the_shader_has_the_same_fields() {
         fields(include_str!("../terrain_shadow.rs"), "TerrainShadowUniform"),
         fields(shader, "TerrainShadow")
     );
-    // 4 (shadow) + 8 + 3 (sky light) + 10 (season) vectors.
+    // Shadow, scene, light, season, grid and eight packed flight vectors.
     let g = WorldGlobals {
         weather: Vec4::new(0.25, 0.0, 0.0, 0.0),
+        flight: Vec4::new(1_900.0, 1.0, 800.0, 70.0),
         season: std::array::from_fn(|i| Vec4::splat(i as f32)),
+        flight_grid: Vec4::new(0.0, 0.0, 1000.0, 0.001),
+        flight_tiles: [UVec4::splat(0xa0562fff); 8],
+        flight_bands: Vec4::new(1615.0, 1900.0, 1083.0, 1653.0),
         ..default()
     };
     let b = g.bytes();
-    assert_eq!(b.len(), 25 * 16);
+    assert_eq!(b.len(), 36 * 16);
     assert_eq!(b.len() as u64, WorldGlobals::min_size().get());
     let at = |i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
     assert_eq!(at(4 * 4), 0.25, "the weather after the shadow");
-    assert_eq!(at(24 * 4), 9.0, "the last season vector");
+    assert_eq!(at(12 * 4), 1_900.0, "the flight range");
+    assert_eq!(at(25 * 4), 9.0, "the last season vector");
+    assert_eq!(at(26 * 4 + 2), 1000.0);
+    assert_eq!(at(34 * 4 + 3).to_bits(), 0xa0562fff);
+    assert_eq!(at(35 * 4), 1615.0);
 }
 
 /// Every shader that reads the globals reads them through the module, and

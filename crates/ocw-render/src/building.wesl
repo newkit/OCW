@@ -24,7 +24,8 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
-import ocw_render::world_globals::{world, season_snow};
+import ocw_render::lod_blend;
+import ocw_render::world_globals::{world, season_snow, flight_detail, flight_land};
 import ocw_render::wet;
 import ocw_render::maps;
 import ocw_render::structure;
@@ -127,6 +128,13 @@ fn fragment(
 ) -> FragmentOutput {
 @if(VISIBILITY_RANGE_DITHER)
     visibility_range_dither(in.position, in.visibility_range_dither);
+    if world.flight.x > 0.0 {
+        let detail = flight_detail(lod_blend::ground_distance(in.world_position.xyz))
+            * flight_land(in.world_position.xz);
+        if lod_blend::noise(in.position.xy) >= detail {
+            discard;
+        }
+    }
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 

@@ -941,6 +941,20 @@ fn sync_unicorns(
     }
 }
 
+/// From the head, turn the local model with the eye. Keep a little of
+/// the neck motion, without shaking the camera or changing the pose the
+/// other riders see. The mounted camera itself stays still through a beat.
+fn mount_head(f: &crate::FlightView, p: &mut Pose, root: &mut Transform) {
+    let frame = crate::camera::flight_frame(f);
+    root.rotation = frame;
+    root.translation = to_vec3(f.pos) + frame * Vec3::Y * (0.10 * p.bob);
+    for (joint, rest) in [(Joint::Neck, -0.6), (Joint::Head, 0.22)] {
+        if let Some(q) = p.joints.get_mut(&joint) {
+            *q = Quat::from_rotation_x(rest).slerp(*q, 0.10);
+        }
+    }
+}
+
 fn animate(
     time: Res<Time>,
     view: Res<RideView>,
@@ -953,9 +967,14 @@ fn animate(
             continue;
         };
         rig.anim.advance(v, dt);
-        let p = pose(&rig.anim, v);
+        let mut p = pose(&rig.anim, v);
         if let Ok(mut t) = transforms.get_mut(rig.joints[&Joint::Body]) {
             *t = root_transform(v, &p);
+            if v.is_local
+                && let Some(f) = view.flight.as_ref().filter(|f| f.first_person)
+            {
+                mount_head(f, &mut p, &mut t);
+            }
         }
         for (joint, q) in &p.joints {
             if let Some(e) = rig.joints.get(joint)
@@ -1329,6 +1348,48 @@ mod tests {
             age_s: 5.0,
             landing: false,
             colour: ocw_core::Rgb(0xFF1472),
+        }
+    }
+
+    /// Even in a dive or a bank, only the end of the horn reaches into
+    /// the picture. Positions follow the two pivots and the horn in the
+    /// model (ocw_assets::unicorn).
+    #[test]
+    fn first_person_keeps_the_horn_below_the_view_ahead() {
+        for speed in [0.0, 400.0] {
+            let v = view(speed);
+            let mut a = AnimState::default();
+            for frame in 0..180 {
+                a.advance(&v, 1.0 / 60.0);
+                let mut p = pose(&a, &v);
+                let mut root = root_transform(&v, &p);
+                let f = crate::FlightView {
+                    pos: v.pos,
+                    yaw: f64::from(frame) * 0.07,
+                    pitch: (f64::from(frame) * 0.13).sin() * 1.4,
+                    roll: (f64::from(frame) * 0.09).sin() * 0.6,
+                    first_person: true,
+                    speed_mps: speed,
+                    ..default()
+                };
+                mount_head(&f, &mut p, &mut root);
+                let (eye, target) = crate::camera::flight_eye(&f, &|_, _| None);
+                let forward = (target - eye).normalize();
+                let right = forward.cross(crate::camera::flight_up(&f)).normalize();
+                let up = right.cross(forward);
+                let y = |len| {
+                    let horn =
+                        Vec3::new(0.0, 0.2, -0.24) + Quat::from_rotation_x(-0.85) * Vec3::Y * len;
+                    let head = Vec3::Y * 0.85 + p.joints[&Joint::Head] * horn;
+                    let local = Vec3::new(0.0, 0.2, -0.85) + p.joints[&Joint::Neck] * head;
+                    let d = root.transform_point(local) - eye;
+                    assert!(d.dot(forward) > 0.5);
+                    assert!(d.dot(right).abs() < 0.001);
+                    -d.dot(up) / (d.dot(forward) * (crate::camera::flight_fov(speed) * 0.5).tan())
+                };
+                assert!(y(0.0) > 1.0);
+                assert!((0.5..1.0).contains(&y(0.48)), "{}", y(0.48));
+            }
         }
     }
 
