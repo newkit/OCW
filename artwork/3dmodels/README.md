@@ -81,7 +81,10 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   seated rider in `lod1`. Re-export it when the far body changes and check
   the changed meshes with `make models-diff BASE=origin/main`.
   All seven faces and both ends of each morph share the eye and glasses
-  anchors. An open lid clears the eye. Follow the columns of the cheek
+  anchors. An open lid clears the eye. Check the whole blink with the
+  `blink` command, including half closure. The moving lid passes under
+  the upper fold and follows the width of the opening through the morph.
+  Taper the white where the two lids meet. Follow the columns of the cheek
   and forehead mesh with the brow. At the edge of a beard, blend into
   the same skin normals and tint. The vertex colour of facial hair holds
   density in red and shade in green. The difference between blue and red

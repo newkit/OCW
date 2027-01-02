@@ -1084,15 +1084,15 @@ fn eyes(f: &Face, p: &mut Parts) {
             (N + 1, 4),
             |m, k| {
                 let t = t_of(m);
-                let (up, down) = f.lid_edges(t * 0.98);
+                // The two lids meet at the corners. Taper the white
+                // with them so it cannot make a separate light triangle.
+                let (up, down) = f.lid_edges(t * 0.995);
                 let v = k as f32 / 3.0;
-                let y = (up + 0.0006) + (down - up - 0.0012) * v;
+                let tuck = 0.0006 * (1.0 - t.powi(4));
+                let y = up + tuck + (down - up - 2.0 * tuck) * v;
                 let corner = 1.0 - 0.3 * t.abs().powi(3);
                 let lid = [0.49, 0.78, 0.93, 0.74][k];
-                (
-                    ball(c, side, t * (f.eye_half() + 0.0004), y, rb),
-                    grey(lid * corner),
-                )
+                (ball(c, side, t * f.eye_half(), y, rb), grey(lid * corner))
             },
             out,
             |_, _| true,
@@ -1169,19 +1169,31 @@ fn eyes(f: &Face, p: &mut Parts) {
             grid(
                 skin,
                 (N + 1, 3),
-                |m, k| {
+                |m, row| {
+                    // Reverse the upper rows so each quad uses the short
+                    // diagonal over the convex outer corner of the eye.
+                    let k = if upper { 2 - row } else { row };
                     let t = t_of(m);
                     let (up, down) = f.lid_edges(t);
                     let edge = if upper { up } else { down };
-                    let reach = if upper { 0.0125 } else { -0.0115 };
+                    let reach = if upper { 0.014 } else { -0.0115 };
                     let far = reach * (1.0 - (0.72 * t).powi(2)).sqrt();
-                    let v = [0.0, 0.45, 1.0][k];
-                    let px = t * (f.eye_half() + 0.004 * v);
+                    let v = if upper {
+                        k as f32 * 0.5
+                    } else {
+                        [0.0, 0.45, 1.0][k]
+                    };
+                    // The flat triangles between samples cut into a sphere.
+                    // Lift the fold so the moving lid can pass beneath it.
+                    let ridge = upper && k == 1;
+                    let clearance = if ridge { 0.0008 } else { 0.0 };
+                    let width = if ridge { 0.0008 } else { 0.004 * v };
+                    let px = t * (f.eye_half() + width);
                     let py = edge + (far - edge) * v;
                     let x = c.x + side * (px + at::BALL_IN) - f.skull.x;
                     let (skin, d) = f.on(x, c.y + py - f.skull.y);
                     let p = if k < 2 {
-                        ball(c, side, px, py, rl)
+                        ball(c, side, px, py, rl + clearance)
                     } else {
                         skin - d * 0.0006
                     };
@@ -2068,14 +2080,13 @@ fn blink_lids(f: &Face) -> [Parts; 2] {
                 // eye's sphere: the iris and the glint never show
                 // through the closed lid.)
                 let v = [0.0, 0.15, 0.55, 1.0][k];
-                // (As wide as the male end's: the female end's opening is
-                // 4 % wider, a sliver at the corners during the 15 ms it is
-                // shut – the lid's flat cells stay over the eye, 4S F3.)
-                let px = t * (at::EYE_HALF_WIDTH + 0.0008);
-                (
-                    ball(c, side, px, lo + (hi - lo) * v, BLINK_R),
-                    grey([0.45, 0.95, 1.0, 1.0][k]),
-                )
+                // Follow the opening through the face morph. A fixed
+                // extra width can emerge at the corner during the blink.
+                let px = t * f.eye_half();
+                let p = ball(c, side, px, lo + (hi - lo) * v, BLINK_R);
+                let shade = [0.45, 0.93, 1.0, 0.96][k];
+                let [r, g, b, _] = skin_colour(f, p);
+                (p, [r * shade, g * shade, b * shade, 1.0])
             },
             |_, _| Vec3::NEG_Z,
             |_, _| true,
@@ -3032,6 +3043,61 @@ mod tests {
     /// [`LID_OPEN`] at rest it lies above the upper lid's edge – behind
     /// the lid's skin – and under the face's skin, so open eyes show
     /// nothing of it; never near the brows. On every face shape.
+    #[test]
+    fn the_moving_lid_stays_under_the_upper_fold() {
+        for k in 0..SHAPES {
+            let (a, b) = (set_of_end(k, false), set_of_end(k, true));
+            let (first, last) = (Face::of_end(k, false), Face::of_end(k, true));
+            for t in [0.0, 0.5, 1.0] {
+                let skin: Vec<_> = shape(&a.face, "skin")
+                    .tris()
+                    .zip(shape(&b.face, "skin").tris())
+                    .map(|(p, q)| [0, 1, 2].map(|i| p[i].lerp(q[i], t)))
+                    .collect();
+                for side in 0..2 {
+                    let c = eye_centre(side);
+                    let start = &shape(&a.lids[side], "skin").positions;
+                    let end = &shape(&b.lids[side], "skin").positions;
+                    for step in 1..20 {
+                        let turn = rider::blink_lid_rotation(step as f32 / 20.0);
+                        for (p, q) in start.iter().zip(end) {
+                            let s = turn * (p.lerp(*q, t) - c);
+                            // The old shell stuck out through the upper fold
+                            // for a few frames even with the pupil uncovered.
+                            let px = s.x * c.x.signum() - at::BALL_IN;
+                            let edge =
+                                |f: &Face| f.lid_edges((px / f.eye_half()).clamp(-1.0, 1.0)).0;
+                            let top = (1.0 - t) * edge(first) + t * edge(last);
+                            if s.y > top + 0.001 {
+                                let point = c + s;
+                                let o = Vec3::new(point.x, point.y, 0.0);
+                                let gap = ray_last_hit(o, Vec3::NEG_Z, &skin).unwrap() + point.z;
+                                assert!(gap > 0.00005, "face {k}, {side}, {t}, step {step}, {gap}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn half_a_blink_covers_the_top_of_the_iris() {
+        let turn = rider::blink_lid_rotation(0.5);
+        for k in 0..2 * SHAPES {
+            for (side, lid) in set_end(k).lids.iter().enumerate() {
+                let c = eye_centre(side);
+                let tris: Vec<_> = shape(lid, "skin")
+                    .tris()
+                    .map(|tri| tri.map(|p| turn * (p - c)))
+                    .collect();
+                let x = c.x.signum() * at::BALL_IN;
+                let covers = |y| ray_last_hit(Vec3::new(x, y, 0.0), Vec3::NEG_Z, &tris).is_some();
+                assert!(covers(0.002) && !covers(-0.002), "face {k}, {side}");
+            }
+        }
+    }
+
     #[test]
     fn the_blink_lids_close_over_the_eyes_and_hide_in_the_head_at_rest() {
         let rest = Quat::from_rotation_x(LID_OPEN);
