@@ -930,10 +930,10 @@ pub fn lower_lip_offset(open: f32) -> Vec3 {
 /// meet it (bug 2026-11-19: its top was level with the joints and
 /// narrower than the bent thighs' tops; `crate::hips` checks it).
 pub const SEAT: [[f32; 4]; 3] = [
-    // Keep the seat against the saddle. On the front, ease the
-    // padding into the thighs rather than a ledge below the waist.
-    [-0.064, 0.15, 0.092, 0.018],
-    [-0.03, 0.142, 0.093, 0.018],
+    // Taper the padding into both thighs below the hip joints.
+    // The bottom point stays against the saddle.
+    [-0.075, 0.107, 0.066, 0.007],
+    [-0.035, 0.144, 0.090, 0.016],
     [0.014, 0.134, 0.082, 0.028],
 ];
 
@@ -950,7 +950,8 @@ pub fn seat_sides(detail: Detail) -> u32 {
 
 /// The thigh's closed top (spec 2.6, 4N; bug 2026-11-19 "the legs of the
 /// rider are not connected to the body"): the leg's first rings as
-/// (height above the hip joint, radius), m, closed by a dome to
+/// (height above the hip joint, radius), m, before shaping the near
+/// model's second ring to meet the seat. Closed by a dome to
 /// [`THIGH_DOME`] above the joint, widening to the thigh. The thigh
 /// turns about the joint, so the dome stays in the seat and under the
 /// jersey in every pose: no open tube end beside the seat.
@@ -2748,17 +2749,25 @@ pub fn build(detail: Detail) -> Model {
                 .map(|(y, r)| {
                     let mut ring = Ring::circle(hip + Vec3::Y * y, Vec3::NEG_Y, r + k);
                     if hi && (y == -0.14 || y == THIGH_TOP[1][0]) {
-                        // A deep upper thigh, tapering to the gripper.
-                        // Blend the upper ring into the seat in front,
-                        // keeping the outer line inside the hip plate.
-                        // Both layers follow the same quadriceps.
-                        let depth = if y == -0.14 { 1.16 } else { 1.29 };
-                        ring.centre.z -= 0.006;
+                        // Pitch the upper ring down towards the back to
+                        // carry the seat into the legs. Keep the front high
+                        // under the jersey and the widest point inside the
+                        // hip plate. Both layers follow the same contour.
+                        let upper = y == THIGH_TOP[1][0];
+                        let width = if upper { 1.24 } else { 1.064 };
+                        let depth = if upper { 1.64 } else { 1.245 };
                         ring.centre.x -= x.signum() * 0.005;
-                        ring.u.x *= 1.064;
-                        ring.v.x *= 1.064;
-                        ring.u.z *= depth;
-                        ring.v.z *= depth;
+                        if upper {
+                            ring.centre.z += 0.014;
+                            ring.centre.y = hip.y - 0.031;
+                        }
+                        for axis in [&mut ring.u, &mut ring.v] {
+                            axis.x *= width;
+                            axis.z *= depth;
+                            if upper {
+                                axis.y = -0.125 * axis.z;
+                            }
+                        }
                     }
                     ring
                 })

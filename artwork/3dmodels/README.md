@@ -88,8 +88,11 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   edge of the hair close inside the skull. End the short and buzz cuts
   at the head joint so they stay clear of a turning neck.
   The jersey joins the yoke and collar on shared edges, and each glove
-  has to clear the forearm at its cuff. The shoes share a profile from
-  heel to toe, with a flat sole across the cleat and a raised toe box.
+  has to clear the forearm at its cuff. Taper the seat into the thighs
+  on both the bib and skinsuit. Check the rear contour in the standing
+  mirror as the rider shifts weight. Keep the lowest point on the saddle.
+  The shoes share a profile from heel to toe, with a flat sole across
+  the cleat and a raised toe box.
   Keep the heel and toe on the same closed mesh when adapting that profile.
   Keep the rest coordinates used by `gear.wesl` for seams and grippers.
   Check the fit and triangle limits with `cargo test -p ocw-assets --lib`,
