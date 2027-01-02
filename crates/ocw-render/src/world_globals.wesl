@@ -123,10 +123,17 @@ fn flight_detail(d: f32) -> f32 {
     return world.flight.y * (1.0 - smoothstep(world.flight_bands.z, world.flight_bands.w, d));
 }
 
-// A short tree setting also clips chunks by their 3D distance.
+// Looking across a valley, keep the already resident trees on the
+// opposite slope. The arrival mask tapers them at the actual boundary.
+// As we climb, hand the canopy over to the radial detail band. Retain
+// the slant limit for quality levels that clip tree chunks in 3D.
 fn flight_trees(d: f32, slant: f32) -> f32 {
     let end = world.flight.z;
-    return flight_detail(d) * (1.0 - smoothstep(0.68 * end, 0.94 * end, slant));
+    var scale = 1.0;
+    if world.flight_grid.z > 0.0 {
+        scale = mix(0.39, 1.0, smoothstep(180.0, 640.0, world.flight.w));
+    }
+    return flight_detail(d * scale) * (1.0 - smoothstep(0.68 * end, 0.94 * end, slant));
 }
 
 // The season's climatological snow at the height `y` (m), 0 … 1.
