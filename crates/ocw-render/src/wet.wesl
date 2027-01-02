@@ -46,11 +46,24 @@ fn lit(pbr: PbrInput, film: f32) -> vec4<f32> {
 // The same for a surface with a shade in its colour (`bare`:
 // `terrain_shadow::ambient`).
 fn lit_bare(pbr: PbrInput, film: f32, bare: f32) -> vec4<f32> {
+    return lit_surface(pbr, film, bare, false);
+}
+
+// Walls and roofs receive the same indirect light as the riders.
+// Use it both on the dry surface and for the film's reflection.
+fn lit_building(pbr: PbrInput, film: f32) -> vec4<f32> {
+    return lit_surface(pbr, film, 1.0, true);
+}
+
+fn lit_surface(pbr: PbrInput, film: f32, bare: f32, building: bool) -> vec4<f32> {
     // The ambient light at the surface, here and in what the film changes
     // of it.
     let p = pbr.world_position.xyz;
     let sun = terrain_shadow::terrain_sun(p);
-    let light = terrain_shadow::ambient(p, normalize(pbr.world_normal), pbr.N, sun, bare);
+    var light = terrain_shadow::ambient(p, normalize(pbr.world_normal), pbr.N, sun, bare);
+    if building {
+        light = pbr_ambient::adapted_bounce(light);
+    }
     let c = terrain_shadow::lit_in_sun(pbr, sun, light);
     // `wet.reflection ambient`: Bevy's own ambient light (comparisons).
     let mode = terrain_shadow::wet_mode();
