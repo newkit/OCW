@@ -52,7 +52,8 @@ pub struct FarLook {
     /// (the finer level's, where that is drawn over it).
     pub lod: Vec4,
     /// xy: the band it fades out over (its own, where the coarser level
-    /// is under it).
+    /// is under it). z: L1 under an arriving tile. w: use the common
+    /// flight band for the inner transition.
     pub lod_out: Vec4,
     /// The loaded level-0 tiles it leaves the ground to, where its finer
     /// level is missing (`crate::lod_blend::GroundMask`): xy the first

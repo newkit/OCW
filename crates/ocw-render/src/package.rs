@@ -384,6 +384,14 @@ impl Plugin for PackagePlugin {
                 (
                     crate::far_terrain::package_view,
                     crate::lod_blend::update_lod_blend,
+                )
+                    .chain()
+                    .after(crate::far_terrain::update_far_terrain)
+                    .before(crate::far_terrain::hide_far_under_near),
+            )
+            .add_systems(
+                Update,
+                (
                     crate::lod_blend::sync_far_variants,
                     crate::lod_blend::sync_terrain_lod,
                 )
@@ -1705,14 +1713,31 @@ pub fn colour_map_seasonal(
     satellite: Option<&SatelliteMap>,
     season: Option<&ocw_sky::season::SeasonDay>,
 ) -> ColourMap {
-    let n = cells as usize;
-    let mut colours = ocw_world::looks::ground_map::GroundColours::new(
+    let colours = ocw_world::looks::ground_map::GroundColours::new(
         pkg, tile, lu, cells, palette, satellite, season,
     );
+    terrain_map(tile, cells, colours, false)
+}
+
+// On the untextured path the shader never paints crops and there is no
+// layer texture. Use the spare alpha for crown cover. No extra textures
+// or vertex attributes, and keep the crop data for textured terrain.
+fn terrain_map(
+    tile: &Tile,
+    cells: u32,
+    mut colours: ocw_world::looks::ground_map::GroundColours<'_>,
+    cover_alpha: bool,
+) -> ColourMap {
+    let n = cells as usize;
     let mut level0 = Vec::with_capacity(n * n * 4);
     for r in 0..n {
         for c in 0..n {
-            let (colour, alpha) = colours.cell(c, r);
+            let (colour, crop, trees) = colours.cell_with_cover(c, r);
+            let alpha = if cover_alpha {
+                (trees * 255.0).round() as u8
+            } else {
+                crop
+            };
             let (gc, gr) = (
                 i64::from(tile.key.x) * n as i64 + c as i64,
                 i64::from(tile.key.z) * n as i64 + r as i64,
@@ -2213,7 +2238,7 @@ async fn build_tile_on_roads(
     });
     let ground_classes = lu.map(|(lu, cells)| (banks.as_ref().unwrap_or(lu), cells));
     let colour_map = ground_classes.map(|(ground, cells)| {
-        colour_map_seasonal(
+        let colours = ocw_world::looks::ground_map::GroundColours::new(
             pkg,
             tile,
             ground,
@@ -2221,7 +2246,8 @@ async fn build_tile_on_roads(
             look.palette.as_deref(),
             satellite.as_ref(),
             look.season.as_deref(),
-        )
+        );
+        terrain_map(tile, cells, colours, !look.textured())
     });
     turn.pause().await;
     let mut tile = TileMeshes {
@@ -3556,10 +3582,14 @@ fn upload_tile(
     // The tile's own terrain material with its land-use colour map (freed
     // with the tile's entities), with the tunnel tubes cut out
     // (`tunnel_cut`).
+    let cover_alpha = t.colour_map.is_some() && t.splat.is_none();
     let mut terrain_mat = terrain_material(
         crate::ground::terrain_base(t.colour_map.take().map(|map| images.add(map.image()))),
         cut,
     );
+    if cover_alpha {
+        terrain_mat.extension.look.tile.w = 1.0;
+    }
     // The ground materials, blended by the tile's splat weights (spec §4.6).
     if let (Some(lib), Some(splat)) = (library, t.splat.take()) {
         let e = &mut terrain_mat.extension;
@@ -4539,6 +4569,46 @@ mod tests {
             tinted.blue
         ]));
         assert!(t[0] / t[2] < 1.3, "{t:?}");
+    }
+
+    #[test]
+    fn flights_keep_the_forest_mask_without_a_material_library() {
+        let mut p = landuse_package();
+        let key = TileKey { x: 0, z: 0 };
+        // This fixture normally has a dry pond (meadow). Flood its
+        // surveyed cells so this also exercises the water exclusion.
+        for (_, surface) in &mut p
+            .landuse
+            .as_mut()
+            .unwrap()
+            .tiles
+            .get_mut(&key)
+            .unwrap()
+            .water
+        {
+            *surface = 100.0;
+        }
+        let tile = &p.tiles[&key];
+        let (lu, cells) = tile_landuse(&p, key).unwrap();
+        let colours = || {
+            ocw_world::looks::ground_map::GroundColours::new(&p, tile, lu, cells, None, None, None)
+        };
+        let flat = terrain_map(tile, cells, colours(), true);
+        let textured = terrain_map(tile, cells, colours(), false);
+        assert_eq!(flat.data.len(), textured.data.len());
+        // The entire mip chain keeps the same daylight colour.
+        let (pixels, rem) = flat.data.as_chunks::<4>();
+        assert!(rem.is_empty());
+        for (a, b) in pixels.iter().zip(textured.data.as_chunks::<4>().0) {
+            assert_eq!(a[..3], b[..3]);
+            assert_eq!(b[3], 255, "no crop survey");
+        }
+        let alpha = |x: usize, z: usize| flat.data[(z * 20 + x) * 4 + 3];
+        assert!(alpha(2, 16) > alpha(19, 19) + 32, "wood vs meadow");
+        assert_eq!(alpha(16, 3), 0, "water");
+        let tile = build_tile_meshes(&p, key).unwrap();
+        assert!(tile.splat.is_none());
+        assert_eq!(tile.colour_map.unwrap().data, flat.data);
     }
 
     fn landuse_package() -> WorldPackage {

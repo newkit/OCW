@@ -16,7 +16,7 @@ import bevy_pbr::render::{
 };
 import ocw_render::terrain_shadow;
 import ocw_render::lod_blend;
-import ocw_render::world_globals::{world, season_snow};
+import ocw_render::world_globals::{world, season_snow, flight_trees, flight_land};
 import ocw_render::tree_path;
 import ocw_render::bark;
 import ocw_render::crown;
@@ -149,6 +149,16 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
         height = vertex.uv.x;
     }
 }
+    // The same vertex move on solid and tested passes. A far crown
+    // settles into the land cover below it as the ground approaches the
+    // next level. Preserve the solid shader's early depth test.
+    if world.flight.x > 0.0 && see_through.sway.x < 0.5 {
+        let d = lod_blend::ground_distance(wp.xyz);
+        let slant = length(vec2<f32>(d, wp.y - height - view.world_position.y));
+        let keep = flight_trees(d, slant) * flight_land(wp.xz);
+        wp.y = wp.y - (1.0 - keep) * (max(height, 0.0) + 4.0);
+        height = height * keep;
+    }
     var swayed = 0.0;
     let amount = world.wind.y;
     if amount > 0.0 {
@@ -174,8 +184,21 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.uv_b = foot;
 @if(VERTEX_TANGENTS)
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, vertex_in.instance_index);
-@if(VERTEX_COLORS)
+@if(VERTEX_COLORS) {
     out.color = vertex.color;
+    // At altitude a lit crown is a mixture of leaves and the shaded
+    // gaps between them. Soften the brightest greens before they
+    // meet the continuous canopy. Keep bare branches, autumn and the
+    // riding view at their authored colours.
+    if world.flight.w > 100.0 && see_through.sway.x < 0.5 {
+        let c = vertex.color.rgb;
+        let green = smoothstep(0.01, 0.10, c.g - max(c.r, c.b));
+        let height_share = smoothstep(100.0, 480.0, world.flight.w);
+        let shade = smoothstep(0.10, 0.34, c.g);
+        let canopy = c * (vec3<f32>(1.0) - shade * vec3<f32>(0.26, 0.45, 0.16));
+        out.color = vec4<f32>(mix(c, canopy, green * height_share), vertex.color.a);
+    }
+}
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
 @if(VISIBILITY_RANGE_DITHER)

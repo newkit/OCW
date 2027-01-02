@@ -25,6 +25,8 @@ import bevy_pbr::render::{
 };
 import ocw_render::terrain_shadow;
 import ocw_render::lod_blend;
+import ocw_render::ground_noise::{forest_pattern, canopy_tone};
+import ocw_render::world_globals::{world, flight_land, season_snow, near_band};
 
 struct FarLook {
     // x: crown contrast, y: stand contrast, z: stone contrast, w: the
@@ -37,6 +39,7 @@ struct FarLook {
     // zw the band it fades in over (the finer level's).
     lod: vec4<f32>,
     // xy: the band it fades out over (its own, where the coarser level is).
+    // z: L1 under an arriving tile. w: use the common inner band in flight.
     lod_out: vec4<f32>,
     // The loaded level-0 tiles it leaves the ground to (`on_ground`).
     ground: vec4<f32>,
@@ -103,8 +106,13 @@ fn fragment(
     // The cross-fade with the finer and the coarser level (Q12).
     let gd = lod_blend::ground_distance(in.world_position.xyz);
     let dither = lod_blend::noise(in.position.xy);
-    if !lod_blend::keep(dither, gd, far.lod.zw, far.lod_out.xy)
-        || lod_blend::on_ground(in.world_position.xz, gd, dither, far.ground, far.ground_tiles) {
+    let inner = select(far.lod.zw, near_band(far.lod.zw), far.lod_out.w > 0.5);
+    var keep = lod_blend::keep(dither, gd, inner, far.lod_out.xy);
+    // Keep every sample the incoming tile is still leaving out.
+    if far.lod_out.z > 0.5 && world.flight_grid.z > 0.0 && gd < inner.y {
+        keep = keep || dither >= flight_land(in.world_position.xz);
+    }
+    if !keep || lod_blend::on_ground(in.world_position.xz, gd, dither, far.ground, far.ground_tiles) {
         discard;
     }
     var pbr_input = pbr_input_from_standard_material(in, is_front);
@@ -117,13 +125,28 @@ fn fragment(
     var c = pbr_input.material.base_color.rgb;
 
     // Crowns (8 m) with the shade between them, in stands of 60 – 150 m.
-    let crowns = detail(pw + vec2<f32>(17.0, 3.0), 8.0, footprint);
-    let stands = detail(pw, 90.0, footprint) * 0.6 + detail(pw + vec2<f32>(400.0, 0.0), 230.0, footprint) * 0.4;
-    let canopy = 1.0 + trees * (far.params.x * (crowns - 0.5) * 2.0 + far.params.y * (stands - 0.5) * 2.0);
+    var canopy = 1.0;
+    let pixel = max(length(dpdx(wp.xz)), length(dpdy(wp.xz)));
+    if trees > 0.0 {
+        var pattern: vec2<f32>;
+        if world.flight.x > 0.0 {
+            let sun = vec2<f32>(world.sky_sun.w, world.sky_high.w);
+            pattern = forest_pattern(pw, pixel, sun);
+            c = canopy_tone(c, trees, max(world.wind.w, season_snow(wp.y)));
+        } else {
+            let crowns = detail(pw + vec2<f32>(17.0, 3.0), 8.0, footprint);
+            let stands = detail(pw, 90.0, footprint) * 0.6 + detail(pw + vec2<f32>(400.0, 0.0), 230.0, footprint) * 0.4;
+            pattern = 2.0 * (vec2<f32>(crowns, stands) - 0.5);
+        }
+        canopy = max(0.33, 1.0 + trees * dot(far.params.xy, pattern));
+    }
     // The alpine ground: pale stones and dark outcrops at 15 and 70 m.
-    let stones = detail(pw + vec2<f32>(-91.0, 37.0), 15.0, footprint) * 0.5
-        + detail(pw + vec2<f32>(5.0, -230.0), 70.0, footprint) * 0.5;
-    let rock = 1.0 + alpine * (1.0 - trees) * far.params.z * (stones - 0.5) * 2.0;
+    var rock = 1.0;
+    if alpine > 0.0 && trees < 1.0 && footprint < 35.0 {
+        let stones = detail(pw + vec2<f32>(-91.0, 37.0), 15.0, footprint) * 0.5
+            + detail(pw + vec2<f32>(5.0, -230.0), 70.0, footprint) * 0.5;
+        rock += alpine * (1.0 - trees) * far.params.z * (stones - 0.5) * 2.0;
+    }
     c = c * canopy * rock;
     // Looking into a low sun a forest shows the shaded sides of its crowns
     // (`far_terrain::backlit_canopy`, v6.72).

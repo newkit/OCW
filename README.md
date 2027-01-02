@@ -847,6 +847,11 @@ person, **I** the inspection panel, **B** a pin
 desktop (Select + North toggles), and on a touch screen a finger on the left
 half steers, one on the right half looks, the **+ / −** buttons climb.
 
+During a flight, distant forest stays visible while individual trees,
+buildings and roads come into view. The transition follows the pieces
+that have actually loaded. Leave `far.blend` on for the smooth view.
+In first person the horn sits low so you can see the terrain ahead.
+
 The mouse looks around while its pointer is over the page, without a button;
 the pointer stays free and visible (the page asks for no Pointer Lock) and
 **Esc** opens the menu at once. Resting the pointer at the very edge of the
