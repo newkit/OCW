@@ -141,6 +141,9 @@ pub struct WorkshopView {
     /// What the keys, the pad or the pointer are on there, and whether it
     /// is ringed (not for a finger).
     pub page_focus: Option<(crate::workshop_page::Target, bool)>,
+    /// The temporary look and the action that would keep or try it.
+    /// Kept separate so moving the marker never rebuilds the panel.
+    pub page_preview: Option<String>,
     /// The status strip (power, speed, trainer) and the balance.
     pub status: String,
     pub hearts: String,
@@ -197,6 +200,7 @@ impl Default for WorkshopView {
             parts: Vec::new(),
             page: None,
             page_focus: None,
+            page_preview: None,
             status: String::new(),
             hearts: String::new(),
             caption: None,
@@ -438,6 +442,7 @@ impl Plugin for WorkshopPlugin {
                 (
                     open_close,
                     sync_bikes,
+                    prepare_rider,
                     sync_rider,
                     cycle_lens,
                     sync_helmet_hook,
@@ -1269,6 +1274,11 @@ fn sync_bikes(
     let root = scene.root.expect("open");
     scene.bikes.resize(view.bikes.len(), None);
     scene.close_shown.resize(view.bikes.len(), false);
+    // The saddle, cranks and wheel on the stand were posed for the
+    // rider. Restore them here when stepping off, before the next
+    // rider is placed. Removing the bike later leaves one frame empty.
+    let restore_stand = scene.rider.as_ref().is_some_and(|r| r.key.on_stand)
+        && !view.rider.as_ref().is_some_and(|r| r.on_stand);
     for (i, b) in view.bikes.iter().enumerate() {
         let built = models.get(b.profile, &b.variants);
         let mut key_variants = b.variants.clone();
@@ -1282,7 +1292,8 @@ fn sync_bikes(
         let close = i == view.stand;
         let current = scene.bikes[i].as_ref();
         let fresh = current.is_none_or(|(k, p, _, _)| *k != key || *p != paint)
-            || scene.close_shown[i] != close;
+            || scene.close_shown[i] != close
+            || (close && restore_stand);
         if fresh {
             if let Some((_, _, e, _)) = scene.bikes[i].take() {
                 commands.entity(e).despawn();
@@ -2249,18 +2260,16 @@ fn cycle_lens(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
-fn sync_rider(
+/// Replace the model before posing it. The chain flushes the spawn
+/// commands between the two systems. A query in the spawning system
+/// cannot see the new root or bones until the following frame.
+fn prepare_rider(
     mut commands: Commands,
-    time: Res<Time>,
     view: Res<WorkshopView>,
     models: Res<BikeModels>,
     mut scene: ResMut<Scene>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GearMaterial>>,
-    mut transforms: Query<&mut Transform>,
-    mut visibility: Query<&mut Visibility>,
-    blinks: Option<Res<crate::riders::BlinkControl>>,
 ) {
     if !view.open || scene.root.is_none() {
         return;
@@ -2278,39 +2287,27 @@ fn sync_rider(
     {
         scene.rider = None;
     }
-    let Some(show) = view.rider.clone() else {
+    let Some(show) = view.rider.as_ref() else {
         if let Some(r) = scene.rider.take() {
             commands.entity(r.root).try_despawn();
-            // The stand bike back without the rider's saddle and cranks.
-            if r.key.on_stand
-                && let Some(b) = scene.bikes.get_mut(view.stand)
-                && let Some((_, _, e, _)) = b.take()
-            {
-                commands.entity(e).despawn();
-            }
         }
         return;
     };
-    let layout = ocw_assets::workshop::layout(view.bikes.len());
-    let stand_bike = view
-        .bikes
-        .get(view.stand)
-        .map(|b| models.get(b.profile, &b.variants));
     let fresh = scene.rider.as_ref().is_none_or(|r| {
-        r.key.look != show.look || r.key.kit != show.kit || r.key.on_stand != show.on_stand
+        r.key.look != show.look
+            || r.key.kit != show.kit
+            || r.key.name != show.name
+            || r.key.on_stand != show.on_stand
     });
     if fresh {
-        let was_on_stand = scene.rider.as_ref().is_some_and(|r| r.key.on_stand);
         if let Some(r) = scene.rider.take() {
             commands.entity(r.root).try_despawn();
         }
-        if was_on_stand != show.on_stand
-            && let Some(b) = scene.bikes.get_mut(view.stand)
-            && let Some((_, _, e, _)) = b.take()
-        {
-            // Respawned by `sync_bikes`: the saddle and cranks as built.
-            commands.entity(e).despawn();
-        }
+        let layout = ocw_assets::workshop::layout(view.bikes.len());
+        let stand_bike = view
+            .bikes
+            .get(view.stand)
+            .map(|b| models.get(b.profile, &b.variants));
         let rig = ocw_assets::shipped::rider_rig();
         let c = show.look.character.validated();
         let bike_rig = stand_bike
@@ -2347,13 +2344,24 @@ fn sync_rider(
             parent: None,
         });
     }
-    let root_entity = scene.root.expect("open");
-    let stand = scene
-        .bikes
-        .get(view.stand)
-        .and_then(|b| b.as_ref())
-        .map(|(_, _, e, nodes)| (*e, nodes.clone()));
-    let Some(r) = scene.rider.as_mut() else {
+}
+
+#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
+fn sync_rider(
+    mut commands: Commands,
+    time: Res<Time>,
+    view: Res<WorkshopView>,
+    models: Res<BikeModels>,
+    mut scene: ResMut<Scene>,
+    mut transforms: Query<&mut Transform>,
+    mut visibility: Query<&mut Visibility>,
+    blinks: Option<Res<crate::riders::BlinkControl>>,
+) {
+    let (Some(root_entity), Some(show)) = (scene.root.filter(|_| view.open), &view.rider) else {
+        return;
+    };
+    let Scene { rider, bikes, .. } = &mut *scene;
+    let Some(r) = rider.as_mut() else {
         return;
     };
     r.key.yaw = show.yaw;
@@ -2366,6 +2374,7 @@ fn sync_rider(
             r.parent = Some(root_entity);
         }
         if let Ok(mut t) = transforms.get_mut(r.root) {
+            let layout = ocw_assets::workshop::layout(view.bikes.len());
             *t = standing_rider_root(&layout, r.body.scale, show.yaw);
         }
         // Standing at ease (spec 4C): the idle animation, not the rest
@@ -2417,10 +2426,14 @@ fn sync_rider(
         return;
     }
     // On the stand bike: in its frame, pedalling slowly (spec 4C).
-    let Some((bike_e, bike_nodes)) = stand else {
+    let Some((_, _, bike_e, bike_nodes)) = bikes.get(view.stand).and_then(|b| b.as_ref()) else {
         return;
     };
-    let Some(built) = stand_bike else { return };
+    let bike_e = *bike_e;
+    let Some(bike) = view.bikes.get(view.stand) else {
+        return;
+    };
+    let built = models.get(bike.profile, &bike.variants);
     if r.parent != Some(bike_e) {
         commands.entity(r.root).insert(ChildOf(bike_e));
         r.parent = Some(bike_e);
@@ -2699,6 +2712,78 @@ const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a preview the new root used to spend one frame at the origin.
+    /// Check the *first* update of the actual hierarchy, including the
+    /// return from trying a kit on the stand bike.
+    #[test]
+    fn every_preview_is_in_place_on_its_first_frame() {
+        let mut app = App::new();
+        let room = app.world_mut().spawn_empty().id();
+        let show = RiderShow {
+            look: Default::default(),
+            kit: Vec::new(),
+            name: "Rider".into(),
+            on_stand: false,
+            yaw: 0.21,
+            lens_cycle: false,
+        };
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<GearMaterial>>()
+            .init_resource::<BikeModels>()
+            .insert_resource(Scene {
+                root: Some(room),
+                ..default()
+            })
+            .insert_resource(WorkshopView {
+                open: true,
+                bikes: vec![BikeView {
+                    profile: ProfileId::Road,
+                    variants: Vec::new(),
+                    paint: None,
+                    card: Vec::new(),
+                }],
+                rider: Some(show),
+                ..default()
+            })
+            .add_systems(Update, (sync_bikes, prepare_rider, sync_rider).chain());
+
+        for (face, on_stand) in [(0, false), (1, false), (1, true), (2, true), (2, false)] {
+            {
+                let mut view = app.world_mut().resource_mut::<WorkshopView>();
+                let show = view.rider.as_mut().unwrap();
+                show.look.character.face = face;
+                show.on_stand = on_stand;
+            }
+            app.update();
+            let w = app.world();
+            let scene = w.resource::<Scene>();
+            let stand = scene.bikes[0].as_ref().expect("bike is visible").2;
+            let rider = scene.rider.as_ref().unwrap();
+            let root = w.get::<Transform>(rider.root).unwrap();
+            let parent = w.get::<ChildOf>(rider.root).unwrap().parent();
+            let model = ocw_assets::shipped::rider_model();
+            let pelvis = rider.nodes[model.node(ocw_assets::pose::nodes::PELVIS).unwrap()];
+            let hip = w.get::<Transform>(pelvis).unwrap();
+            if on_stand {
+                assert_eq!(parent, stand);
+                let pose = ocw_assets::pose::pose(
+                    &rider.body.rider,
+                    &rider.body.bike,
+                    &rider.body.fit,
+                    &ocw_assets::pose::PoseParams::default(),
+                );
+                assert_eq!(hip.translation, pose.pelvis.0 / rider.body.scale);
+            } else {
+                assert_eq!(parent, room);
+                let layout = ocw_assets::workshop::layout(1);
+                assert_eq!(*root, standing_rider_root(&layout, rider.body.scale, 0.21));
+                let pose = standing_pose(&rider.key.look.character, 0.0);
+                assert_eq!(hip.rotation, pose.pelvis.1);
+            }
+        }
+    }
 
     /// The loading strip has the keys (spec 3.2.8): the room's ring is not
     /// shown under it. A bar without words is not shown either (a rider

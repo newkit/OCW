@@ -1673,10 +1673,12 @@ real list price (generic parts, no brands: `assets/parts.toml`).
 The **panel** (spec §14 Phase 4, 4T) has three tabs – *Bike*, *Clothes*,
 *Rider* –, each with a short list, *Go Ride!* at its end, and one page per
 thing with small pictures, colour squares and values (`workshop.page wheels`,
-`workshop.page jersey --choose jersey.aero.upper`). What the pointer or the
-marker is on shows on the bike or rider and changes nothing. A press puts on
-what is yours or free; a part with a price is **tried on**, and the box below
-says what it changes against the one that is on ("400 g lighter · 0.4 %
+`workshop.page jersey --choose jersey.aero.upper`). A **gold tick** marks what you
+have on. Pause the pointer over a choice or use the arrow keys to preview
+it. The label by the model says what the next press will do. You can also
+click or tap directly. A press fits a free item or one you own. A turquoise
+card marks a part you are **trying on**. The box below compares it with
+the one you have fitted ("400 g lighter · 0.4 %
 faster uphill") with one button: "Buy and fit · 600 ♥", "415 ♥ short", or
 "Move it here" for a part of another bike. **Undo** after a purchase gives
 the hearts and the replaced parts back (`workshop.undo`); with an account a

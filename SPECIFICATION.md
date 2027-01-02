@@ -6,6 +6,7 @@ Project Description and Technical Architecture
 Version 13.52 – January 2027
 | Version | Change |
 |---|---|
+| next | **A steadier workshop preview and clearer choices** (4T). A tick marks the fitted item. The preview names the next action. Mouse sweeps skip intermediate choices, a press takes effect at once and square windows keep the rider in view. |
 | 13.52 | **Wild mode suspends the route** (2.2.1, 2.3.1, 3.2.1, 5.2.1, 6.1, 13A). The rider steers freely with a map and a position. Guidance and course exchange resume on leaving Wild. Races, time trials and group rides require the host to opt in before anyone can use Wild. |
 | 13.51 | **Keep workshop answers separate from earlier Phase 4 decisions** (4T, 11.2, dashboard 1.35.2). The eleven new questions continue at Q43 through Q53. Lint reports both lines of a repeated ID. The dashboard hides answers for that ID while it is ambiguous and rejects replies to ambiguous or already decided questions. |
 | 13.50 | **Paved tracks keep their surface between the wheel ruts.** The road shader in both apps draws a grass strip only on gravel and dirt tracks (4.6 *Track surfaces*). This clears the green band across the asphalt on Guschgerstrasse in Liechtenstein. The wheel ruts and the ride stay the same. |
@@ -10411,12 +10412,20 @@ Asked by the user 2026-12-13 ("we also need female characters"). **What the user
 | Bikes and spare frames | The whole bike or just the frame |
 | Helmet, glasses and beard | Head in profile, eyes, or mouth and chin |
 | Hair | From the side or from behind for styles such as braids, buns and tails |
+| Face shapes | A front view at the same scale for each face. Crop the empty space on either side |
+| Body type and shape | Both shoulders to the hips, with room for the widest build |
 | Jersey and design | Collar to thighs with both sleeves or a close view of the chest |
 | Gloves, shorts, socks and shoes | Hand, waist to calves, shins or feet |
 
 - The 11-speed road set has bright cranks, the mechanical 12-speed grey ones, the electronic race set dark chainrings and the top gravel set carbon cranks. Their pictures and the bike use the same materials. Part IDs, prices, weights, compatibility and stored selections stay the same.
 - While a picture loads, three dots sit on its background. Visible choices load from the top left, one new picture per frame. Leaving a page drops its waiting requests. A finished picture fades in over 0.12 s. Returning to one still in memory shows it at once. Phones and WebGL 2 keep up to 48 previews (7.4 MB of RGBA pixels). Other devices keep up to 160.
 - On a phone in portrait the rider fills the space above *Name, height, weight*. In *Room* the names fit over the bikes. The ride preview and *Go Ride!* sit over free floor, the stand marker above the top tube, *Back* and the hearts clear of the wall sign. A lost reply says "No answer from your account. Retry in this session."
+
+**Recognising and making a choice.** A gold tick marks the fitted card or colour, including free items. The focus ring can move independently. A preview by the model names the highlighted choice and shows what a press would do with the current input device. A turquoise card identifies a part being tried on. The preview stays outside the scrolling layout, so it leaves the next hit target in place.
+
+- Show the new rider at the mirror or on the bike in the first frame of a change, including when switching between the two views.
+- Show a mouse preview once the pointer has stayed over a choice for 140 ms. Cancel it on a drag, page change, menu or change of input. A press goes straight to the choice under the pointer. Touch never needs a hover. The purchase and account rules are unchanged.
+- When the two columns would take over 60% of the width, show one panel at a time. Keep it beside the model in landscape or a square window, below it in portrait. Use the same dimensions for layout, the mirror camera and pointer handling.
 
 **Next stage:** 6 VR.
 

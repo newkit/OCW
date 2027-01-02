@@ -21,7 +21,7 @@ use ocw_render::workshop_page::{
 
 use super::camera::{MOVE_S, Shot, TURN_S, View};
 use super::designer::{DesignPage, Field};
-use super::input::Act;
+use super::input::{Act, ActiveInput};
 use super::model::{Ctx, Out, Workshop};
 use super::order::{
     self, Choice, Does, Fold, Group, GroupId, Here, How, Page, Press, RowId, Status, Tab, Tone,
@@ -530,8 +530,50 @@ impl Workshop {
 
     // --- What shows ------------------------------------------------------
 
+    /// Resolve both the preview and the press against the open page.
+    /// The order can depend on the kit being tried on.
+    fn card_at(page: &Page, group: usize, at: usize) -> Option<&Choice> {
+        let id = page.row.groups(answers()).get(group)?.0;
+        page.groups.iter().find(|g| g.id == id)?.choices.get(at)
+    }
+
+    /// Say what a press would do, including in an offline workshop
+    /// where the highlighted part can only be tried.
+    fn preview_label(o: &Open, here: &Here, page: &Page, input: ActiveInput) -> Option<String> {
+        let preview = o.preview.as_ref()?;
+        if o.ask.is_some() || o.draft.is_some() || o.tried.as_ref() == Some(preview) {
+            return None;
+        }
+        let Target::Choice { group, at } = o.mark else {
+            return None;
+        };
+        let c = Self::card_at(page, group, at).filter(|c| &c.what == preview)?;
+        let verb = match order::press(here, c) {
+            Press::Nothing | Press::Page => return None,
+            Press::PutOn(_) => "select",
+            Press::Try => "try on",
+        };
+        let key = match input {
+            ActiveInput::Keyboard => "Enter",
+            ActiveInput::Gamepad => "A",
+            ActiveInput::Mouse => "Click",
+            ActiveInput::Touch => "Tap",
+        };
+        Some(format!("{}  ·  {key} to {verb}", c.name))
+    }
+
     /// The panel as it shows, all but the balance.
     pub fn panel_view(&self, ctx: &Ctx) -> Option<PageView> {
+        self.panel_with_preview(ctx, None).map(|(panel, _)| panel)
+    }
+
+    /// Use the same choices as the cards. Keep the label separate so
+    /// hovering does not rebuild or move the grid.
+    pub(super) fn panel_with_preview(
+        &self,
+        ctx: &Ctx,
+        input: Option<ActiveInput>,
+    ) -> Option<(PageView, Option<String>)> {
         let o = self.page.as_ref().filter(|_| !self.trying_on())?;
         let here = self.here(ctx, o.tried.as_ref(), o.full_build)?;
         let rows = order::rows(&here, o.tab);
@@ -542,7 +584,8 @@ impl Workshop {
             label: label.into(),
             look,
         };
-        Some(PageView {
+        let preview = input.and_then(|by| Self::preview_label(o, &here, page.as_ref()?, by));
+        let panel = PageView {
             tabs: (
                 Tab::ALL.map(|t| t.name().to_string()).into(),
                 Tab::ALL.iter().position(|t| *t == o.tab).unwrap_or(0),
@@ -573,7 +616,8 @@ impl Workshop {
                 .as_ref()
                 .map_or_else(Vec::new, |p| self.blocks(ctx, &here, o, p, upright)),
             buy: page.as_ref().and_then(|p| the_box(ctx, &here, o, p)),
-        })
+        };
+        Some((panel, preview))
     }
 
     fn blocks(&self, ctx: &Ctx, here: &Here, o: &Open, p: &Page, upright: bool) -> Vec<BlockView> {
@@ -1208,13 +1252,7 @@ impl Workshop {
         let Some(o) = &mut self.page else { return };
         let does = match t {
             Target::Choice { group, at } => {
-                let Some(c) = row
-                    .groups(answers())
-                    .get(group)
-                    .and_then(|(id, _)| page.groups.iter().find(|g| g.id == *id))
-                    .and_then(|g| g.choices.get(at))
-                    .cloned()
-                else {
+                let Some(c) = Self::card_at(&page, group, at).cloned() else {
                     return;
                 };
                 o.picked = Some(c.what.clone());
