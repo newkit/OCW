@@ -94,7 +94,10 @@ fn flight_land(p: vec2<f32>) -> f32 {
     let q = (p - grid.xy) * grid.w;
     let c = vec2<i32>(floor(q));
     let f = fract(q);
-    let side = select(vec2<i32>(-1), vec2<i32>(1), f > vec2<f32>(0.5));
+    // GLSL ES 3.00 has no integer vector mix for a component-wise
+    // select. Form the offset in float first. At the centre the edge
+    // weight is zero, so either neighbour gives the same result.
+    let side = vec2<i32>(2.0 * step(vec2<f32>(0.5), f) - 1.0);
     let d = min(f, 1.0 - f);
     let edge = vec2<f32>(1.0) - smoothstep(vec2<f32>(0.0), vec2<f32>(0.32), d);
     let own = flight_tile(c);
