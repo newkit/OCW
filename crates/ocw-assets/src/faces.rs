@@ -20,9 +20,9 @@
 //! Vertex colours (`COLOR_0`): on skin, eyes and lips a shade the paint
 //! colour is multiplied with (the lid's shadow on the eye, the pupil and
 //! the iris' dark rim, the line between the lips); on `hair` and
-//! `facial_hair` the hair's density (red and blue, 0 … 1) and in green
-//! the shade of the skin under it, which the hair thins into (v2; 1 on
-//! the brows).
+//! `facial_hair` red holds the density, green the shade of the skin
+//! beneath it, and the space above the density in blue the cheek's
+//! warmth (`hair_rgba`).
 //!
 //! **Face shapes** (4N Q35 (b)): five sets of forms – *Classic*, *Fine*,
 //! *Square*, *Round*, *Long* ([`CASTS`], the order of
@@ -354,10 +354,10 @@ fn forms(s: Vec3, cast: &Cast) -> Vec<Blob> {
     // The brow ridge and the cheekbones.
     let (fwd, high) = cast.brow;
     add(
-        [0.030, 0.027, -0.079 - fwd],
-        [0.022, high, 0.014],
+        [0.029, 0.027, -0.079 - fwd],
+        [0.017, high + 0.0025, 0.014],
         0.0,
-        0.008,
+        0.011,
         true,
     );
     add(
@@ -966,15 +966,20 @@ fn skin(f: &Face, s: &mut Shape) {
     );
     for (&p, n) in s.positions[first..].iter().zip(&mut s.normals[first..]) {
         let q = p - f.skull;
-        let forehead = smooth((q.y - 0.021) / 0.025);
-        let temple = smooth((q.x.abs() - 0.048) / 0.017) * smooth((q.y + 0.075) / 0.036);
-        // Down the sides, the last two columns approach the skull as
-        // the jaw narrows. Position alone would lose the blend there.
-        let side = smooth((q.x.abs() / (AXIS_Z - q.z).max(0.001) - 0.84) / 1.33);
-        let weight = forehead.max(temple).max(side);
-        let n0 = n.lerp(rider::skull_normal(q), weight).normalize_or(*n);
-        *n = orbital_normal(q, n0, 0.86);
+        *n = skin_normal(q, *n);
     }
+}
+
+// Use the same lighting at the bare edge of a beard and on the cheek.
+fn skin_normal(q: Vec3, n: Vec3) -> Vec3 {
+    let forehead = smooth((q.y - 0.021) / 0.025);
+    let temple = smooth((q.x.abs() - 0.048) / 0.017) * smooth((q.y + 0.075) / 0.036);
+    // Down the sides, the last two columns approach the skull as
+    // the jaw narrows. Position alone would lose the blend there.
+    let side = smooth((q.x.abs() / (AXIS_Z - q.z).max(0.001) - 0.84) / 1.33);
+    let weight = forehead.max(temple).max(side);
+    let n0 = n.lerp(rider::skull_normal(q), weight).normalize_or(n);
+    orbital_normal(q, n0, 0.86)
 }
 
 /// Broad planes instead of a uniform tint. The colour multiplies the
@@ -1026,8 +1031,14 @@ fn skin_shade(f: &Face, p: Vec3) -> f32 {
 
 /// The vertex colour of facial hair: its density and the shade of the
 /// skin under it.
-fn hair_rgba(dense: f32, shade: f32) -> [f32; 4] {
-    [dense, shade, dense, 1.0]
+fn hair_rgba(f: &Face, p: Vec3, dense: f32) -> [f32; 4] {
+    // Match the cheek where the hair thins. The skin stores
+    // (shade, shade - blush, shade - 0.87 * blush). Use the spare
+    // range above the density in blue. The old format (blue equal
+    // to red) still gives an untinted shade in gear.wesl.
+    let [shade, green, _, _] = skin_colour(f, p);
+    let blush = shade - green;
+    [dense, shade, dense + (1.0 - dense) * blush, 1.0]
 }
 
 /// A point of an eye's surface: `px` towards the temple and `py` up from
@@ -1402,24 +1413,23 @@ fn brows(f: &Face, s: &mut Shape) {
     for side in [-1.0f32, 1.0] {
         grid(
             s,
-            (8, 3),
+            (6, 3),
             |m, k| {
-                let t = m as f32 / 7.0;
-                let x = side * (0.0105 + 0.041 * t);
+                // Turn with the temple at the columns of the actual
+                // face mesh, even between the two ends of the slider.
+                let a = COLUMNS[2 + m];
+                let t = (a - COLUMNS[2]) / (COLUMNS[7] - COLUMNS[2]);
                 let arch =
                     at::BROW_Y + 0.0045 * f.m.brow_arch * (PI * t.powf(0.8)).sin() - 0.0035 * t;
                 let half = (0.0038 - 0.0025 * t) * f.m.brow_thick;
                 let (y, lift, dense) = match k {
                     0 => (arch + half, 0.0002, 0.12),
-                    1 => (arch, 0.0010 * f.m.brow_thick, 1.0),
+                    1 => (arch, 0.0011 * f.m.brow_thick, 1.0),
                     _ => (arch - half, 0.0002, 0.22),
                 };
-                let (p, d) = f.on(x, y);
+                let (p, d) = f.surface(side * a.to_radians(), y);
                 let ends = smooth(t / 0.12) * smooth((1.0 - t) / 0.2);
-                (
-                    p + d * lift,
-                    hair_rgba(dense * (0.35 + 0.65 * ends), skin_shade(f, p)),
-                )
+                (p + d * lift, hair_rgba(f, p, dense * (0.35 + 0.65 * ends)))
             },
             |_, _| Vec3::NEG_Z,
             |_, _| true,
@@ -1861,7 +1871,7 @@ fn beard(f: &Face, (grow, hangs): (Growth, bool), cells: &Face) -> Parts {
                     pos = mine + (male - flat);
                 }
             }
-            (pos, hair_rgba(dense, skin_shade(f, at)))
+            (pos, hair_rgba(f, at, dense))
         },
         |i, j| f.vertex(i, j).1,
         |i, j| {
@@ -1870,6 +1880,16 @@ fn beard(f: &Face, (grow, hangs): (Growth, bool), cells: &Face) -> Parts {
                 .any(|(di, dj)| near(i + di, j + dj))
         },
     );
+    let shell = p.slot("facial_hair");
+    for ((n, pos), c) in shell
+        .normals
+        .iter_mut()
+        .zip(&shell.positions)
+        .zip(&shell.colors)
+    {
+        let skin = skin_normal(*pos - f.skull, *n);
+        *n = skin.lerp(*n, smooth(c[0] * 2.0)).normalize_or(*n);
+    }
     p
 }
 
@@ -1919,7 +1939,7 @@ fn moustache(f: &Face, style: usize) -> Parts {
                 -0.0004
             };
             let (at, d) = f.on(x, y);
-            (at + d * lift, hair_rgba(dense, skin_shade(f, at)))
+            (at + d * lift, hair_rgba(f, at, dense))
         },
         |_, _| Vec3::NEG_Z,
         |_, _| true,
@@ -1945,7 +1965,7 @@ fn moustache(f: &Face, style: usize) -> Parts {
                     } else {
                         -0.0004
                     };
-                    (at + d * lift, hair_rgba(dense, skin_shade(f, at)))
+                    (at + d * lift, hair_rgba(f, at, dense))
                 },
                 |_, _| Vec3::NEG_Z,
                 |_, _| true,
@@ -2282,6 +2302,82 @@ mod tests {
     fn the_faces_skin_is_closed_onto_the_head() {
         for k in 0..2 * SHAPES {
             closed_onto_the_head(k);
+        }
+    }
+
+    #[test]
+    fn both_brows_follow_the_skin_throughout_the_morph() {
+        for k in 0..SHAPES {
+            let face = |female, slot| shape(&set_of_end(k, female).face, slot);
+            let line = |female| {
+                let s = face(female, "hair");
+                // The two feathered edges are fainter than the arch.
+                s.positions
+                    .iter()
+                    .zip(&s.colors)
+                    .filter(|(_, c)| c[0] >= 0.3)
+                    .map(|(&p, _)| p)
+                    .collect::<Vec<_>>()
+            };
+            let (a, b) = (line(false), line(true));
+            assert_eq!(a.len(), b.len());
+            assert!(a.len() >= 12);
+            for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let skin: Vec<_> = face(false, "skin")
+                    .tris()
+                    .zip(face(true, "skin").tris())
+                    .map(|(p, q)| [0, 1, 2].map(|i| p[i].lerp(q[i], t)))
+                    .collect();
+                let arch: Vec<_> = a.iter().zip(&b).map(|(p, q)| p.lerp(*q, t)).collect();
+                for pair in arch.windows(2) {
+                    if pair[0].x.signum() != pair[1].x.signum() {
+                        continue;
+                    }
+                    // Old arches cut through the face between vertices.
+                    for step in 0..=8 {
+                        let p = pair[0].lerp(pair[1], step as f32 / 8.0);
+                        let depth =
+                            ray_last_hit(Vec3::new(p.x, p.y, 0.0), Vec3::NEG_Z, &skin).unwrap();
+                        let lift = -p.z - depth;
+                        assert!(
+                            (0.00005..0.0025).contains(&lift),
+                            "face {k}, {t}, {p}, {lift}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_bare_edge_of_a_beard_matches_the_colour_of_the_cheek() {
+        for k in 0..2 * SHAPES {
+            let set = set_end(k);
+            let skin = shape(&set.face, "skin");
+            for beard in &set.beards {
+                let hair = shape(beard, "facial_hair");
+                let mut bare = 0;
+                for (p, c) in hair.positions.iter().zip(&hair.colors) {
+                    if c[0] != 0.0 {
+                        continue;
+                    }
+                    // A bare vertex is offset from the matching skin
+                    // vertex only by the thickness of the shell.
+                    let i = skin
+                        .positions
+                        .iter()
+                        .position(|v| v.distance(*p) < 0.00015)
+                        .unwrap();
+                    let [r, g, b, _] = skin.colors[i];
+                    let shaded = Vec3::splat(c[1]) - c[2] * Vec3::new(0.0, 1.0, 0.87);
+                    assert!(
+                        shaded.distance(Vec3::new(r, g, b)) < 0.0001,
+                        "face {k}, {p}"
+                    );
+                    bare += 1;
+                }
+                assert!(bare > 0);
+            }
         }
     }
 

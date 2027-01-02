@@ -1631,8 +1631,11 @@ fn fragment(
         } else {
             let strand = noise3(vec3<f32>(p.x * 900.0, p.y * 110.0, p.z * 900.0));
             let hair = mix(albedo, albedo * (0.72 + 0.56 * strand), close);
-            // (Green: the shade of the skin under the hair, v2.)
-            albedo = mix(look.first.rgb * vc.g, hair, cover);
+            // Match the shade and warmth of the underlying cheek. Older
+            // facial hair stored the same density in red and blue.
+            let blush = clamp((vc.b - vc.r) / max(1.0 - vc.r, 0.01), 0.0, vc.g);
+            let tint = vec3<f32>(vc.g) - blush * vec3<f32>(0.0, 1.0, 0.87);
+            albedo = mix(look.first.rgb * tint, hair, cover);
             rough = mix(0.65, rough, cover);
         }
     }
