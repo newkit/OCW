@@ -468,8 +468,10 @@ fn flight_bands(reach: f64) -> Vec4 {
 pub(crate) fn update_lod_blend(
     world: Option<Res<PackageWorld>>,
     view: Option<Res<crate::RideView>>,
-    radius: Option<Res<StreamRadius>>,
-    flight_max: Option<Res<crate::package::FlightRadiusMax>>,
+    (radius, flight_max): (
+        Option<Res<StreamRadius>>,
+        Option<Res<crate::package::FlightRadiusMax>>,
+    ),
     shown: Option<Res<ShownView>>,
     quality: Option<Res<crate::quality::RenderQuality>>,
     globals: Option<ResMut<crate::world_globals::WorldGlobals>>,

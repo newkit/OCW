@@ -4597,7 +4597,9 @@ mod tests {
         let textured = terrain_map(tile, cells, colours(), false);
         assert_eq!(flat.data.len(), textured.data.len());
         // The entire mip chain keeps the same daylight colour.
-        for (a, b) in flat.data.chunks_exact(4).zip(textured.data.chunks_exact(4)) {
+        let (pixels, rem) = flat.data.as_chunks::<4>();
+        assert!(rem.is_empty());
+        for (a, b) in pixels.iter().zip(textured.data.as_chunks::<4>().0) {
             assert_eq!(a[..3], b[..3]);
             assert_eq!(b[3], 255, "no crop survey");
         }
