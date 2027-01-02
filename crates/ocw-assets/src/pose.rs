@@ -1571,7 +1571,9 @@ pub fn idle_aged(rider: &RiderRig, t: f32, hunch: f32) -> Pose {
         let shin_w = segment_rotation(end - knee, hinge);
         thighs[s] = pelvis_rot.inverse() * thigh_w;
         shins[s] = thigh_w.inverse() * shin_w;
-        feet[s] = shin_w.inverse();
+        // Open the toes a few degrees without moving the ankles or
+        // tipping the soles off the floor.
+        feet[s] = shin_w.inverse() * Quat::from_rotation_y(-out.x * 0.11);
     }
     // Arms: hanging beside the body (a little away from the hips), a touch
     // forward, the elbows soft; they sway with the breath.
@@ -1581,13 +1583,17 @@ pub fn idle_aged(rider: &RiderRig, t: f32, hunch: f32) -> Pose {
     for s in 0..2 {
         let side = if s == 0 { -1.0 } else { 1.0 };
         let sway = wave(6.1, 1.3 + s as f32 * 2.1);
-        let abduct = 0.11 + 0.008 * breath;
+        let abduct = 0.119 + 0.008 * breath;
         let forward = 0.07 + 0.025 * sway;
         upper_arms[s] = Quat::from_rotation_z(side * abduct) * Quat::from_rotation_x(forward);
-        forearms[s] = Quat::from_rotation_x(0.26 + 0.03 * sway);
+        // Let the hands fall back towards the sides of the thighs.
+        forearms[s] =
+            Quat::from_rotation_z(-side * 0.12) * Quat::from_rotation_x(0.26 + 0.03 * sway);
         // The relaxed hands (bug 2026-11-17: loose hands standing): the
         // wrist a little flexed towards the palm, swinging with the arm.
-        hands[s] = idle_wrist(s, sway);
+        // Let the forearm turn in a little as it hangs, so the thumb
+        // points in towards the rider instead of straight ahead.
+        hands[s] = Quat::from_rotation_y(side * 0.42) * idle_wrist(s, sway);
     }
     // The head: looking about (two slow turns) and a little down.
     let yaw = 0.2 * wave(11.0, 0.4) + 0.07 * wave(3.7, 1.0);

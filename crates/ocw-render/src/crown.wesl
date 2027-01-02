@@ -37,6 +37,50 @@ fn is_crown(layer: u32) -> bool {
     return layer >= LEAF && layer <= PALM;
 }
 
+// Excess of linear green over both other channels. Brown leaves
+// and pale blossom stay below the low end in both levels of detail.
+const GREEN_MIN: f32 = 0.008;
+const GREEN_FULL: f32 = 0.075;
+// The projected layer is 16 units wide in bark::decode. Store height
+// in metres in its first 12 units, leaving room before the next layer.
+const HEIGHT_UNIT: f32 = 8.0;
+const HEIGHT_LIMIT: f32 = 12.0;
+
+// Light in green foliage. Both crown meshes use the same metre frame
+// and the same vertex calculation. A stand varies slowly in temperature,
+// even where the geometry and the leaf pattern have changed resolution.
+// The coating of snow and the wet sheen are applied later.
+fn foliage(c: vec3<f32>, n: vec3<f32>, p: vec2<f32>, sun: vec2<f32>, leaf: bool) -> vec3<f32> {
+    let green = smoothstep(GREEN_MIN, GREEN_FULL, c.g - max(c.r, c.b));
+    let up = smoothstep(-0.55, 0.78, n.y);
+    // Two broad, overlapping bands of trees, fixed to the landscape.
+    let site = 0.5 * sin(dot(p, vec2<f32>(0.041, 0.027)))
+        + 0.5 * sin(dot(p, vec2<f32>(0.016, -0.082)));
+    // A dense crown shades its own underside. A little light passes
+    // through the upper layer of broad leaves on the side away from the sun.
+    let open = mix(0.66, 1.0, up);
+    let glow = select(0.0, 0.14, leaf) * up * max(-dot(n.xz, sun), 0.0);
+    let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let light = smoothstep(0.045, 0.24, c.g);
+    let soft = mix(c, vec3<f32>(luma), 0.11 + 0.13 * light);
+    let pigment = vec3<f32>(1.0 + 0.15 * site + glow, 0.94 + 0.04 * site + glow, 1.0 - 0.11 * site);
+    let shade = open * (1.0 - 0.29 * light);
+    return mix(c, soft * pigment * shade, green);
+}
+
+// Broad sprays remain visible beyond the range of individual needles.
+// Offset their height by the position of the branches. A sloping view
+// can fit several tiers into a pixel, so fade to their mean before then.
+// The phase uses unswayed metres and height above the tree's own foot.
+fn boughs(p: vec2<f32>, height: f32, footprint: f32) -> f32 {
+    let contrast = 1.0 - smoothstep(0.35, 1.4, footprint);
+    let wave = dot(p, vec2<f32>(0.53, 0.72));
+    let offset = sin(wave + height * 0.35) + 0.6 * sin(dot(p, vec2<f32>(1.31, -0.75)));
+    let phase = height * 2.45 + offset;
+    let tier = sin(phase) + 0.30 * sin(phase * 2.0);
+    return 1.0 + 0.25 * contrast * tier;
+}
+
 // Three uneven numbers (−1 … 1) that change over 0.2 – 0.7 m.
 fn stray(p: vec3<f32>) -> vec3<f32> {
     let a = sin(dot(p, vec3<f32>(7.1, 3.3, -5.2)) + 1.3 * sin(dot(p, vec3<f32>(-3.9, 8.3, 2.7))));

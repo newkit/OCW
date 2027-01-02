@@ -84,6 +84,18 @@ def draw_frames(page, count, timeout):
     page.wait_for_function("n => window.ocwFrames >= n", arg=target, timeout=timeout * 1000)
 
 
+def close_phone_context(context):
+    """Stop the stream, then let outstanding map reads finish before closing their request client."""
+    try:
+        # Keep interception in place until the pages stop issuing requests.
+        # A late context.request.get error can otherwise fail the next case.
+        for page in context.pages:
+            page.close()
+        context.unroute_all(behavior="wait")
+    finally:
+        context.close()
+
+
 def route_maps(context, page, site):
     """Serve the browser's normal catalogue from the test files too."""
     def intercept(route):

@@ -162,6 +162,104 @@ impl GroundMask {
     }
 }
 
+/// The same grid as GroundMask. Each byte describes how far a newly
+/// arrived tile has faded in. The GPU interpolates near missing neighbours,
+/// so a tree group straddling a boundary shares one continuous weight.
+const SITES: usize = (GROUND_TILES * GROUND_TILES) as usize;
+pub(crate) const FLIGHT_WORDS: usize = SITES.div_ceil(16);
+const ARRIVAL_SECONDS: f32 = 0.65;
+// Keep in step with the interpolation in world_globals.wesl.
+const FLIGHT_EDGE: f32 = 0.32;
+
+pub(crate) struct FlightTiles {
+    previous: GroundMask,
+    age: [f32; SITES],
+}
+
+impl Default for FlightTiles {
+    fn default() -> Self {
+        Self {
+            previous: GroundMask::default(),
+            age: [0.0; SITES],
+        }
+    }
+}
+
+impl FlightTiles {
+    /// The shader reads the tile and, along its edges, the neighbouring
+    /// tiles. Once all nine are solid the usual inner cut can hide L1.
+    pub(crate) fn needs_backing(&self, rect: [f64; 4]) -> bool {
+        let grid = self.previous;
+        if grid.size <= 0.0 {
+            return false;
+        }
+        let [x, z] = [0, 1].map(|i| {
+            let mid = 0.5 * (rect[i] + rect[i + 2]);
+            ((mid - grid.origin[i]) / grid.size).floor() as i32
+        });
+        (z - 1..=z + 1).any(|k| {
+            (x - 1..=x + 1).any(|j| GroundMask::index([j, k]).is_none_or(|i| self.age[i] < 1.0))
+        })
+    }
+
+    /// Keep a tile's progress when crossing a grid line. A new lattice
+    /// starts with whatever is already visible (entering the flight).
+    pub(crate) fn update(
+        &mut self,
+        globals: &mut crate::world_globals::WorldGlobals,
+        mask: GroundMask,
+        dt: f32,
+    ) {
+        let mut grid = mask.uniform().0;
+        let mut bytes = [UVec4::ZERO; FLIGHT_WORDS];
+        let mut next = [0.0; SITES];
+        if mask.size > 0.0 {
+            let shift = [0, 1].map(|i| (mask.origin[i] - self.previous.origin[i]) / mask.size);
+            let aligned = self.previous.size == mask.size
+                && shift.iter().all(|d| {
+                    d.abs() < f64::from(GROUND_TILES) && (d - d.round()).abs() * mask.size < 1.0
+                });
+            let [dx, dz] = shift.map(|v| v.round() as i32);
+            for (i, age) in next.iter_mut().enumerate() {
+                if mask.bits[i / 32] & (1 << (i % 32)) == 0 {
+                    continue;
+                }
+                let n = i as i32;
+                *age = if aligned {
+                    let old = GroundMask::index([n % GROUND_TILES + dx, n / GROUND_TILES + dz]);
+                    let before = old.map_or(0.0, |n| self.age[n]);
+                    (before + dt.clamp(0.0, 0.1) / ARRIVAL_SECONDS).min(1.0)
+                } else {
+                    1.0
+                };
+                let a = *age;
+                let byte = (a * a * (3.0 - 2.0 * a) * 255.0).round() as u32;
+                bytes[i / 16][i / 4 % 4] |= byte << (8 * (i % 4));
+            }
+            // Keep the square around the camera's tile on which all
+            // four samples of the shader are necessarily 1. The outside
+            // of the array counts as missing, and a neighbour contributes
+            // over 0.32 of a tile. Reserve a little extra at that edge.
+            let half = GROUND_TILES / 2;
+            let mut first_gap = half + 1;
+            for (i, &weight) in next.iter().enumerate() {
+                if weight < 1.0 {
+                    let i = i as i32;
+                    let x = (i % GROUND_TILES - half).abs();
+                    let z = (i / GROUND_TILES - half).abs();
+                    first_gap = first_gap.min(x.max(z));
+                }
+            }
+            grid.z = 1.0 / grid.z;
+            grid.w = (first_gap as f32 - (0.5 + FLIGHT_EDGE + 0.01)).max(0.0);
+        }
+        self.previous = mask;
+        self.age = next;
+        globals.flight_grid = grid;
+        globals.flight_tiles = bytes;
+    }
+}
+
 /// A band as the shaders take it (off: below 0).
 fn band(on: bool, end: f64) -> Vec2 {
     if on && end > 0.0 {
@@ -173,6 +271,16 @@ fn band(on: bool, end: f64) -> Vec2 {
 }
 
 impl LodBlend {
+    /// In flight the height and therefore the level-0 reach change
+    /// nearly every frame. All affected surfaces read the exact band
+    /// from WorldGlobals, so only the on/off bits need to be local.
+    fn materials(mut self, flying: bool) -> Self {
+        if flying {
+            self.reach.level0_m = LEVEL0_M;
+        }
+        self
+    }
+
     /// Whether L3 is drawn (the render distance reaches beyond L2).
     pub fn l3_on(&self) -> bool {
         self.reach.l3_m > 0.0
@@ -216,7 +324,10 @@ impl LodBlend {
     fn set_look(&self, look: &mut crate::far_terrain::FarLook, v: FarVariant) {
         let (lod, out) = self.far_lod(v);
         look.lod = lod;
-        look.lod_out = Vec4::new(out.x, out.y, 0.0, 0.0);
+        let ground = v.inner && !self.off;
+        let arrival = ground && v.kind == FarKind::L1;
+        let shared = arrival || (ground && v.kind == FarKind::Package);
+        look.lod_out = Vec4::new(out.x, out.y, f32::from(arrival), f32::from(shared));
         let ground = if v.ground && !self.off {
             self.ground
         } else {
@@ -289,6 +400,7 @@ impl FarVariants {
         self.map
             .entry(v)
             .or_insert_with(|| {
+                self.synced = None;
                 let mut m = far_material();
                 blend.set_look(&mut m.extension.look, v);
                 assets.add(m)
@@ -336,15 +448,50 @@ pub fn level0_reach(radius: i32, tile_m: f64) -> f64 {
     (f64::from(radius.max(1)) * tile_m - 0.1 * tile_m).max(300.0)
 }
 
+/// The streamer grows in whole rows. Admit a new row over the *next*
+/// height interval, so ascent and descent cross the same boundary. Never
+/// count on a row outside the actual (quality-capped) ring.
+fn flight_reach(height_m: f64, radius: i32, tile_m: f64) -> f64 {
+    let extra = (height_m / crate::flight_world::RADIUS_PER_HEIGHT_M - 1.0).max(0.0);
+    let base = level0_reach(crate::package::STREAM_RADIUS, tile_m);
+    (base + extra * tile_m).min(level0_reach(radius, tile_m))
+}
+
+/// Share the same range between the close land cover, crowns and houses.
+/// The ordinary riding view and hard-switch comparison are unaffected.
+fn flight_detail(height_m: f64, reach: f64, trees: Option<f32>) -> Vec4 {
+    let t = ((crate::flight_world::DETAIL_CEILING_M - height_m) / 450.0).clamp(0.0, 1.0);
+    Vec4::new(
+        reach as f32,
+        (t * t * (3.0 - 2.0 * t)) as f32,
+        trees.unwrap_or(1.0e7).max(1.0),
+        height_m.max(0.0) as f32,
+    )
+}
+
+fn flight_bands(reach: f64) -> Vec4 {
+    let (a, b) = Reach::band(reach);
+    Vec4::new(
+        a as f32,
+        b as f32,
+        (0.57 * reach) as f32,
+        (0.87 * reach) as f32,
+    )
+}
+
 /// Works out [`LodBlend`] for this frame: the render distance the fog
 /// shows and the ring around the focus (riding: the render distance's
 /// ring; flying: wider with the height).
 pub(crate) fn update_lod_blend(
     world: Option<Res<PackageWorld>>,
     view: Option<Res<crate::RideView>>,
-    radius: Option<Res<StreamRadius>>,
-    flight_max: Option<Res<crate::package::FlightRadiusMax>>,
+    (radius, flight_max): (
+        Option<Res<StreamRadius>>,
+        Option<Res<crate::package::FlightRadiusMax>>,
+    ),
     shown: Option<Res<ShownView>>,
+    quality: Option<Res<crate::quality::RenderQuality>>,
+    globals: Option<ResMut<crate::world_globals::WorldGlobals>>,
     mut blend: ResMut<LodBlend>,
 ) {
     let tile_m = world
@@ -364,7 +511,14 @@ pub(crate) fn update_lod_blend(
             .cap(&mut focus, riding);
         Some(focus.radius)
     });
-    let level0 = ring.map_or(LEVEL0_M, |r| level0_reach(r, tile_m));
+    let flight = view
+        .as_deref()
+        .and_then(|v| v.flight.as_ref())
+        .filter(|_| !blend.off);
+    let level0 = ring.map_or(LEVEL0_M, |r| match flight {
+        Some(f) => flight_reach(f.height_m, r, tile_m),
+        None => level0_reach(r, tile_m),
+    });
     let view_m = shown.as_deref().and_then(|s| s.view_m).map(f64::from);
     let mut reach = Reach::new(view_m, level0);
     if let Some(l1) = blend.l1_override_m {
@@ -374,7 +528,22 @@ pub(crate) fn update_lod_blend(
             reach.l3_m = reach.l3_m.max(reach.l2_m / 0.85 + 500.0);
         }
     }
-    let reach = reach.rounded(50.0);
+    let mut reach = reach.rounded(50.0);
+    if let Some(mut globals) = globals {
+        if flight.is_some() {
+            // The common band follows height smoothly. Keep rounding the
+            // other levels as the visibility and weather ease.
+            reach.level0_m = level0;
+        }
+        let detail = flight.map_or(Vec4::ZERO, |f| {
+            flight_detail(f.height_m, level0, quality.and_then(|q| q.0.tree_view_m))
+        });
+        let bands = flight.map_or(Vec4::ZERO, |_| flight_bands(level0));
+        if globals.flight != detail || globals.flight_bands != bands {
+            globals.flight = detail;
+            globals.flight_bands = bands;
+        }
+    }
     if blend.reach != reach {
         blend.reach = reach;
     }
@@ -383,17 +552,24 @@ pub(crate) fn update_lod_blend(
 /// Keeps the far material variants' uniforms with [`LodBlend`].
 pub(crate) fn sync_far_variants(
     blend: Res<LodBlend>,
+    globals: Option<Res<crate::world_globals::WorldGlobals>>,
     mut variants: ResMut<FarVariants>,
     assets: Option<ResMut<Assets<FarMaterial>>>,
 ) {
     let Some(mut assets) = assets else { return };
-    if variants.synced == Some(*blend) {
+    let blend = blend.materials(globals.is_some_and(|g| g.flight.x > 0.0));
+    if variants.synced == Some(blend) {
         return;
     }
-    variants.synced = Some(*blend);
+    variants.synced = Some(blend);
     for (v, h) in &variants.map {
-        if let Some(mut m) = assets.get_mut(h) {
-            blend.set_look(&mut m.extension.look, *v);
+        let Some(m) = assets.get(h) else { continue };
+        let mut target = m.extension.look;
+        blend.set_look(&mut target, *v);
+        if m.extension.look != target
+            && let Some(mut m) = assets.get_mut(h)
+        {
+            m.extension.look = target;
         }
     }
 }
@@ -402,11 +578,13 @@ pub(crate) fn sync_far_variants(
 /// fade out where a far level is under it).
 pub(crate) fn sync_terrain_lod(
     blend: Res<LodBlend>,
+    globals: Option<Res<crate::world_globals::WorldGlobals>>,
     streamer: Res<TileStreamer>,
     coarse: Res<CoarseUnder>,
     assets: Option<ResMut<Assets<TerrainMaterial>>>,
 ) {
     let Some(mut assets) = assets else { return };
+    let blend = blend.materials(globals.is_some_and(|g| g.flight.x > 0.0));
     // (A replaced tile's old terrain too while it is still drawn.)
     let old = streamer
         .swaps
@@ -492,6 +670,146 @@ pub(crate) fn plugin(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_flight_interior_keeps_the_entire_blend_around_each_missing_tile() {
+        let shader = include_str!("world_globals.wesl");
+        assert!(shader.contains(&format!("const FLIGHT_WIDTH: i32 = {GROUND_TILES};")));
+        assert!(shader.contains(&format!("const FLIGHT_EDGE: f32 = {FLIGHT_EDGE};")));
+
+        let half = GROUND_TILES / 2;
+        let points = (-half..=half).flat_map(|z| {
+            (-half..=half).map(move |x| [1000.0 * f64::from(x), 1000.0 * f64::from(z)])
+        });
+        let full = GroundMask::new(points, 1000.0, [500.0; 2]);
+        let mut g = crate::world_globals::WorldGlobals::default();
+        for n in 0..SITES {
+            let mut gap = full;
+            gap.bits[n / 32] &= !(1 << (n % 32));
+            let x = (n as i32 % GROUND_TILES - half).abs();
+            let z = (n as i32 / GROUND_TILES - half).abs();
+            let distance = x.max(z) as f32;
+            let mut tiles = FlightTiles::default();
+            tiles.update(&mut g, gap, 0.1);
+            let safe = g.flight_grid.w;
+            assert_eq!(g.flight_grid.z, 0.001);
+            assert!(safe <= (distance - 0.5 - FLIGHT_EDGE).max(0.0));
+            assert!(safe >= distance - 1.0);
+            tiles.update(&mut g, full, 0.1);
+            assert_eq!(g.flight_grid.w, safe, "tile is still arriving");
+            for _ in 0..7 {
+                tiles.update(&mut g, full, 0.1);
+            }
+            assert!(g.flight_grid.w > half as f32);
+            assert!(g.flight_grid.w <= half as f32 + 0.5 - FLIGHT_EDGE);
+        }
+    }
+
+    #[test]
+    fn arrival_follows_the_land_as_the_camera_crosses_a_tile() {
+        let mut tiles = FlightTiles::default();
+        let mut g = crate::world_globals::WorldGlobals::default();
+        let grid = |eye, east| {
+            let corners = (-1..=1).flat_map(|z| {
+                (-1..=east).map(move |x| [1000. * f64::from(x), 1000. * f64::from(z)])
+            });
+            GroundMask::new(corners, 1000., [eye, 500.])
+        };
+        let byte = |g: &crate::world_globals::WorldGlobals, x: i32| {
+            let i = (5 * GROUND_TILES + x) as usize;
+            g.flight_tiles[i / 16][i / 4 % 4] >> (8 * (i % 4)) & 255
+        };
+        let centre = [0., 0., 1000., 1000.];
+        tiles.update(&mut g, grid(999., 0), 0.025);
+        assert!(tiles.needs_backing(centre));
+        assert_eq!((byte(&g, 5), byte(&g, 6)), (255, 0));
+        tiles.update(&mut g, grid(999., 1), 0.08);
+        let fresh = byte(&g, 6);
+        assert!((1..255).contains(&fresh));
+        tiles.update(&mut g, grid(1001., 1), 0.);
+        assert_eq!((byte(&g, 4), byte(&g, 5)), (255, fresh));
+        assert!(tiles.needs_backing(centre));
+        for _ in 0..7 {
+            tiles.update(&mut g, grid(1001., 1), 0.1);
+        }
+        assert_eq!(byte(&g, 5), 255);
+        assert!(!tiles.needs_backing(centre));
+        // A missing diagonal must also leave L1 under the corner.
+        let mut lost = grid(1001., 1);
+        let i = GroundMask::index([5, 6]).unwrap();
+        lost.bits[i / 32] &= !(1 << (i % 32));
+        tiles.update(&mut g, lost, 0.1);
+        assert!(tiles.needs_backing(centre));
+        tiles.update(&mut g, GroundMask::default(), 0.0);
+        assert_eq!(g.flight_grid, Vec4::ZERO);
+        assert_eq!(g.flight_tiles, [UVec4::ZERO; FLIGHT_WORDS]);
+        assert!(!tiles.needs_backing(centre));
+    }
+
+    #[test]
+    fn flight_growth_stays_inside_loaded_ring_and_has_no_row_step() {
+        for cap in [3, 6] {
+            let at = |h| {
+                let r = crate::flight_world::flight_radius(h).min(cap);
+                let d = flight_reach(h, r, 1000.0);
+                assert!(d <= level0_reach(r, 1000.0));
+                d
+            };
+            assert_eq!(at(0.0), 1900.0);
+            assert_eq!(at(750.0), 2400.0);
+            assert_eq!(at(3000.0), level0_reach(cap, 1000.0));
+            for h in (500..3000).step_by(500).map(f64::from) {
+                assert!((at(h + 0.01) - at(h - 0.01)).abs() < 0.05);
+            }
+        }
+    }
+
+    #[test]
+    fn height_changes_use_one_band_instead_of_rebinding_the_land() {
+        let terrain = |d| LodBlend {
+            reach: Reach::new(None, d),
+            ..default()
+        };
+        let a = terrain(1789.0);
+        let b = terrain(2509.0);
+        assert_ne!(a.materials(false), b.materials(false));
+        assert_eq!(a.materials(true), b.materials(true));
+        for blend in [a, b] {
+            let shared = flight_bands(blend.reach.level0_m);
+            let band = blend.terrain_lod(true);
+            assert_eq!(shared.xy(), band.xy());
+            assert_eq!(shared.xy(), band.zw());
+            let mut look = crate::far_terrain::FarLook::default();
+            let mut v = FarVariant {
+                kind: FarKind::L1,
+                inner: true,
+                outer: true,
+                ground: false,
+            };
+            blend.set_look(&mut look, v);
+            assert_eq!(look.lod.zw(), shared.xy());
+            assert_eq!(look.lod_out.zw(), Vec2::ONE);
+            v.inner = false;
+            blend.set_look(&mut look, v);
+            assert_eq!(look.lod_out.zw(), Vec2::ZERO);
+            assert_eq!(
+                blend.materials(true).terrain_lod(false).zw(),
+                Vec2::splat(-1.0)
+            );
+            assert!(shared.z < shared.w && shared.w < shared.y);
+        }
+    }
+
+    #[test]
+    fn flight_detail_has_already_faded_at_the_ceiling() {
+        let at = |h| flight_detail(h, 2900.0, Some(1200.0));
+        assert_eq!(at(500.0), Vec4::new(2900.0, 1.0, 1200.0, 500.0));
+        assert_eq!(at(1275.0).y, 0.5);
+        assert!(at(1499.0).y < 0.001);
+        assert_eq!(at(1500.0).y, 0.0);
+        assert_eq!(at(5000.0).y, 0.0);
+        assert!(flight_detail(0.0, 1900.0, Some(0.0)).z > 0.0);
+    }
 
     /// Regression (Q12 scenes, 2026-12-06): `lod_blend.wesl` imported
     /// `bevy_pbr::mesh_view_bindings`, the WGSL `#import` path, which Bevy's

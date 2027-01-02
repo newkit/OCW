@@ -96,7 +96,7 @@ Black Forest's foothills, Canary pines, laurel forest, palms, banana
 plantations and the Teide's broom on Tenerife, and in Andorra mountain and
 Scots pine below bare high pastures, villages of stone and slate and the high
 passes of the Pyrenees. Download the app from the
-[latest release (0.2.17)](https://github.com/newkit/OCW/releases/tag/v0.2.17) (Linux, Windows,
+[latest release (0.2.18)](https://github.com/newkit/OCW/releases/tag/v0.2.18) (Linux, Windows,
 macOS, the browser app; also mirrored on https://ocw-files.newk.it/releases/) –
 no package bundles a world: the worlds stream from the public server
 (https://ocw.newk.it) when you join it, and **World → Change world** picks a
@@ -846,6 +846,11 @@ person, **I** the inspection panel, **B** a pin
 (`god.pins` lists them), **L** looks ahead again. Gamepads fly as on the
 desktop (Select + North toggles), and on a touch screen a finger on the left
 half steers, one on the right half looks, the **+ / −** buttons climb.
+
+During a flight, distant forest stays visible while individual trees,
+buildings and roads come into view. The transition follows the pieces
+that have actually loaded. Leave `far.blend` on for the smooth view.
+In first person the horn sits low so you can see the terrain ahead.
 
 The mouse looks around while its pointer is over the page, without a button;
 the pointer stays free and visible (the page asks for no Pointer Lock) and
@@ -1673,10 +1678,12 @@ real list price (generic parts, no brands: `assets/parts.toml`).
 The **panel** (spec §14 Phase 4, 4T) has three tabs – *Bike*, *Clothes*,
 *Rider* –, each with a short list, *Go Ride!* at its end, and one page per
 thing with small pictures, colour squares and values (`workshop.page wheels`,
-`workshop.page jersey --choose jersey.aero.upper`). What the pointer or the
-marker is on shows on the bike or rider and changes nothing. A press puts on
-what is yours or free; a part with a price is **tried on**, and the box below
-says what it changes against the one that is on ("400 g lighter · 0.4 %
+`workshop.page jersey --choose jersey.aero.upper`). A **gold tick** marks what you
+have on. Pause the pointer over a choice or use the arrow keys to preview
+it. The label by the model says what the next press will do. You can also
+click or tap directly. A press fits a free item or one you own. A turquoise
+card marks a part you are **trying on**. The box below compares it with
+the one you have fitted ("400 g lighter · 0.4 %
 faster uphill") with one button: "Buy and fit · 600 ♥", "415 ♥ short", or
 "Move it here" for a part of another bike. **Undo** after a purchase gives
 the hearts and the replaced parts back (`workshop.undo`); with an account a

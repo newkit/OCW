@@ -16,7 +16,7 @@ import bevy_pbr::render::{
 };
 import ocw_render::terrain_shadow;
 import ocw_render::lod_blend;
-import ocw_render::world_globals::{world, season_snow};
+import ocw_render::world_globals::{world, season_snow, flight_trees, flight_land};
 import ocw_render::tree_path;
 import ocw_render::bark;
 import ocw_render::crown;
@@ -108,9 +108,6 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
-@if(VERTEX_NORMALS)
-    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
-    var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     // The tree's foot across the ground, and whether this pipeline draws
     // the tree (`tree_path.wesl`).
     var foot = vec2<f32>(1.0e6, 1.0e6);
@@ -143,16 +140,37 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let drawn = tree_path::drawn_solid(hidden, tested, alpha);
 @else
     let drawn = tree_path::drawn_tested(hidden, tested, alpha, see_through.close_side.w);
+    // Every vertex of an omitted triangle goes to the same point.
+    // Skip its wind, terrain and colour work in the other pipeline.
+    if !drawn {
+        out.position = tree_path::NOWHERE;
+        return out;
+    }
+@if(VERTEX_NORMALS)
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    // Wind and foliage share the unswayed position in terrain metres.
+    let site = terrain_shadow::pattern_xz(wp.xz);
     var height = vertex.position.y + see_through.sway.y;
 @if(VERTEX_UVS_A) {
     if see_through.sway.x < 0.5 {
         height = vertex.uv.x;
     }
 }
+    // The same vertex move on solid and tested passes. A far crown
+    // settles into the land cover below it as the ground approaches the
+    // next level. Preserve the solid shader's early depth test.
+    if world.flight.x > 0.0 && see_through.sway.x < 0.5 {
+        let d = lod_blend::ground_distance(wp.xyz);
+        let slant = length(vec2<f32>(d, wp.y - height - view.world_position.y));
+        let keep = flight_trees(d, slant) * flight_land(wp.xz);
+        wp.y = wp.y - (1.0 - keep) * (max(height, 0.0) + 4.0);
+        height = height * keep;
+    }
     var swayed = 0.0;
     let amount = world.wind.y;
     if amount > 0.0 {
-        let phase = globals.time * (1.3 + 0.8 * amount) + dot(terrain_shadow::pattern_xz(wp.xz), vec2<f32>(0.021, 0.034));
+        let phase = globals.time * (1.3 + 0.8 * amount) + dot(site, vec2<f32>(0.021, 0.034));
         let d = sway_offset(height, 9.0, amount, phase);
         wp = vec4<f32>(wp.x + world.wind.x * d, wp.y - 0.08 * d * d, wp.z + world.wind.z * d, wp.w);
         swayed = d;
@@ -160,7 +178,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // The Earth's curvature (spec 4.7.4 Q12).
     wp = lod_blend::curved(wp);
     out.world_position = wp;
-    out.position = select(tree_path::NOWHERE, position_world_to_clip(wp.xyz), drawn);
+    out.position = position_world_to_clip(wp.xyz);
 @if(VERTEX_UVS_A)
     out.uv = bark::decode(vertex.uv.y);
     // A crown's pattern lies on it where it stands in calm air: the
@@ -168,16 +186,52 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_UVS_A) {
     if crown::projected(bark::layer_of(out.uv)) {
         out.uv.y = swayed;
+        // Projected needles use no around-trunk coordinate. Keep the
+        // height (m) within the layer's 16-unit slot in that varying.
+        if bark::layer_of(out.uv) == crown::LEAF + 1u {
+            out.uv.x += clamp(vertex.uv.x / crown::HEIGHT_UNIT, 0.0, crown::HEIGHT_LIMIT);
+        }
     }
 }
 @if(VERTEX_UVS_B)
     out.uv_b = foot;
 @if(VERTEX_TANGENTS)
     out.world_tangent = mesh_functions::mesh_tangent_local_to_world(world_from_local, vertex.tangent, vertex_in.instance_index);
-@if(VERTEX_COLORS)
+@if(VERTEX_COLORS) {
     out.color = vertex.color;
+    // At altitude a lit crown is a mixture of leaves and the shaded
+    // gaps between them. Soften the brightest greens before they
+    // meet the continuous canopy. Keep bare branches, autumn and the
+    // riding view at their authored colours.
+    if world.flight.w > 100.0 && see_through.sway.x < 0.5 {
+        let c = vertex.color.rgb;
+        let green = smoothstep(0.01, 0.10, c.g - max(c.r, c.b));
+        let height_share = smoothstep(100.0, 480.0, world.flight.w);
+        let shade = smoothstep(0.10, 0.34, c.g);
+        let canopy = c * (vec3<f32>(1.0) - shade * vec3<f32>(0.26, 0.45, 0.16));
+        out.color = vec4<f32>(mix(c, canopy, green * height_share), vertex.color.a);
+    }
+}
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
+@if(VERTEX_COLORS && VERTEX_NORMALS && VERTEX_UVS_A) {
+    let layer = bark::layer_of(out.uv);
+    if crown::projected(layer) {
+        // Ground plants, trunks and painted palm fronds use other layers
+        // and keep their authored colour.
+        let sun = vec2<f32>(world.sky_sun.w, world.sky_high.w);
+        let shade = crown::foliage(out.color.rgb, out.world_normal,
+            site, sun, layer == crown::LEAF);
+        out.color = vec4<f32>(shade, out.color.a);
+        // The entire far cone shares one upward tip normal. Give it
+        // less weight across the sides: the next normalisation is
+        // in the fragment, after interpolation with the rim.
+        if layer == crown::LEAF + 1u {
+            let tip = smoothstep(0.80, 1.0, out.world_normal.y);
+            out.world_normal *= 1.0 - 0.72 * tip;
+        }
+    }
+}
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(vertex_in.instance_index, world_from_local[3]);
     return out;
@@ -301,6 +355,15 @@ fn fragment(
                 pbr_input.N = normalize(n + maps::along(n, dp1, dp2, duv1, duv2) * xy);
             }
             rough = mix(rough, mix(crown::DRY_ROUGH, 1.0, a.a), min(t, 1.0));
+        }
+        if layer == crown::LEAF + 1u && away > 80.0 && away < 1100.0 {
+            let h = (in.uv.x - f32(layer) * bark::SPREAD) * crown::HEIGHT_UNIT;
+            let footprint = max(length(dp1), length(dp2));
+            if footprint < 1.4 {
+                let calm = terrain_shadow::pattern_xz(wp.xz - world.wind.xz * in.uv.y);
+                let fade = smoothstep(80.0, 160.0, away) * (1.0 - smoothstep(820.0, 1100.0, away));
+                colour *= mix(1.0, crown::boughs(calm, h, footprint), fade);
+            }
         }
         // Rain on the leaves, near and far.
         let wet = world.weather.x;

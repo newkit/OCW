@@ -39,11 +39,11 @@ LOST_SHARE, LOST_LOOKS = 0.15, 4
 # The share of the first draws that must stay (0.2.18: 187 -> 135 on the
 # phone, 225 -> 121 in a desktop window; whole: 233 to 235).
 DRAWS_LEFT = 0.8
-# And how many there are at least at the mirror, (phone, desktop window):
-# when WebKit optimises early the parts are gone before the watch starts
-# (0.2.18: 137 and 121; whole: 189 and 233). A scene made simpler on
-# purpose needs new numbers here.
-DRAWS_MIN = (160, 180)
+# Also catch parts missing before the first sample. The Clothes panel
+# replaced the hotspot mirror. Four intact phone runs on WebKit 26.4 each
+# drew 118 calls per frame (desktop 191). Keep 90% on the phone and the
+# existing desktop minimum, in addition to the picture and floor checks.
+DRAWS_MIN = (math.ceil(118 * 0.9), 180)
 # How bright the lowest fifth is (0 - 255, the lit floor: 70, black: 25).
 FLOOR = 45
 DESKTOP = {"viewport": {"width": 1440, "height": 900}}
@@ -94,6 +94,15 @@ WATCH = """(() => {
 def changed(a, b, by=18):
     """The share of the points whose brightness differs by more than `by`."""
     return sum(abs(x - y) > by for x, y in zip(a, b)) / len(a)
+
+
+def scene_grid(grid, desktop):
+    """In portrait the 3D view occupies the top 38% (workshop_page::UPRIGHT_TOP).
+
+    The rest of the 30 by 50 grid shows the controls. Including those rows
+    measures the panel background as the floor and dilutes changes to the rider.
+    """
+    return grid if desktop else grid[:30 * 19]
 
 
 def floor(grid):
@@ -151,24 +160,31 @@ def run(pw, mute_browser, url, seconds, soon, desktop, rider, picture):
         console(f"character --body {body}", 300)
         console(f"kit.design --jersey {jersey} --pattern {kit}", 300)
         console("workshop mirror", 3500)
-        # The command goes via Mirror to Dress. The body hotspots appear
-        # only once the camera stops moving (ocw_ui::workshop).
+        # A mirror may show the Clothes list or an open page of that tab.
+        # Wait for the rider view and its parts before sampling the scene.
         pg.wait_for_function("""name => {
           const s = JSON.parse(window.ocw.state());
-          return s.rider?.name === name && /^Dress/.test(s.view) && !!s.hotspots?.length;
+          return s.rider?.name === name && ["List(Body)", "Page(Body)"].includes(s.view)
+              && s.page?.tab === "Clothes" && s.parts?.length > 0;
         }""", arg=name, timeout=60000)
         # A fresh sample from the mirror, even on a slow software renderer.
         pg.wait_for_function("frame => window.ocwWatch.at > frame",
                              arg=pg.evaluate("window.ocwWatch.frames"), timeout=60000)
         looks = "() => ({grid: window.ocwWatch.grid, at: window.ocwWatch.at, draws: window.ocwWatch.draws, frames: window.ocwWatch.frames})"
-        first = pg.evaluate(looks)
+
+        def sample():
+            frame = pg.evaluate(looks)
+            frame["grid"] = scene_grid(frame["grid"], desktop)
+            return frame
+
+        first = sample()
         out = {"rider": name, "soon": soon, "desktop": desktop, "webkit": browser.version, "floor": floor(first["grid"])}
         watcher, at, lost = Watcher(first["grid"], first["draws"]), first["at"], None
         t0 = last = time.monotonic()
         now = first
         while time.monotonic() - t0 < seconds and lost is None:
             pg.wait_for_timeout(500)
-            now = pg.evaluate(looks)
+            now = sample()
             if now["at"] != at:
                 at = now["at"]
                 last = time.monotonic()

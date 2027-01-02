@@ -72,6 +72,7 @@ pub struct TerrainLook {
     /// splat says forest floor (the ground under the canopy gets less
     /// light than our low-poly trees' shadows give it); z: the terrain
     /// grid's samples per side (0: no slope texture, [`crate::ground_slopes`]).
+    /// w: the untextured tile has crown cover in its colour map's alpha.
     pub tile: Vec4,
     /// The orthophoto corridor (spec §14 Phase 8 T7, [`crate::ortho`]):
     /// x: 1 = a corridor texture is bound; y: its pixel size (m); z, w: it

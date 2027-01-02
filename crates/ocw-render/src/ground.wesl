@@ -18,7 +18,8 @@ import ocw_render::world_globals::{world, season_snow};
 import ocw_render::wet;
 import ocw_render::lod_blend;
 import ocw_render::maps;
-import ocw_render::ground_noise::{vnoise, bank, snow_patch};
+import ocw_render::ground_noise::{vnoise, bank, snow_patch, forest_pattern, canopy_tone};
+import ocw_render::world_globals::{flight_trees, flight_land, near_band};
 
 struct TunnelCut {
     // x: number of pieces; y: wall height; z: crown height (m).
@@ -42,6 +43,7 @@ struct TerrainLook {
     params: vec4<f32>,
     // x: tile size (m); y: canopy shade (albedo factor under forest);
     // z: the terrain grid's samples per side (0: no slope texture).
+    // w: crown cover in the colour map alpha (no material library).
     tile: vec4<f32>,
     // Orthophoto corridor (Phase 8 T7): x: bound; y: pixel size (m);
     // z, w: view-distance fade (m).
@@ -338,7 +340,11 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
     var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
 @if(VERTEX_UVS_B) {
-    wp.y = wp.y + lod_blend::morph(lod_blend::ground_distance(wp.xyz), look.lod.xy) * vertex.uv_b.x;
+    var morph = lod_blend::morph(lod_blend::ground_distance(wp.xyz), near_band(look.lod.xy));
+    if look.lod.z >= 0.0 && world.flight_grid.z > 0.0 {
+        morph = max(morph, 1.0 - flight_land(wp.xz));
+    }
+    wp.y = wp.y + morph * vertex.uv_b.x;
 }
     wp = lod_blend::curved(wp);
     out.world_position = wp;
@@ -385,14 +391,22 @@ fn fragment(
     // The round boundary to the far level: the pixels cross-fade over the
     // last 15 % of the ring's reach (Q12).
     let gd = lod_blend::ground_distance(in.world_position.xyz);
-    if !lod_blend::keep(lod_blend::noise(in.position.xy), gd, vec2<f32>(-1.0, -1.0), look.lod.zw) {
+    let band = near_band(look.lod.zw);
+    let dither = lod_blend::noise(in.position.xy);
+    // When the coarse tile has not arrived, always keep this surface.
+    var ready = 1.0;
+    if look.lod.z >= 0.0 && world.flight_grid.z > 0.0 {
+        ready = flight_land(in.world_position.xz);
+    }
+    if dither >= ready || !lod_blend::keep(dither, gd, vec2<f32>(-1.0, -1.0), band) {
         discard;
     }
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
     // The colour map's alpha (the crop share, read before the opaque
     // alpha is set to 1).
-    let crop_a = pbr_input.material.base_color.a;
+    let map_alpha = pbr_input.material.base_color.a;
+    let crop_a = select(map_alpha, 1.0, look.tile.w > 0.5);
     pbr_input.material.base_color = alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
@@ -522,6 +536,28 @@ fn fragment(
         bare = mix(1.0 / max(canopy, 0.1), 1.0, t);
     }
 
+    // From above, the crowns take the place of the forest floor where
+    // the individual trees fade. Use the existing forest layer, so
+    // fields, villages, clearings and water keep their own colours.
+    if world.flight.x > 0.0 && (look.tile.w > 0.5 || look.mode.x > 0.5) {
+        let away = 1.0 - flight_trees(gd, dist) * ready;
+        if away > 0.0 {
+            var forest = map_alpha;
+            if look.tile.w < 0.5 {
+                // The forest floor contributes 60% on unbroken forest.
+                forest = clamp(splat_weights(in.uv, 0.0).z / 0.6, 0.0, 1.0);
+            }
+            if forest > 0.0 {
+                let sun = vec2<f32>(world.sky_sun.w, world.sky_high.w);
+                let p = forest_pattern(pw, max(length(pdx.xz), length(pdy.xz)), sun);
+                let base = pbr_input.material.base_color;
+                let crown = canopy_tone(base.rgb, forest, max(world.wind.w, season_snow(in.world_position.y)));
+                let relief = max(0.33, 1.0 + forest * dot(p, vec2<f32>(0.35, 0.20)));
+                pbr_input.material.base_color = vec4<f32>(mix(base.rgb, crown * relief, away), base.a);
+            }
+        }
+    }
+
     // The orthophoto corridor near the roads (`ortho::blend`, `ortho::apply`):
     // the photo's colour with the materials' brightness detail (their
     // luminance over the colour map's), the blurred photo up close, the
@@ -585,7 +621,7 @@ fn fragment(
         // dries out: no border where they meet.
         var soak = wx.x;
         if look.lod.z >= 0.0 {
-            soak = soak * (1.0 - lod_blend::ramp(look.lod.z - (look.lod.w - look.lod.z), look.lod.z, gd));
+            soak = soak * (1.0 - lod_blend::ramp(band.x - (band.y - band.x), band.x, gd));
         }
         c = c * mix(1.0, wet_colour, soak);
         roughness = mix(roughness, sheen.w, wx.x);
@@ -608,7 +644,7 @@ fn fragment(
     // specular, fully rough: `far_terrain::far_material`), so both sides of
     // the cross-fade are lit alike (Q12).
     if look.lod.z >= 0.0 {
-        let t = lod_blend::ramp(look.lod.z - (look.lod.w - look.lod.z), look.lod.z, gd);
+        let t = lod_blend::ramp(band.x - (band.y - band.x), band.x, gd);
         pbr_input.material.perceptual_roughness = mix(pbr_input.material.perceptual_roughness, 1.0, t);
         pbr_input.material.reflectance = mix(pbr_input.material.reflectance, vec3<f32>(0.0), t);
     }

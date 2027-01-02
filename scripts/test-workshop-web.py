@@ -234,6 +234,28 @@ def main():
             check_pictures(pg, f"{gpu}: every small picture of the page {page} shows something")
             shot(pg, gpu, f"page-{page}", f"The page {page} with the {what} beside it: {look['rider']}")
 
+    def reopen(pg, label):
+        """Use the app's own way back in. Closing is queued: a busy
+        browser can read another command before it finishes. Closing the
+        menu by hand also races its automatic return after 20 frames.
+        """
+        def menu(s):
+            return s.get("menu") or {}
+
+        console(pg, "workshop close", 0)
+        s = wait(pg, lambda s: not s.get("open") and menu(s).get("open"), 15)
+        if not menu(s).get("open") or (menu(s).get("items") or [])[:1] != ["Workshop"]:
+            raise AssertionError(f"{label}: no Workshop item after closing: {menu(s)}")
+        console(pg, "menu select", 0)
+
+        def ready(s):
+            return s.get("open") and not menu(s).get("open") and "tab:1" in (s.get("targets") or {})
+
+        s = wait(pg, ready, 15)
+        check(f"{label}: enter from the menu", bool(ready(s)), [s.get("view"), menu(s)])
+        if not ready(s):
+            raise AssertionError(f"{label}: the workshop did not reopen")
+
     def walk(pg, gpu, press, how):
         """The tabs, a row's page and back, *Room* and back, by real presses
         in the middle of what is on the screen (4T)."""
@@ -260,6 +282,56 @@ def main():
         go("tab:0", lambda s: tab(s) == "Bike", "the tab Bike")
         go("room", lambda s: s.get("view") == "Overview", "Room")
         go("back", lambda s: tab(s) == "Bike" and not title(s), "Back from the room is the list")
+
+    def choose_face(pg, gpu, how, look):
+        """Preview one face, apply a different one and check it on return.
+        A tap goes straight to the choice. Neither action spends hearts.
+        """
+        mouse = how == "mouse"
+        box = pg.locator("canvas").first.bounding_box()
+        console(pg, "workshop.page face", 800)
+        before = wait(pg, lambda s: "choice:0:1" in s["targets"], 15)
+
+        def centre(s, name):
+            x, y, w, h = s["targets"][name]
+            return box["x"] + x + w / 2, box["y"] + y + h / 2
+
+        def page(s):
+            return s.get("page") or {}
+
+        def fitted(s):
+            return dict(page(s).get("list") or []).get("Face")
+
+        def preview(s):
+            return page(s).get("preview") or ""
+
+        title = f"{gpu} {how}: face"
+        targets = before.get("targets") or {}
+        if not {"choice:0:0", "choice:0:1"}.issubset(targets):
+            check(f"{title} choices in view", False, list(targets))
+            return
+        if mouse:
+            pg.mouse.move(*centre(before, "choice:0:1"))
+            show = wait(pg, lambda s: "Fine" in preview(s), 10)
+            check(f"{title} hover previews without applying or moving the grid",
+                  "Fine" in preview(show) and "Click" in preview(show) and
+                  show["rider"] == before["rider"] and show["wallet"] == before["wallet"] and
+                  (show.get("targets") or {}).get("choice:0:0") == targets["choice:0:0"],
+                  [preview(show), fitted(show)])
+        press = pg.mouse.click if mouse else pg.touchscreen.tap
+        press(*centre(before, "choice:0:0"))
+        after = wait(pg, lambda s: fitted(s) == "Classic" and not preview(s), 15)
+        check(f"{title} press fits the card under the pointer",
+              fitted(before) == look["face"].title() and fitted(after) == "Classic" and
+              after["rider"] != before["rider"] and after["wallet"] == before["wallet"] and
+              not preview(after), [fitted(before), fitted(after), preview(after)])
+        console(pg, "workshop.page hair", 700)
+        console(pg, "workshop.page face", 800)
+        back = wait(pg, lambda s: page(s).get("title") == "Face" and fitted(s) == "Classic", 10)
+        check(f"{title} stays selected when returning",
+              fitted(back) == "Classic" and not preview(back), [fitted(back), preview(back)])
+        console(pg, f"character --face {look['face']}")
+        console(pg, "workshop.page bike", 900)
 
     def twice(pg, gpu, how):
         """Double taps (about 200 ms) on rows: the page opens, and the second
@@ -331,11 +403,10 @@ def main():
         console(pg, f"character --body {look['body']} --face {look['face']}")
         console(pg, f"kit.design --jersey {look['jersey']} --pattern {look['kit']}")
         console(pg, f"workshop.paint {look['paint']}", 1500)
-        console(pg, "workshop close", 1500)
-        console(pg, "menu close", 300)
-        console(pg, "workshop open", 2000)
+        reopen(pg, f"{gpu} {name}")
         walk(pg, gpu, lambda x, y: pg.touchscreen.tap(x, y), name)
         twice(pg, gpu, name)
+        choose_face(pg, gpu, name, look)
         if pw_ < ph_:
             flip(pg, gpu)
         for line, what in (("workshop.page bike", "bike-list"), ("workshop.page clothes", "clothes-list"),
@@ -370,10 +441,9 @@ def main():
               s.get("riders"))
         console(pg, f"character --body {look['body']} --face {look['face']}")
         console(pg, f"workshop.paint {look['paint']}", 1500)
-        console(pg, "workshop close", 1500)
-        console(pg, "menu close", 300)
-        console(pg, "workshop open", 2000)
+        reopen(pg, f"{gpu} mouse")
         walk(pg, gpu, lambda x, y: pg.mouse.click(x, y), "mouse")
+        choose_face(pg, gpu, "mouse", look)
         shot(pg, gpu, "workshop", f"The workshop app opened into the workshop, the Bike list: {look['rider']}'s {look['bike']} bike on the stand, painted {look['paint']}")
         console(pg, "workshop station 2", 2500)
         shot(pg, gpu, "garage", f"The garage wall with {look['rider']}'s bikes")

@@ -617,6 +617,9 @@ mod tests {
         use ocw_render::workshop_page::{on_panel, side_share};
         let l = layout();
         for size in [
+            Vec2::new(900.0, 880.0),
+            Vec2::new(1024.0, 768.0),
+            Vec2::new(850.0, 1334.0),
             Vec2::new(390.0, 844.0),
             Vec2::new(430.0, 932.0),
             Vec2::new(844.0, 390.0),

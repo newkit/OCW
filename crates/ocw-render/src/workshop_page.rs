@@ -300,15 +300,35 @@ const SIDE_W: f32 = 386.0;
 /// A window lower than this is one.
 const SIDE_BELOW: f32 = 500.0;
 
-/// Whether the panel shows one thing at a time – the list or a page – with
-/// buttons for fingers: a phone, upright or on its side.
+/// Use one panel whenever two columns would cover the model. The mirror
+/// camera caps the space reserved for the panel at 60% of the window.
 pub fn on_phone(size: Vec2) -> bool {
-    size.y > size.x || size.y < SIDE_BELOW
+    size.y < SIDE_BELOW || WIDE_RIGHT * size.y > 0.6 * 720.0 * size.x
 }
 
-/// A phone on its side: the panel's share of the width.
+/// Use extra space for readable cards in large portrait and square
+/// windows. Keep finger targets at their original size on small screens.
+/// Drawing, hit testing and the mirror must agree on the panel's edge.
+fn panel_scale(size: Vec2) -> f32 {
+    if !on_phone(size) {
+        size.y / 720.0
+    } else if size.y > size.x {
+        (size.x / 400.0).min(size.y / 810.0).clamp(1.0, 2.5)
+    } else {
+        (size.x * 0.50 / SIDE_W).min(size.y / 720.0).clamp(1.0, 2.5)
+    }
+}
+
+/// In a small landscape window leave the same share for the rider
+/// that the camera uses. Preserve the size of the buttons.
+fn side_width(size: Vec2) -> f32 {
+    SIDE_W.min(0.6 * size.x / panel_scale(size))
+}
+
+/// A single panel at the side: its share of the window's width.
 pub fn side_share(size: Vec2) -> Option<f32> {
-    (size.x >= size.y && on_phone(size)).then(|| SIDE_W / size.x)
+    (size.x >= size.y && on_phone(size))
+        .then(|| side_width(size) * panel_scale(size) / size.x.max(1.0))
 }
 
 /// Whether `at` (window px) is on the panel of a window of `size`, with a
@@ -316,10 +336,15 @@ pub fn side_share(size: Vec2) -> Option<f32> {
 pub fn on_panel(size: Vec2, at: Vec2, page: bool) -> bool {
     if size.y > size.x {
         at.y > size.y * UPRIGHT_TOP
-    } else if on_phone(size) {
-        at.x < SIDE_W
     } else {
-        at.x < if page { WIDE_RIGHT } else { LIST_RIGHT } / 720.0 * size.y
+        let width = if on_phone(size) {
+            side_width(size)
+        } else if page {
+            WIDE_RIGHT
+        } else {
+            LIST_RIGHT
+        };
+        at.x < width * panel_scale(size)
     }
 }
 
@@ -346,11 +371,7 @@ const HEARTS_FONT: f32 = 16.0;
 /// Their size in a window of `size` (logical px): the panel's parts grow
 /// with a wide window's height, on a phone they stay.
 pub fn hearts_px(size: Vec2) -> f32 {
-    if on_phone(size) {
-        HEARTS_FONT
-    } else {
-        HEARTS_FONT * size.y / 720.0
-    }
+    HEARTS_FONT * panel_scale(size)
 }
 
 fn letters(width: f32, font: f32) -> usize {
@@ -440,6 +461,9 @@ const CARD: Color = Color::srgb(0.165, 0.17, 0.19);
 const DARK: Color = Color::srgb(0.06, 0.063, 0.075);
 const CHOSEN: Color = Color::srgb(0.355, 0.29, 0.11);
 const GOLD: Color = Color::srgb(0.97, 0.765, 0.26);
+const FITTING: Color = Color::srgb(0.27, 0.86, 0.75);
+const FITTING_BG: Color = Color::srgb(0.07, 0.235, 0.215);
+const PREVIEW: Color = Color::srgb(0.48, 0.81, 1.0);
 const LINE: Color = Color::srgb(0.27, 0.28, 0.31);
 const DIM: Color = Color::srgb(0.72, 0.73, 0.76);
 const HEARTS: Color = Color::srgb(1.0, 0.5, 0.6);
@@ -452,6 +476,11 @@ const RING_W: f32 = 3.0;
 
 #[derive(Component)]
 struct PageRoot;
+
+#[derive(Component)]
+struct PreviewStrip;
+#[derive(Component)]
+struct PreviewLabel;
 #[derive(Component)]
 struct FrontLight;
 /// What a node is for the pointer.
@@ -480,6 +509,8 @@ pub struct PagePointer {
     last_touch: Option<f64>,
     cursor: Option<Vec2>,
     hover: Option<Target>,
+    /// Only a pointer that comes to rest on a choice previews it.
+    pending: Option<(Target, f64)>,
     /// The scrolled page and how far (UI px).
     page: String,
     offset: f32,
@@ -504,7 +535,54 @@ struct Down {
     dragged: bool,
 }
 
+/// Time over a choice before a mouse sweep becomes a preview.
+const PREVIEW_DELAY_S: f64 = 0.14;
+
 impl PagePointer {
+    /// A fast sweep over the grid should not rebuild the rider at each
+    /// crossed card. A click is always immediate. Only a fresh movement
+    /// may take the marker back from the keyboard or gamepad.
+    fn moved_to(&mut self, to: Option<Target>, now: f64) -> Option<WorkshopPointerEvent> {
+        if self.hover == to {
+            return None;
+        }
+        self.hover = to;
+        self.pending = None;
+        if let Some(t @ Target::Choice { .. }) = to {
+            self.pending = Some((t, now + PREVIEW_DELAY_S));
+            None
+        } else {
+            Some(WorkshopPointerEvent::PageHover(to))
+        }
+    }
+
+    fn rested(&mut self, now: f64) -> Option<WorkshopPointerEvent> {
+        let (target, due) = self.pending?;
+        if now < due {
+            return None;
+        }
+        self.pending = None;
+        Some(WorkshopPointerEvent::PageHover(Some(target)))
+    }
+
+    fn cancel(&mut self) {
+        self.down = None;
+        self.take_focus();
+    }
+
+    /// Keyboard and controller input can leave the marker in the same
+    /// place (e.g. at the edge). It still takes priority over a timer.
+    pub fn take_focus(&mut self) {
+        self.hover = None;
+        self.pending = None;
+    }
+
+    /// Do not clear the last preview while the next one is settling.
+    /// A press still goes straight to the card under the pointer.
+    pub fn preview_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     /// The panel has the pointer this frame: the scene behind it neither
     /// turns nor zooms nor takes a tap.
     pub fn owns_input(&self) -> bool {
@@ -587,10 +665,10 @@ fn page_pointer(
     let Some(w) = windows
         .single()
         .ok()
-        .filter(|_| view.page.is_some() || view.back)
+        .filter(|_| !view.under_menu && (view.page.is_some() || view.back))
     else {
-        st.down = None;
-        st.hover = None;
+        st.cancel();
+        st.cursor = None;
         st.owned = false;
         return;
     };
@@ -625,6 +703,17 @@ fn page_pointer(
     };
     let on_panel = |q: Vec2| panels.iter().any(|p| rect(p).contains(q)) || hit(q).is_some();
     let cursor = w.cursor_position();
+    // A window can lose the release event. Do not complete that
+    // press on a different item when the pointer comes back.
+    if cursor.is_none() && st.cursor.is_some() {
+        if st.down.is_some_and(|d| d.finger.is_none()) {
+            st.down = None;
+        }
+        if st.hover.take().is_some() {
+            out.0.push(WorkshopPointerEvent::PageHover(None));
+        }
+        st.pending = None;
+    }
     let mut events: Vec<(Option<u64>, TouchPhase, Vec2)> = touches
         .iter()
         .map(|t| (Some(t.id), t.phase, t.position))
@@ -646,6 +735,7 @@ fn page_pointer(
     let mut scroll = 0.0;
     for (finger, phase, at) in events {
         if phase == TouchPhase::Started {
+            st.pending = None;
             if st.down.is_none() && on_panel(at) {
                 st.owned = true;
                 st.down = Some(Down {
@@ -676,6 +766,10 @@ fn page_pointer(
             && !d.dragged
             && let Some(t) = d.target.filter(|t| hit(at) == Some(*t))
         {
+            // The mouse can jump straight to a new card and click it
+            // within a frame. Track that card so returning to the
+            // previous one still counts as a fresh hover.
+            st.hover = finger.is_none().then_some(t);
             // (Without the panel it is the room's own button.)
             out.0.push(if view.page.is_none() && t == Target::Back {
                 WorkshopPointerEvent::Back
@@ -696,21 +790,35 @@ fn page_pointer(
                 };
             }
         }
-        // A hover only where the pointer moves: a page that changes under
-        // it leaves the keys' marker alone.
-        if st.cursor != Some(at) {
-            let first = st.cursor.is_none();
-            st.cursor = Some(at);
-            let h = hit(at);
-            if h != st.hover && !first && st.down.is_none() {
-                st.hover = h;
-                out.0.push(WorkshopPointerEvent::PageHover(h));
+        let moved = st.cursor.is_some_and(|p| p != at);
+        st.cursor = Some(at);
+        let release = clicks.iter().any(|c| c.button == MouseButton::Left);
+        if st.down.is_none() && !release && scroll == 0.0 {
+            if moved && let Some(e) = st.moved_to(hit(at), now) {
+                out.0.push(e);
+            }
+            if let Some((t, _)) = st.pending {
+                // A reflow or keyboard action may have taken that slot.
+                if hit(at) != Some(t) {
+                    st.hover = None;
+                    st.pending = None;
+                } else if let Some(e) = st.rested(now) {
+                    out.0.push(e);
+                }
             }
         }
     } else {
         st.cursor = cursor;
+        st.pending = None;
     }
     if scroll != 0.0 {
+        if st.hover.take().is_some() {
+            out.0.push(WorkshopPointerEvent::PageHover(None));
+        }
+        st.pending = None;
+        if let Some(d) = &mut st.down {
+            d.dragged = true;
+        }
         st.offset = (st.offset + scroll / scale).clamp(0.0, content);
         st.reveal = None;
         st.brought = false;
@@ -766,10 +874,30 @@ fn reveal(
 }
 
 /// The ring round what the keys and the pad are on.
-fn mark(view: Res<WorkshopView>, mut q: Query<(&Pressed, &mut Outline)>) {
+fn mark(
+    view: Res<WorkshopView>,
+    mut q: Query<(&Pressed, &mut Outline)>,
+    mut strips: Query<&mut Node, With<PreviewStrip>>,
+    mut labels: Query<&mut Text, With<PreviewLabel>>,
+) {
+    let preview = view.page_preview.as_deref();
+    for mut n in &mut strips {
+        let display = sign_display(preview.is_some());
+        if n.display != display {
+            n.display = display;
+        }
+    }
+    if let Some(text) = preview {
+        for mut label in &mut labels {
+            if label.0 != text {
+                label.0 = text.into();
+            }
+        }
+    }
+    let ring = if preview.is_some() { PREVIEW } else { RING };
     let on = view.page_focus.filter(|(_, shown)| *shown).map(|(t, _)| t);
     for (p, mut o) in &mut q {
-        let c = if on == Some(p.0) { RING } else { Color::NONE };
+        let c = if on == Some(p.0) { ring } else { Color::NONE };
         if o.color != c {
             o.color = c;
         }
@@ -814,9 +942,15 @@ fn front_light(
     mut light: Query<(Entity, &mut Transform, &mut PointLight), With<FrontLight>>,
 ) {
     let lit = view.page.is_some() && view.rider.as_ref().is_some_and(|r| !r.on_stand);
-    // As bright on the rider from near as from afar.
-    let power = 9_000.0 * view.eye.distance_squared(view.target).min(12.0);
-    let at = Transform::from_translation(view.eye + Vec3::Y * 0.5);
+    // Offset the existing lamp from the lens like a portrait key. A
+    // fixed direction in the camera frame keeps the eyes and cheekbones
+    // readable while moving between a head shot and the full mirror.
+    let back = view.eye - view.target;
+    let distance = back.length().clamp(0.6, 3.2);
+    let side = Vec3::Y.cross(back).normalize_or_zero();
+    let dir = (back.normalize_or_zero() + Vec3::Y * 0.58 - side * 0.76).normalize_or(Vec3::Y);
+    let power = 10_400.0 * distance * distance;
+    let at = Transform::from_translation(view.target + dir * distance);
     match (light.single_mut(), lit) {
         (Ok((e, ..)), false) => commands.entity(e).despawn(),
         (Ok((_, mut t, mut l)), true) => {
@@ -830,7 +964,8 @@ fn front_light(
                 PointLight {
                     intensity: power,
                     range: 5.0,
-                    color: Color::srgb(1.0, 0.96, 0.9),
+                    color: Color::srgb(1.0, 0.985, 0.965),
+                    radius: 0.28,
                     shadow_maps_enabled: false,
                     ..default()
                 },
@@ -919,11 +1054,13 @@ fn draw_page(
     let other = st.page != title;
     if other {
         st.page = title;
+        st.cancel();
         st.offset = 0.0;
     }
     let focus = view.page_focus.map(|f| f.0);
     if other || st.focus != focus {
         st.focus = focus;
+        st.pending = None;
         if other || focus != st.hover {
             st.reveal = focus;
             st.brought = true;
@@ -937,12 +1074,24 @@ fn draw_page(
     old.iter().for_each(|e| commands.entity(e).despawn());
     let upright = size.y > size.x;
     let phone = on_phone(size);
-    let fit = match (phone, upright) {
+    let mut fit = match (phone, upright) {
         (true, true) => UPRIGHT,
         (true, false) => ON_SIDE,
         _ => WIDE,
     };
-    let u = Px(if phone { k } else { k / (size.y / 720.0) });
+    let side = side_width(size);
+    if phone {
+        // Fit all four columns even on a narrow phone. Allow for
+        // the border and padding on each card, as in word_letters.
+        let width = if upright {
+            size.x / panel_scale(size)
+        } else {
+            side
+        };
+        let cell = (page_width(Some(width)) - 3.0 * GAP) / 4.0;
+        fit.picture = fit.picture.min(((cell - 8.0) / THUMB_ASPECT).max(1.0));
+    }
+    let u = Px(k / panel_scale(size));
     let at = Scroll {
         at: st.offset,
         sign: st.scrolls,
@@ -962,6 +1111,9 @@ fn draw_page(
         ))
         .id();
     let mut root = commands.entity(root);
+    if p.title.is_some() {
+        root.with_children(|r| preview_strip(r, u, upright, phone.then_some(side)));
+    }
     if phone {
         root.with_children(|r| {
             hearts_chip(r, u, &p.hearts);
@@ -969,7 +1121,7 @@ fn draw_page(
             // bike*.
             r.spawn(Node {
                 position_type: PositionType::Absolute,
-                left: u.v(if upright { 10.0 } else { SIDE_W + 10.0 }),
+                left: u.v(if upright { 10.0 } else { side + 10.0 }),
                 // (Under the version in the web apps' top corner.)
                 top: u.v(if upright { 18.0 } else { 10.0 }),
                 column_gap: u.v(8.0),
@@ -990,7 +1142,7 @@ fn draw_page(
                     position_type: PositionType::Absolute,
                     left: px(0),
                     right: if upright { px(0) } else { auto() },
-                    width: if upright { auto() } else { u.v(SIDE_W) },
+                    width: if upright { auto() } else { u.v(side) },
                     top: percent(if upright { UPRIGHT_TOP * 100.0 } else { 0.0 }),
                     bottom: px(0),
                     flex_direction: FlexDirection::Column,
@@ -1123,6 +1275,54 @@ fn draw_page(
                 ));
                 page_body(c, u, p, at, fit, &mut pic);
             });
+        });
+    });
+}
+
+/// Anchor to the model's side of the window, outside the scrolling
+/// panel. Toggling this strip cannot move any button under the pointer.
+fn preview_strip(root: &mut ChildSpawnerCommands, u: Px, upright: bool, side: Option<f32>) {
+    let left = if upright {
+        0.0
+    } else {
+        side.unwrap_or(WIDE_RIGHT)
+    };
+    root.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: u.v(left + 8.0),
+            right: u.v(8.0),
+            bottom: if upright {
+                percent(100.0 - UPRIGHT_TOP * 100.0)
+            } else {
+                u.v(18.0)
+            },
+            justify_content: JustifyContent::Center,
+            display: Display::None,
+            ..default()
+        },
+        PreviewStrip,
+        Pickable::IGNORE,
+    ))
+    .with_children(|c| {
+        c.spawn((
+            Node {
+                column_gap: u.v(9.0),
+                padding: UiRect::axes(u.v(12.0), u.v(7.0)),
+                align_items: AlignItems::Center,
+                border_radius: u.round(7.0),
+                ..default()
+            },
+            BackgroundColor(DARK.with_alpha(0.94)),
+        ))
+        .with_children(|row| {
+            row.spawn((Text::new("Preview"), u.head(15.0), TextColor(PREVIEW)));
+            row.spawn((
+                Text::default(),
+                u.font(if side.is_some() { 11.5 } else { 13.0 }),
+                TextColor(Color::WHITE),
+                PreviewLabel,
+            ));
         });
     });
 }
@@ -1799,6 +1999,45 @@ fn field(l: &mut ChildSpawnerCommands, u: Px, f: &FieldView, height: f32) {
     presses(&mut e, u, Target::Field(f.group));
 }
 
+/// The fitted mark is a shape as well as a colour. It is an overlay,
+/// so equipping an item cannot make a row taller or move the next one.
+fn fitted(c: &mut ChildSpawnerCommands, u: Px) {
+    c.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            top: u.v(2.0),
+            right: u.v(2.0),
+            width: u.v(16.0),
+            height: u.v(16.0),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border_radius: u.round(8.0),
+            ..default()
+        },
+        BackgroundColor(GOLD),
+        Pickable::IGNORE,
+    ))
+    .with_children(|badge| {
+        // A tick made of two strokes survives fonts without a check mark.
+        for (x, y, length, angle) in [(2.4, 8.0, 6.0, 45.0), (5.0, 7.0, 9.0, -45.0)] {
+            badge.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: u.v(x),
+                    top: u.v(y),
+                    width: u.v(length),
+                    height: u.v(2.4),
+                    border_radius: u.round(1.2),
+                    ..default()
+                },
+                UiTransform::from_rotation(Rot2::degrees(angle)),
+                BackgroundColor(DARK),
+                Pickable::IGNORE,
+            ));
+        }
+    });
+}
+
 fn square(g: &mut ChildSpawnerCommands, u: Px, group: usize, s: &SquareView, height: f32) {
     let mut e = g.spawn((
         Node {
@@ -1824,6 +2063,9 @@ fn square(g: &mut ChildSpawnerCommands, u: Px, group: usize, s: &SquareView, hei
             ));
         });
     }
+    if s.on {
+        e.with_children(|c| fitted(c, u));
+    }
     presses(&mut e, u, Target::Choice { group, at: s.at });
 }
 
@@ -1847,10 +2089,16 @@ fn picture(
             border_radius: u.round(5.0),
             ..default()
         },
-        BackgroundColor(if on { CHOSEN } else { CARD }),
+        BackgroundColor(if on {
+            CHOSEN
+        } else if trying {
+            FITTING_BG
+        } else {
+            CARD
+        }),
         BorderColor::all(match card.tone {
             Tone::On => GOLD,
-            Tone::Trying => Color::WHITE,
+            Tone::Trying => FITTING,
             _ => LINE,
         }),
     ));
@@ -1858,7 +2106,7 @@ fn picture(
         c.spawn((
             Node {
                 width: u.v(high * THUMB_ASPECT),
-                height: u.v(high),
+                height: u.v(high * THUMB_ASPECT / card.thumb.card_aspect()),
                 border_radius: u.round(3.0),
                 ..default()
             },
@@ -1871,23 +2119,21 @@ fn picture(
             TextLayout::justify(Justify::Center),
         ));
         if !card.word.is_empty() {
-            let word = if on {
-                format!("√ {}", card.word)
-            } else {
-                card.word.clone()
-            };
             c.spawn((
-                Text::new(word),
+                Text::new(&card.word),
                 u.font(if on || trying { 11.0 } else { WORD_FONT }),
                 TextColor(match card.tone {
                     Tone::On => GOLD,
-                    Tone::Trying => Color::WHITE,
+                    Tone::Trying => FITTING,
                     Tone::Plain => DIM,
                     Tone::Price => HEARTS,
                     Tone::Short => HEARTS.with_alpha(0.55),
                 }),
                 TextLayout::no_wrap(),
             ));
+        }
+        if on {
+            fitted(c, u);
         }
     });
     presses(&mut e, u, Target::Choice { group, at: card.at });
@@ -2058,13 +2304,186 @@ mod tests {
         }
     }
 
-    const SIZES: [(Vec2, f32); 5] = [
+    const SIZES: [(Vec2, f32); 10] = [
+        (Vec2::new(568.0, 320.0), 0.75),
+        (Vec2::new(320.0, 568.0), 0.75),
+        (Vec2::new(900.0, 880.0), 1.0),
+        (Vec2::new(1024.0, 768.0), 0.9),
+        (Vec2::new(850.0, 1334.0), 1.0),
         (Vec2::new(1280.0, 720.0), 1.0),
         (Vec2::new(1920.0, 1080.0), 1.0),
         (Vec2::new(390.0, 844.0), 0.75),
         (Vec2::new(375.0, 667.0), 0.75),
         (Vec2::new(844.0, 390.0), 0.75),
     ];
+
+    #[test]
+    fn the_mirror_and_the_pointer_agree_in_square_windows() {
+        for size in [
+            Vec2::new(568.0, 320.0),
+            Vec2::new(900.0, 880.0),
+            Vec2::new(1024.0, 768.0),
+        ] {
+            let width = side_share(size).unwrap();
+            assert!(width <= 0.6);
+            let edge = Vec2::new(width * size.x, size.y * 0.5);
+            for page in [true, false] {
+                assert!(on_panel(size, edge - Vec2::X, page));
+                assert!(!on_panel(size, edge + Vec2::X, page));
+            }
+        }
+        assert!(!on_phone(Vec2::new(1440.0, 900.0)));
+        assert!(panel_scale(Vec2::new(850.0, 1334.0)) > 1.5);
+    }
+
+    #[test]
+    fn only_a_stationary_choice_previews_and_only_once() {
+        let mut st = PagePointer::default();
+        let card = |at| Some(Target::Choice { group: 2, at });
+        assert_eq!(st.moved_to(card(1), 0.0), None);
+        assert_eq!(st.moved_to(card(2), 0.1), None);
+        assert_eq!(st.rested(0.16), None);
+        assert_eq!(st.moved_to(card(2), 0.20), None);
+        assert_eq!(
+            st.rested(0.25),
+            Some(WorkshopPointerEvent::PageHover(card(2)))
+        );
+        assert_eq!(st.rested(1.0), None);
+        assert_eq!(
+            st.moved_to(None, 1.1),
+            Some(WorkshopPointerEvent::PageHover(None))
+        );
+        st.moved_to(card(1), 1.2);
+        st.cancel();
+        assert_eq!(st.rested(2.0), None);
+        st.moved_to(card(1), 2.1);
+        st.take_focus();
+        assert_eq!(st.rested(2.4), None);
+        st.moved_to(card(1), 2.5);
+        assert_eq!(
+            st.rested(2.7),
+            Some(WorkshopPointerEvent::PageHover(card(1)))
+        );
+    }
+
+    #[test]
+    fn a_mouse_click_during_the_next_preview_picks_the_card_under_the_pointer() {
+        use bevy::time::TimeUpdateStrategy;
+        let mut app = panel_app(Vec2::new(1440., 900.), 1.0);
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(
+            std::time::Duration::from_millis(20),
+        ));
+        let mut page = long_page();
+        page.blocks = vec![BlockView::Colours {
+            group: 0,
+            title: "Colour".into(),
+            fields: vec![],
+            squares: (0..3)
+                .map(|at| SquareView {
+                    at,
+                    colour: Rgb(0x885522),
+                    on: at == 0,
+                    dash: false,
+                })
+                .collect(),
+            items: vec![],
+        }];
+        show(&mut app, &page);
+        let window = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(app.world())
+            .unwrap();
+        let card = |at| Target::Choice { group: 0, at };
+        let a = at(&mut app, card(1));
+        let b = at(&mut app, card(2));
+        let cursor = |app: &mut App, to: Vec2| {
+            app.world_mut()
+                .get_mut::<Window>(window)
+                .unwrap()
+                .set_cursor_position(Some(to));
+            app.update();
+        };
+        cursor(&mut app, Vec2::ONE);
+        pressed(&mut app);
+        cursor(&mut app, a.center());
+        frames(&mut app, 8);
+        assert_eq!(
+            pressed(&mut app),
+            [WorkshopPointerEvent::PageHover(Some(card(1)))]
+        );
+        cursor(&mut app, (a.center() + b.center()) * 0.5);
+        assert_eq!(pressed(&mut app), [WorkshopPointerEvent::PageHover(None)]);
+        cursor(&mut app, b.center());
+        frames(&mut app, 2);
+        assert!(app.world().resource::<PagePointer>().preview_pending());
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut().write_message(MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window,
+            });
+            app.update();
+        }
+        frames(&mut app, 12);
+        assert!(!app.world().resource::<PagePointer>().preview_pending());
+        assert_eq!(pressed(&mut app), [WorkshopPointerEvent::Page(card(2))]);
+        // Jump and click in the same frame, then return to the last
+        // card. The ordinary mouse-move handler never saw the jump.
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut().write_message(MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window,
+            });
+        }
+        cursor(&mut app, a.center());
+        assert_eq!(pressed(&mut app), [WorkshopPointerEvent::Page(card(1))]);
+        cursor(&mut app, b.center());
+        frames(&mut app, 8);
+        assert_eq!(
+            pressed(&mut app),
+            [WorkshopPointerEvent::PageHover(Some(card(2)))]
+        );
+    }
+
+    #[test]
+    fn switching_pages_cancels_even_the_same_target_under_the_finger() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            let mut page = long_page();
+            show(&mut app, &page);
+            let p = at(&mut app, Target::Buy).center();
+            touch(&mut app, TouchPhase::Started, p);
+            page.title = Some("Glasses".into());
+            show(&mut app, &page);
+            touch(&mut app, TouchPhase::Ended, p);
+            assert!(pressed(&mut app).is_empty());
+            assert_eq!(tap(&mut app, p), [WorkshopPointerEvent::Page(Target::Buy)]);
+        }
+    }
+
+    #[test]
+    fn previews_leave_the_grid_and_scroll_position_in_place() {
+        for (size, k) in SIZES {
+            let mut app = panel_app(size, k);
+            show(&mut app, &long_page());
+            let first = at(&mut app, Target::Value(0));
+            let buy = at(&mut app, Target::Buy);
+            for label in [Some("Carbon 45  ·  Enter to try on"), None] {
+                app.world_mut().resource_mut::<WorkshopView>().page_preview =
+                    label.map(String::from);
+                frames(&mut app, 4);
+                assert_eq!(at(&mut app, Target::Value(0)), first);
+                assert_eq!(at(&mut app, Target::Buy), buy);
+                let mut strip = app
+                    .world_mut()
+                    .query_filtered::<&Node, With<PreviewStrip>>();
+                let n = strip.single(app.world()).unwrap();
+                assert_eq!(n.display == Display::Flex, label.is_some());
+            }
+        }
+    }
 
     /// A tap presses what is under it, once, whatever the UI's scale; a
     /// finger never hovers.

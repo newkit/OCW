@@ -332,6 +332,49 @@ fn the_shader_follows_the_twin() {
     assert!(wet.contains("change * ambient * light * pbr.diffuse_occlusion"));
 }
 
+/// Display adaptation on riders and buildings. The light grid and
+/// hemisphere remain measurements of the scene before this step.
+#[test]
+fn green_bounce_keeps_its_brightness_and_a_little_of_its_colour() {
+    // CPU twin of pbr_ambient.wesl, applied before the material colour.
+    let adapt = |c: Vec3| {
+        let excess = c.y - c.x.max(c.z);
+        let amount = 0.8 * (excess / (c.y * 0.08).max(1e-6)).clamp(0.0, 1.0);
+        c.lerp(Vec3::splat(lum(c)), amount)
+    };
+    for c in [
+        Vec3::ZERO,
+        Vec3::ONE,
+        Vec3::new(0.92, 1.0, 1.25),  // open sky
+        Vec3::new(1.0, 0.7, 0.3),    // low sun
+        Vec3::new(0.26, 0.24, 0.20), // road
+    ] {
+        assert_eq!(adapt(c), c);
+    }
+    let skin = Vec3::new(0.52, 0.32, 0.22);
+    for c in [
+        Vec3::new(0.30, 0.33, 0.19), // under a rider above grass
+        Vec3::new(0.44, 0.85, 0.28), // in tree shade
+    ] {
+        let light = adapt(c);
+        assert!((lum(light) - lum(c)).abs() < 1e-6);
+        let spill = |c: Vec3| c.y - c.x.max(c.z);
+        assert!(spill(light) > 0.0 && spill(light) < 0.21 * spill(c));
+        assert!((light * skin).x > (light * skin).y);
+    }
+    let shader = include_str!("../pbr_ambient.wesl");
+    for line in [
+        "let excess = light.g - max(light.r, light.b);",
+        "let amount = 0.8 * saturate(excess / max(light.g * 0.08, 1e-6));",
+        "let grey = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));",
+        "return mix(light, vec3<f32>(grey), amount);",
+    ] {
+        assert!(shader.contains(line), "{line}");
+    }
+    let wet = include_str!("../wet.wesl");
+    assert!(wet.contains("light = pbr_ambient::adapted_bounce(light);"));
+}
+
 /// The photo drawn over the ground near the roads counts as drawn: its mean
 /// where it reaches, the plain ground elsewhere, never the fill.
 #[test]
@@ -519,7 +562,8 @@ fn the_ambient_shader_follows_the_twins() {
         format!("const ROAD_LEAST_M: f32 = {:.2};", road::LEAST_M),
         "let light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);".into(),
         "if local.a >= 1.0 {".into(),
-        "return mix(light, local.rgb, local.a);".into(),
+        "return adapted_bounce(local.rgb);".into(),
+        "return adapted_bounce(mix(light, local.rgb, local.a));".into(),
         format!(
             "if globals.scene[0].w > {}.5 {{",
             FreeLight::Hemisphere as u8

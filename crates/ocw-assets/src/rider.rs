@@ -430,7 +430,7 @@ pub mod hand {
     pub const PALM_HEEL_Y: f32 = -0.003;
     pub const PALM_END_Y: f32 = -0.09;
     /// Rings along the palm and points per ring.
-    const PALM_RINGS: usize = 8;
+    const PALM_RINGS: usize = 7;
     const PALM_SIDES: usize = 12;
 
     /// A smooth bump: 1 at `c`, falling to 0 at `half` away (cos²).
@@ -455,8 +455,10 @@ pub mod hand {
         use std::f32::consts::TAU;
         let n = palm_sign(side);
         // Along the palm (0 = heel, 1 = knuckles) and the end rounding.
-        const T: [f32; PALM_RINGS] = [0.0, 0.08, 0.22, 0.42, 0.62, 0.8, 0.92, 1.0];
-        const ROUND: [f32; PALM_RINGS] = [0.55, 0.84, 0.97, 1.0, 1.0, 0.99, 0.9, 0.62];
+        // Spend a single span on the heel tucked inside the cuff.
+        // Keep the tighter spacing where the fingers join the palm.
+        const T: [f32; PALM_RINGS] = [0.0, 0.17, 0.42, 0.62, 0.8, 0.92, 1.0];
+        const ROUND: [f32; PALM_RINGS] = [0.55, 0.95, 1.0, 1.0, 0.99, 0.9, 0.62];
         let mut verts = Vec::with_capacity(PALM_RINGS * PALM_SIDES + 2);
         for (t, round) in T.iter().zip(ROUND) {
             let y = PALM_HEEL_Y + (PALM_END_Y - PALM_HEEL_Y) * t;
@@ -788,11 +790,26 @@ pub mod glove {
     };
     pub const ALL: [Cuff; 4] = [MITT, GEL, FULL, WINTER];
 
-    /// The forearm's skin radius `d` (m) above the wrist (the forearm's
-    /// tube: 3.7 cm at the elbow, 2.6 cm at the wrist).
+    /// Radii on the near forearm. The first stretch is the tapered
+    /// part under every cuff, then the belly of the muscle and elbow.
+    pub(super) const WRIST: f32 = 0.026;
+    pub(super) const ELBOW: f32 = 0.0375;
+    pub(super) const TAPER: f32 = 0.116;
+    pub(super) const TAPER_R: f32 = 0.032;
+    pub(super) const BULGE: f32 = body::FOREARM - 0.064;
+    pub(super) const BULGE_R: f32 = 0.038;
+
+    /// Skin radius on the same rings as the near mesh, d metres up
+    /// the arm from the wrist. The cuff must clear even the first ring.
     pub fn forearm_radius(d: f32) -> f32 {
-        let t = (d / body::FOREARM).clamp(0.0, 1.0);
-        0.026 + (0.037 - 0.026) * t
+        let (lo, hi, a, b) = if d < TAPER {
+            (0., TAPER, WRIST, TAPER_R)
+        } else if d < BULGE {
+            (TAPER, BULGE, TAPER_R, BULGE_R)
+        } else {
+            (BULGE, body::FOREARM, BULGE_R, ELBOW)
+        };
+        a + (b - a) * ((d - lo) / (hi - lo)).clamp(0., 1.)
     }
 
     /// How far below the wrist the cuff's rounded end reaches (m).
@@ -805,14 +822,13 @@ pub mod glove {
         // (the same axis, so the same facets), from the top down.
         let ring = |d: f32, r: f32| Ring::circle(wrist + Vec3::Y * d, Vec3::NEG_Y, r);
         let at = |d: f32, extra: f32| ring(d, forearm_radius(d) + extra);
-        let r0 = forearm_radius(0.0) + c.off;
         let rings = [
             // The soft edge onto the skin, the rolled rim.
             at(c.len + 0.004, 0.0006),
             at(c.len, c.off + 0.001),
-            at(0.0, c.off),
-            // Rounded in round the heel of the hand.
-            ring(-0.5 * END_DEPTH, r0 * 0.87),
+            // The heel of the hand fills the end. Use its hidden
+            // ring's triangles for the visible joints instead.
+            at(-0.002, c.off),
         ];
         p.slot("glove").loft(
             &rings,
@@ -850,8 +866,8 @@ pub mod face {
     /// The eyebrows, above the round glasses' rims.
     pub const BROW: [f32; 3] = [0.031, 0.0275, -0.097];
     /// The ears' centres, behind the glasses' temples, under the helmet.
-    pub const EAR: [f32; 3] = [0.079, -0.011, -0.012];
-    pub const EAR_RADII: [f32; 3] = [0.0065, 0.016, 0.009];
+    pub const EAR: [f32; 3] = [0.078, -0.018, -0.006];
+    pub const EAR_RADII: [f32; 3] = [0.0065, 0.0235, 0.009];
     /// The lips' centre on the sculpted face (4N *Faces*; `crate::faces`
     /// places the lips, its tests hold this against the model): where the
     /// status sign's X is (`wear/mark-mouth-cross`, moved by
@@ -914,8 +930,10 @@ pub fn lower_lip_offset(open: f32) -> Vec3 {
 /// meet it (bug 2026-11-19: its top was level with the joints and
 /// narrower than the bent thighs' tops; `crate::hips` checks it).
 pub const SEAT: [[f32; 4]; 3] = [
-    [-0.07, 0.15, 0.1, 0.01],
-    [-0.03, 0.142, 0.095, 0.016],
+    // Taper the padding into both thighs below the hip joints.
+    // The bottom point stays against the saddle.
+    [-0.075, 0.107, 0.066, 0.007],
+    [-0.035, 0.144, 0.090, 0.016],
     [0.014, 0.134, 0.082, 0.028],
 ];
 
@@ -932,7 +950,8 @@ pub fn seat_sides(detail: Detail) -> u32 {
 
 /// The thigh's closed top (spec 2.6, 4N; bug 2026-11-19 "the legs of the
 /// rider are not connected to the body"): the leg's first rings as
-/// (height above the hip joint, radius), m, closed by a dome to
+/// (height above the hip joint, radius), m, before shaping the near
+/// model's second ring to meet the seat. Closed by a dome to
 /// [`THIGH_DOME`] above the joint, widening to the thigh. The thigh
 /// turns about the joint, so the dome stays in the seat and under the
 /// jersey in every pose: no open tube end beside the seat.
@@ -1680,7 +1699,20 @@ pub const SKULL_RADII: [f32; 3] = [0.078, 0.105, 0.095];
 pub(crate) fn skull_skin(s: &mut Shape, skull: Vec3, detail: Detail) {
     let bands = if detail == Detail::High { 7 } else { 4 };
     let radii = Vec3::from(SKULL_RADII);
+    let start = s.positions.len();
     s.ellipsoid(skull, radii, Quat::IDENTITY, bands, detail.sides());
+    if detail == Detail::High {
+        // The face and scalp overlap just inside the hairline. Shade
+        // both sides of that boundary with the same ellipsoid.
+        for (i, &v) in s.positions.iter().enumerate().skip(start) {
+            s.normals[i] = skull_normal(v - skull);
+        }
+    }
+}
+
+pub(crate) fn skull_normal(q: Vec3) -> Vec3 {
+    let r = Vec3::from(SKULL_RADII);
+    (q / (r * r)).normalize_or(Vec3::Y)
 }
 
 /// The neck's shape (m; bug 2026-11-28, 4N *Fixed: the neck and the
@@ -1698,9 +1730,12 @@ pub mod neck {
     pub const RINGS: [[f32; 4]; 5] = [
         [-0.075, 0.02, 0.058, 0.052],
         [-0.03, 0.014, 0.056, 0.05],
-        [0.015, 0.007, 0.053, 0.048],
-        [0.06, 0.0, 0.05, 0.046],
-        [0.1, -0.006, 0.047, 0.044],
+        [0.015, 0.008, 0.053, 0.047],
+        // The throat recedes into the underside of the jaw. Moving
+        // the front back before the turn also keeps the face grid
+        // from forming a second chin where it meets the neck.
+        [0.06, 0.0045, 0.048, 0.044],
+        [0.1, -0.003, 0.047, 0.044],
     ];
     /// The rounded top inside the skull above the neck's joint.
     pub const TOP: f32 = 0.125;
@@ -1733,6 +1768,7 @@ pub fn neck_pivot() -> Vec3 {
 /// head's one pivot: lifted with the head against the leaning torso its
 /// front came out of the jersey and left a gap under the throat.
 pub(crate) fn neck_skin(s: &mut Shape, detail: Detail) {
+    let first = s.positions.len();
     let j = neck_pivot();
     let rings: Vec<Ring> = neck::RINGS
         .iter()
@@ -1750,6 +1786,18 @@ pub(crate) fn neck_skin(s: &mut Shape, detail: Detail) {
         Cap::Open,
         Cap::Point(j + Vec3::new(0.0, neck::TOP, top[1])),
     );
+    if detail == Detail::High {
+        // Indirect light reaches the sides of the neck more easily than
+        // the hollow above the collar and the throat under the jaw.
+        for point in &s.positions[first..] {
+            let q = *point - j;
+            let under = (q.y / 0.065).clamp(0.0, 1.0);
+            let throat = ((0.042 - q.z) / 0.080).clamp(0.0, 1.0);
+            let collar = ((0.020 - q.y) / 0.045).clamp(0.0, 1.0);
+            let light = 1.0 - (0.10 + 0.30 * throat) * under - 0.20 * collar;
+            s.colors.push([light, light, light, 1.0]);
+        }
+    }
 }
 
 /// The neck's sides (rounder than a limb: the throat is seen up close).
@@ -1837,23 +1885,105 @@ pub fn chin_strap_path(detail: Detail) -> Vec<Vec3> {
 /// The sleeve's radius at the shoulder joint and at its hem (m).
 const SLEEVE_RADII: (f32, f32) = (0.0515, 0.047);
 
-/// The shoulders' caps: the middle's distance from the rider's middle and
-/// height above the torso's pivot (m) …
-const SHOULDER_CAP: [f32; 2] = [0.135, 0.444];
-/// … and how far on both sides of it the ends are, with their share of the
-/// middle's size: the inner one under the collar's slope, the outer one in
-/// the sleeve's ball.
-const SHOULDER_CAP_END: (f32, f32) = (0.055, 0.7);
-
-/// The upper half of a ball round a joint: its rings from the top (height
+/// A joint's profile, starting at its crown (height
 /// above the joint, radius) and the top's height, in shares of the radius.
 type Ball = (&'static [(f32, f32)], f32);
-/// The shoulder's ball, near and far (a blunt roof: four triangles more
-/// than an open tube).
-const SHOULDER_BALL: Ball = (&[(0.866, 0.5), (0.5, 0.866), (0.0, 1.0)], 1.0);
+/// Rounded deltoid: the fullest section sits below the joint, and the
+/// cloth tapers towards the sleeve. The far silhouette keeps its blunt cap.
+const SHOULDER_BALL: Ball = (&[(0.72, 0.55), (0.09, 0.99), (-1.12, 1.055)], 0.90);
 const SHOULDER_BALL_FAR: Ball = (&[(0.25, 0.97)], 0.9);
 /// The elbow's (near; its lower half would be hidden in the forearm).
 const ELBOW_BALL: Ball = (&[(0.707, 0.707), (0.0, 1.0)], 1.0);
+/// A soft elbow, the bulge of the upper forearm and its taper into
+/// the wrist. The cuff follows the exact same profile.
+const FOREARM_PROFILE: Ball = (
+    &[
+        (0.707, 0.707),
+        (0.0, 1.0),
+        (
+            (glove::BULGE - body::FOREARM) / glove::ELBOW,
+            glove::BULGE_R / glove::ELBOW,
+        ),
+        (
+            (glove::TAPER - body::FOREARM) / glove::ELBOW,
+            glove::TAPER_R / glove::ELBOW,
+        ),
+    ],
+    1.0,
+);
+
+/// A cycling shoe in the near model. Follow the heel, instep, ball and
+/// toe box. The two bottom edges form a flat, darker sole at the cleat.
+/// All three finishes share the same last. The rain cover adds thickness.
+fn cycling_shoe(shape: &mut Shape, ankle: Vec3, cover: f32, toe: f32) {
+    // Along the foot (−z), half width, height and lift of the toe.
+    let rows = [
+        (0.044 + cover, 0.036, 0.083, 0.0),
+        (-0.025, 0.044, 0.086, 0.0),
+        (-0.132, 0.049, 0.052, 0.0),
+        (-0.189, 0.039 - toe, 0.038, 0.005),
+    ];
+    let bottom = ankle + Vec3::Y * (body::CLEAT[1] - cover);
+    let mut points = Vec::new();
+    let mut tris = Vec::new();
+    let mut light = Vec::new();
+    const N: u32 = 8;
+    for (z, w, h, lift) in rows {
+        let w = w + cover;
+        let h = h + 2.0 * cover;
+        // Rubber sole, edge of the upper and the curve over the foot.
+        for (x, y, value) in [
+            (0.95, 0.011, 0.16),
+            (0.81, 0.0, 0.09),
+            (-0.81, 0.0, 0.09),
+            (-0.95, 0.011, 0.16),
+            (-1.0, 0.018, 0.92),
+            (-0.57, h, 1.0),
+            (0.57, h, 1.0),
+            (1.0, 0.018, 0.92),
+        ] {
+            points.push(bottom + Vec3::new(x * w, lift + y, z));
+            light.push(value);
+        }
+    }
+    let heel = points.len() as u32;
+    points.push(bottom + Vec3::new(0.0, 0.037, 0.055 + cover));
+    points.push(bottom + Vec3::new(0.0, 0.021, -0.215 - cover - toe));
+    light.extend([0.72, 0.65]);
+    for i in 0..N {
+        let j = (i + 1) % N;
+        for row in 0..3 {
+            let (a, b) = (row * N + i, row * N + j);
+            tris.extend([[a, b, a + N], [b, b + N, a + N]]);
+        }
+        tris.extend([[heel, j, i], [heel + 1, 3 * N + i, 3 * N + j]]);
+    }
+    let start = shape.positions.len();
+    shape.add_smooth(&points, &tris);
+    shape.colour_from(start, |i| [light[i], light[i], light[i], 1.0]);
+}
+
+/// Close the calf over the knee in the same loft. The old full sphere
+/// duplicated an entire hemisphere inside the shin. The shared rim also
+/// avoids the crease where that sphere cut through the skin or tights.
+fn shin_shell(shape: &mut Shape, calf: &[Ring], radius: f32, detail: Detail) {
+    let n = detail.sides();
+    if detail == Detail::Low {
+        shape.loft(calf, n, false, Cap::Open, Cap::Open);
+        return;
+    }
+    let knee = calf[0];
+    let mut rim = knee.scaled(0.75);
+    rim.centre += Vec3::Y * (0.707 * radius);
+    // The leg narrows directly below the kneecap, then fills
+    // out towards the back of the calf. Leave the sock rings alone.
+    let mut hollow = knee.lerp(&calf[1], 0.38).scaled(0.885);
+    hollow.centre.z -= 0.002;
+    let mut rings = vec![rim, knee, hollow];
+    rings.extend_from_slice(&calf[1..]);
+    let top = Cap::Point(knee.centre + Vec3::Y * radius);
+    shape.loft(&rings, n, false, top, Cap::Open);
+}
 
 /// A limb's tube (of `n` sides) from its `joint` down to `end`, closed over the joint by a
 /// ball round it (radii at the joint and at the end). A ball round the
@@ -1941,6 +2071,47 @@ pub const ZIP_OUT: f32 = 0.0015;
 /// between a front and a side column joined without gaps. Every added
 /// point lies on the faceted shell, so body A's shape is unchanged.
 pub fn jersey_body(detail: Detail) -> (Vec<Vec3>, Vec<[u32; 3]>) {
+    jersey_mesh(detail, None)
+}
+
+// The shoulder panel and the tops of the sleeves overlap the yoke
+// so the arm can turn freely. Shade the join like one continuous
+// surface. Keep the sleeve normals below the armpit and the original
+// chest and collar normals either side of the panel.
+fn shoulder_normals(shape: &mut Shape) {
+    for (&pos, normal) in shape.positions.iter().zip(&mut shape.normals) {
+        let q = pos - v(body::TORSO_PIVOT);
+        let x = q.x.abs();
+        let coverage =
+            ((q.y - 0.396) / 0.046).clamp(0.0, 1.0) * ((x - 0.055) / 0.065).clamp(0.0, 1.0);
+        if coverage == 0.0 {
+            continue;
+        }
+        let outer = (x - 0.162).max(0.0);
+        let n = Vec3::new(
+            q.x.signum() * (0.009 + outer * 0.86),
+            (q.y - 0.423).max(0.0),
+            q.z * 1.14,
+        )
+        .normalize_or(*normal);
+        *normal = normal.lerp(n, coverage).normalize_or(*normal);
+    }
+}
+
+fn jersey_collar() -> Ring {
+    let [cy, chw, chd, cz] = neck::COLLAR;
+    Ring {
+        centre: neck_pivot() + Vec3::new(0.0, cy, cz),
+        u: Vec3::X * chw,
+        v: Vec3::new(0.0, neck::COLLAR_TILT, -chd),
+    }
+}
+
+fn yoke(s: f32, c: f32) -> Vec3 {
+    v(body::TORSO_PIVOT) + Vec3::new(0.157 * c, 0.455 + 0.012 * c * c, 0.011 - 0.089 * s)
+}
+
+fn jersey_mesh(detail: Detail, collar: Option<Ring>) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let sides = jersey_sides(detail);
     let rings = jersey_rings();
     let pivot = v(body::TORSO_PIVOT);
@@ -1967,12 +2138,13 @@ pub fn jersey_body(detail: Detail) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     // The columns: (corner, half step to the next corner?, rows).
     let near = detail == Detail::High;
     let in_front = |t: f32| near && (1.0 / 12.0 - 1e-4..=5.0 / 12.0 + 1e-4).contains(&t);
+    let split_edge = |k: u32| in_front(k as f32 / n) && in_front((k + 1) as f32 / n);
     let mut columns: Vec<Vec<(f32, Vec3)>> = Vec::new();
     for k in 0..sides {
         let t = k as f32 / n;
         let rows = if in_front(t) { &fine } else { &coarse };
         columns.push(rows.iter().map(|(h, r)| (*h, corner(k, *h, *r))).collect());
-        if in_front(t) && in_front((k + 1) as f32 / n) {
+        if split_edge(k) {
             columns.push(
                 fine.iter()
                     .map(|(h, r)| (*h, (corner(k, *h, *r) + corner(k + 1, *h, *r)) * 0.5))
@@ -2002,6 +2174,43 @@ pub fn jersey_body(detail: Detail) -> (Vec<Vec3>, Vec<[u32; 3]>) {
                 k += 1;
             }
         }
+    }
+    if let Some(collar) = collar {
+        // One continuous surface, including the shoulders. Raise the
+        // trapezius on each side of the neck, leaving the centre line
+        // clear for the zip and the back of a tilted helmet.
+        let shoulder = verts.len() as u32;
+        for k in 0..sides {
+            let (s, c) = (k as f32 / n * std::f32::consts::TAU).sin_cos();
+            verts.push(yoke(s, c));
+        }
+        let rim = verts.len() as u32;
+        for k in 0..sides {
+            let (s, c) = (k as f32 / n * std::f32::consts::TAU).sin_cos();
+            verts.push(collar.centre + collar.u * c + collar.v * s + Vec3::Y * (0.026 * c * c));
+        }
+        let dip = verts.len() as u32;
+        verts.push(collar.centre - Vec3::Y * (neck::COLLAR_DIP + neck::COLLAR[0]));
+        // Join the extra columns at the chest into the regular ring.
+        // Reusing the last vertex of each column shares its normal too.
+        let top = |j: usize| starts[j % count] + columns[j % count].len() as u32 - 1;
+        let mut j = 0;
+        for k in 0..sides {
+            let next = (k + 1) % sides;
+            let (a, b) = (shoulder + k, shoulder + next);
+            let (c, d) = (rim + k, rim + next);
+            tris.push([top(j), top(j + 1), a]);
+            j += 1;
+            if split_edge(k) {
+                tris.push([top(j), top(j + 1), b]);
+                tris.push([top(j), b, a]);
+                j += 1;
+            } else {
+                tris.push([top(j), b, a]);
+            }
+            tris.extend([[a, b, c], [b, d, c], [c, d, dip]]);
+        }
+        debug_assert_eq!(j, count);
     }
     (verts, tris)
 }
@@ -2537,7 +2746,31 @@ pub fn build(detail: Detail) -> Model {
                 .iter()
                 .map(|[y, r]| (*y, *r))
                 .chain([(-0.14, 0.07), (shorts_end.y - hip.y, 0.06)])
-                .map(|(y, r)| Ring::circle(hip + Vec3::Y * y, Vec3::NEG_Y, r + k))
+                .map(|(y, r)| {
+                    let mut ring = Ring::circle(hip + Vec3::Y * y, Vec3::NEG_Y, r + k);
+                    if hi && (y == -0.14 || y == THIGH_TOP[1][0]) {
+                        // Pitch the upper ring down towards the back to
+                        // carry the seat into the legs. Keep the front high
+                        // under the jersey and the widest point inside the
+                        // hip plate. Both layers follow the same contour.
+                        let upper = y == THIGH_TOP[1][0];
+                        let width = if upper { 1.24 } else { 1.064 };
+                        let depth = if upper { 1.64 } else { 1.245 };
+                        ring.centre.x -= x.signum() * 0.005;
+                        if upper {
+                            ring.centre.z += 0.014;
+                            ring.centre.y = hip.y - 0.031;
+                        }
+                        for axis in [&mut ring.u, &mut ring.v] {
+                            axis.x *= width;
+                            axis.z *= depth;
+                            if upper {
+                                axis.y = -0.125 * axis.z;
+                            }
+                        }
+                    }
+                    ring
+                })
                 .collect();
             p.slot(slot).loft(
                 &rings,
@@ -2548,8 +2781,20 @@ pub fn build(detail: Detail) -> Model {
             );
         };
         short_leg(&mut p, "shorts", 0.0);
-        p.slot("skin")
-            .tube(shorts_end, knee, 0.057, 0.048, n, false);
+        if hi {
+            // The quadriceps taper faster on the outside of the
+            // thigh. The inner teardrop reaches lower, above the knee.
+            let quad = shorts_end.lerp(knee, 0.60) + Vec3::new(-x.signum() * 0.0016, 0.0, -0.0018);
+            let rings = [
+                Ring::circle(shorts_end, Vec3::NEG_Y, 0.057),
+                Ring::circle(quad, Vec3::NEG_Y, 0.052),
+                Ring::circle(knee, Vec3::NEG_Y, 0.0475),
+            ];
+            p.slot("skin").loft(&rings, n, false, Cap::Open, Cap::Open);
+        } else {
+            p.slot("skin")
+                .tube(shorts_end, knee, 0.057, 0.048, n, false);
+        }
         p.attach(&mut m, thigh);
         opt_node(&mut m, opt::SUIT_THIGH[s], thigh, |p| {
             short_leg(p, "jersey", 0.004)
@@ -2572,10 +2817,6 @@ pub fn build(detail: Detail) -> Model {
         let mut p = Parts::new();
         let ankle = knee - Vec3::Y * body::SHIN;
         let sock = ankle + Vec3::Y * 0.11;
-        if hi {
-            p.slot("skin")
-                .ellipsoid(knee, Vec3::splat(0.05), Quat::IDENTITY, 4, n);
-        }
         let calf = [knee, knee - Vec3::Y * 0.12 + Vec3::Z * 0.012, sock];
         // The skin under the socks (bug 2026-12-19: holes at the back of
         // the socks' top end). The calf bulges backwards and tapers to
@@ -2592,8 +2833,7 @@ pub fn build(detail: Detail) -> Model {
         let calf_path = [calf[0], calf[1], calf_end];
         let calf_radii = [0.048, 0.054, 0.036 - 0.018 * (CALF_INSIDE / 0.2)];
         let calf_rings = crate::mesh::sweep_rings(&calf_path, &calf_radii);
-        p.slot("skin")
-            .loft(&calf_rings, n, false, Cap::Open, Cap::Open);
+        shin_shell(p.slot("skin"), &calf_rings, 0.05, detail);
         sock_shell(
             p.slot("sock"),
             &calf_rings,
@@ -2604,12 +2844,8 @@ pub fn build(detail: Detail) -> Model {
         );
         p.attach(&mut m, shin);
         opt_node(&mut m, opt::TIGHTS_SHIN[s], shin, |p| {
-            if hi {
-                p.slot("shorts")
-                    .ellipsoid(knee, Vec3::splat(0.054), Quat::IDENTITY, 4, n);
-            }
-            p.slot("shorts")
-                .sweep(&calf, &[0.052, 0.058, 0.04], n, false);
+            let rings = crate::mesh::sweep_rings(&calf, &[0.052, 0.058, 0.04]);
+            shin_shell(p.slot("shorts"), &rings, 0.054, detail);
             p.slot("shorts")
                 .tube(sock, ankle + Vec3::Y * 0.02, 0.04, 0.037, n, false);
         });
@@ -2635,6 +2871,10 @@ pub fn build(detail: Detail) -> Model {
         // Shoes: heel to toe along -Z, the sole at the cleat's height.
         let sole = ankle.y + body::CLEAT[1];
         let shoe = |p: &mut Parts, slot: &'static str, k: f32, toe: f32| {
+            if hi {
+                cycling_shoe(p.slot(slot), ankle, k, toe);
+                return;
+            }
             let r = |z: f32, hw: f32, top: f32| Ring {
                 centre: Vec3::new(x, 0.5 * (sole - k + top), ankle.z + z),
                 u: Vec3::X * (hw + k),
@@ -2680,43 +2920,46 @@ pub fn build(detail: Detail) -> Model {
     let mut p = Parts::new();
     let t = |y: f32, hw: f32, hd: f32, z: f32| ring(pivot.y + y, hw, hd, pivot.z + z);
     let neck = pivot + Vec3::Y * body::TORSO;
-    {
-        let (verts, tris) = jersey_body(detail);
-        p.slot("jersey").add_smooth(&verts, &tris);
-    }
     // The shoulders slope up to the collar round the neck (the trapezius
     // under the jersey; bug 2026-11-28), whose opening dips into the
     // jersey: the neck goes into it, never stands on a flat cone.
-    let shoulders = jersey_rings()[JERSEY_SHELL.len() - 1];
-    let [cy, chw, chd, cz] = neck::COLLAR;
-    let collar = Ring {
-        centre: neck + Vec3::new(0.0, cy, cz),
-        u: Vec3::X * chw,
-        v: Vec3::new(0.0, neck::COLLAR_TILT, -chd),
-    };
-    p.slot("jersey").loft(
-        &[shoulders, collar],
-        jersey_sides(detail),
-        false,
-        Cap::Open,
-        Cap::Point(neck + Vec3::new(0.0, -neck::COLLAR_DIP, cz)),
-    );
+    let collar = jersey_collar();
+    let (verts, tris) = jersey_mesh(detail, hi.then_some(collar));
+    p.slot("jersey").add_smooth(&verts, &tris);
+    if hi {
+        shoulder_normals(p.slot("jersey"));
+    }
+    if !hi {
+        let shoulders = jersey_rings()[JERSEY_SHELL.len() - 1];
+        p.slot("jersey").loft(
+            &[shoulders, collar],
+            jersey_sides(detail),
+            false,
+            Cap::Open,
+            Cap::Point(neck + Vec3::new(0.0, -neck::COLLAR_DIP, neck::COLLAR[3])),
+        );
+    }
     if hi {
         // The jersey's zip in the accent colour runs down the chest: a
         // band 6 mm wide just in front of the jersey's middle, with a
         // point on every row of the shell, so on the feminine bodies it
         // follows the chest's arc ([`crate::figure::warp`]).
         let sides = jersey_sides(detail);
-        let mut rows: Vec<f32> = ZIP_ROWS.to_vec();
-        rows.sort_by(|a, b| b.total_cmp(a));
+        let hem = jersey_rings()[0];
+        let rows =
+            [collar.centre + collar.v, yoke(1.0, 0.0)]
+                .into_iter()
+                .chain(ZIP_ROWS.into_iter().chain([0.03]).map(|h| {
+                    shell_corner(sides, sides / 4, pivot.y + h, 0.0).expect("on the shell")
+                }))
+                .chain([hem.centre + hem.v]);
         let mut band = Vec::new();
-        for h in &rows {
-            let front = shell_corner(sides, sides / 4, pivot.y + h, 0.0).expect("on the shell");
+        for front in rows {
             for x in [-ZIP_HALF_WIDTH, ZIP_HALF_WIDTH] {
                 band.push(Vec3::new(x, front.y, front.z - ZIP_OUT));
             }
         }
-        let tris: Vec<[u32; 3]> = (0..rows.len() as u32 - 1)
+        let tris: Vec<[u32; 3]> = (0..band.len() as u32 / 2 - 1)
             .flat_map(|i| {
                 let (a, b, c, d) = (2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 3);
                 [[a, b, c], [b, d, c]]
@@ -2760,15 +3003,20 @@ pub fn build(detail: Detail) -> Model {
                     // Lying along the shoulder, its ends under the
                     // collar's slope and in the sleeve's ball: the line
                     // from the neck runs out to the arm without a notch.
-                    let (reach, k) = SHOULDER_CAP_END;
-                    let rings = [(-reach, k), (0.0, 1.0), (reach, k)].map(|(x, k)| Ring {
-                        centre: pivot + Vec3::new(s * (SHOULDER_CAP[0] + x), SHOULDER_CAP[1], 0.0),
+                    let rings = [
+                        (0.064, 0.466, 0.77),
+                        (0.127, 0.452, 1.00),
+                        (0.181, 0.447, 0.91),
+                    ]
+                    .map(|(x, y, k)| Ring {
+                        centre: pivot + Vec3::new(s * x, y, 0.0),
                         u: Vec3::Y * high * k,
                         v: Vec3::Z * deep * k,
                     });
                     p.slot("jersey")
                         .loft(&rings, n, false, Cap::Open, Cap::Open);
                 }
+                shoulder_normals(p.slot("jersey"));
             }
         });
     }
@@ -3045,7 +3293,21 @@ pub fn build(detail: Detail) -> Model {
         let elbow = shoulder - Vec3::Y * body::UPPER_ARM;
         let ball = if hi { SHOULDER_BALL } else { SHOULDER_BALL_FAR };
         limb_with_ball(p.slot("jersey"), shoulder, sleeve, SLEEVE_RADII, ball, n);
-        p.slot("skin").tube(sleeve, elbow, 0.042, 0.037, n, false);
+        if hi {
+            shoulder_normals(p.slot("jersey"));
+            // The triceps round out the back of the arm below the cuff.
+            // Keep the entire section inside even the fitted long sleeve.
+            let muscle = sleeve.lerp(elbow, 0.35) + Vec3::Z * 0.001;
+
+            let rings = [
+                Ring::circle(sleeve, Vec3::NEG_Y, 0.042),
+                Ring::circle(muscle, Vec3::NEG_Y, 0.043),
+                Ring::circle(elbow, Vec3::NEG_Y, 0.0355),
+            ];
+            p.slot("skin").loft(&rings, n, false, Cap::Open, Cap::Open);
+        } else {
+            p.slot("skin").tube(sleeve, elbow, 0.042, 0.037, n, false);
+        }
         p.attach(&mut m, upper);
         // Sleeves to the elbow (aero jersey, skinsuit, long sleeves).
         opt_node(&mut m, opt::SLEEVE_UPPER[s], upper, |p| {
@@ -3060,7 +3322,14 @@ pub fn build(detail: Detail) -> Model {
         let mut p = Parts::new();
         let wrist = elbow - Vec3::Y * body::FOREARM;
         if hi {
-            limb_with_ball(p.slot("skin"), elbow, wrist, (0.038, 0.026), ELBOW_BALL, n);
+            limb_with_ball(
+                p.slot("skin"),
+                elbow,
+                wrist,
+                (glove::ELBOW, glove::WRIST),
+                FOREARM_PROFILE,
+                n,
+            );
         } else {
             p.slot("skin").tube(elbow, wrist, 0.037, 0.026, n, false);
         }
@@ -3191,6 +3460,95 @@ mod tests {
     use super::*;
     use crate::pose::RiderRig;
     use crate::stable::Stable;
+
+    #[test]
+    fn a_flat_sole_covers_the_cleat_and_the_toe_curls_up() {
+        for (cover, toe) in [(0.0, 0.0), (0.0, 0.006), (0.005, 0.0)] {
+            let mut shoe = Shape::default();
+            cycling_shoe(&mut shoe, Vec3::ZERO, cover, toe);
+            assert_eq!(shoe.positions.len(), shoe.colors.len());
+            let [_, sole, cleat] = body::CLEAT;
+            let floor = sole - cover;
+            let mut support = [false; 2];
+            let mut tip = false;
+            for (p, colour) in shoe.positions.iter().zip(shoe.colours()) {
+                assert!(p.y >= floor);
+                if p.z < -0.18 {
+                    assert!(p.y > floor);
+                    tip = true;
+                }
+                if p.y == floor {
+                    assert!(colour[0] < 0.2 && colour[3] == 1.0);
+                    support[usize::from(p.z < cleat)] = true;
+                }
+            }
+            assert!(tip && support == [true, true]);
+            // A face on the flat part of the sole points down, and
+            // the shoe is closed, with opposite winding on each edge.
+            let mut edges = std::collections::BTreeMap::new();
+            let (triangles, extra) = shoe.indices.as_chunks::<3>();
+            assert!(extra.is_empty());
+            for t in triangles {
+                let [a, b, c] = t.map(|i| shoe.positions[i as usize]);
+                let n = (b - a).cross(c - a);
+                assert!(n.length_squared() > 0.0);
+                if a.y == floor && b.y == floor && c.y == floor {
+                    assert!(n.y < 0.0);
+                }
+                for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    let uses = edges.entry((u.min(v), u.max(v))).or_insert([0, 0]);
+                    uses[usize::from(u > v)] += 1;
+                }
+            }
+            assert!(edges.values().all(|e| *e == [1, 1]));
+        }
+    }
+
+    #[test]
+    fn glove_fit_tracks_the_actual_tapered_forearm() {
+        let model = build(Detail::High);
+        for name in crate::pose::nodes::FOREARM {
+            let node = &model.nodes[model.node(name).unwrap()];
+            let mut in_taper = false;
+            for [x, y, z] in node.primitives.iter().flat_map(|p| &p.positions).copied() {
+                if y > 0.0 {
+                    continue;
+                }
+                let d = body::FOREARM + y;
+                let r = (x * x + z * z).sqrt();
+                assert!(
+                    (r - glove::forearm_radius(d)).abs() < 0.00001,
+                    "{name} at {d}: {r}"
+                );
+                in_taper |= d > 0.05 && d < body::FOREARM * 0.65;
+            }
+            assert!(in_taper);
+        }
+    }
+
+    #[test]
+    fn the_near_jersey_is_joined_right_up_to_the_collar() {
+        let (points, tris) = jersey_mesh(Detail::High, Some(jersey_collar()));
+        let mut edges = std::collections::BTreeMap::new();
+        for [a, b, c] in tris {
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                assert_ne!(p, q);
+                let used = edges.entry((p.min(q), p.max(q))).or_insert([0, 0]);
+                used[usize::from(p > q)] += 1;
+            }
+        }
+        let mut open = 0;
+        for ((p, q), used) in edges {
+            if used != [1, 1] {
+                assert_eq!(used[0] + used[1], 1);
+                for i in [p, q] {
+                    assert!(above_hem(points[i as usize]).abs() < 1e-5);
+                }
+                open += 1;
+            }
+        }
+        assert!(open >= jersey_sides(Detail::High));
+    }
 
     /// The newk.it kit's chest wordmark (spec 14 Phase 8, 8E) faces the
     /// front for every build: the pattern sits in the rest coordinates

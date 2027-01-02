@@ -385,8 +385,17 @@ def main():
             def watts():
                 return float(steer(pg).get("key_power_w") or 0)
 
-            top = (w * 0.6, (zones[0] + (59 if portrait else 0)) / 2 + 30)
-            bottom = (w * 0.22, (zones[1] + h) / 2 - 20)
+            # On the upright phone the location button and the preview bar
+            # occupy part of the power zones. Tap the road beside / above them.
+            if portrait:
+                top = (w * 0.83, (zones[0] + 59) / 2 + 30)
+                bottom = (w * 0.22, zones[1] + 27)
+            else:
+                top = (w * 0.6, zones[0] / 2 + 30)
+                bottom = (w * 0.22, (zones[1] + h) / 2 - 20)
+            hits = pg.evaluate("points => points.map(([x, y]) => document.elementFromPoint(x, y)?.id)",
+                               [top, bottom])
+            check(f"{label}: both power taps hit the ride canvas", hits == ["ocw-canvas", "ocw-canvas"], hits)
             l0, p0 = line(pg), watts()
             tap(pg, *top)
             p1, l1 = watts(), line(pg)

@@ -1542,8 +1542,8 @@ impl Library {
                     .clone(),
             );
         }
-        // Painted, plain and plastic parts need no shader of their own:
-        // the standard material (clear coat, finish) batches across riders.
+        // Keep plain parts that do not overlap a layer of gear on the
+        // standard material. They batch across riders.
         if !surface.needs_shader() {
             return PartMaterial::Plain(
                 self.plain_near
@@ -4609,8 +4609,8 @@ pub(crate) mod tests {
         assert!(suit.contains(&POCKETS) && suit.contains(&POCKET_BAND));
     }
 
-    /// Materials per node and LOD (spec §14 Phase 8 T6): every near part
-    /// is drawn with the gear shader – its kind from slot and node, the
+    /// Materials per node and LOD (spec §14 Phase 8 T6): near parts
+    /// with the gear shader take their kind from slot and node, the
     /// jersey with the design's pattern and number –, every far part and
     /// the ghost with a plain material, the far jersey in the pattern's
     /// dominant colour; near meshes carry their rest coordinates.
@@ -4648,6 +4648,7 @@ pub(crate) mod tests {
         let (mut plain_near, mut clear_coated) = (0, 0);
         let mut kinds = std::collections::BTreeSet::new();
         let mut saddle = std::collections::BTreeSet::new();
+        let mut skin = std::collections::BTreeSet::new();
         for (parent, is_far, mesh, g, s) in rows {
             let node = w
                 .get::<Name>(parent)
@@ -4687,6 +4688,9 @@ pub(crate) mod tests {
                 let m = w.resource::<Assets<GearMaterial>>().get(&g.0).unwrap();
                 let l = m.extension.look;
                 kinds.insert(l.kind());
+                if l.kind() == gear::GearKind::Plain.code() {
+                    skin.insert(node.clone());
+                }
                 if l.mode.y == 1.0 {
                     jerseys += 1;
                     assert_eq!(l.mode.z, ocw_core::KitPattern::Stripes.wire() as f32);
@@ -4698,14 +4702,23 @@ pub(crate) mod tests {
             }
         }
         assert!(near > 20 && far > 3, "{near} {far}");
+        // The scalp under the hair and both legs under the kit must
+        // use the same eye-relative projection as their outer layer.
+        for node in [nodes::HEAD]
+            .into_iter()
+            .chain(nodes::THIGH)
+            .chain(nodes::SHIN)
+        {
+            assert!(skin.contains(node), "{node} missing from {skin:?}");
+        }
         // The saddle: leather (its rails: metal).
         assert!(
             saddle.contains(&gear::GearKind::Leather.code()),
             "{saddle:?}"
         );
         assert!(jerseys > 0 && far_jerseys > 0);
-        // Skin, hair, the painted frame (clear coat), the helmet without
-        // the pattern: standard materials.
+        // Plain parts such as an unpatterned helmet still batch on
+        // standard materials, some with a clear coat.
         assert!(
             plain_near > 5 && clear_coated > 0,
             "{plain_near} {clear_coated}"
