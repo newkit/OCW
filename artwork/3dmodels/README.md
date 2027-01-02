@@ -80,9 +80,10 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   with `ocw-assets model export-all`. Each bike file also includes a distant
   seated rider in `lod1`. Re-export it when the far body changes and check
   the changed meshes with `make models-diff BASE=origin/main`.
-  The two face profiles share the eye and glasses anchors. The underside
-  of each jaw and the bare edge of the hair at the nape close inside
-  the skull. The neck turns on a separate joint. An open lid clears the eye.
+  All seven faces and both ends of each morph share the eye and glasses
+  anchors. An open lid clears the eye. The underside of each jaw and the
+  bare edge of the hair close inside the skull. End the short and buzz
+  cuts at the head joint so they stay clear of a turning neck.
   The jersey joins the yoke and collar on shared edges, and each glove
   has to clear the forearm at its cuff. The shoes share a profile from
   heel to toe, with a flat sole across the cleat and a raised toe box.

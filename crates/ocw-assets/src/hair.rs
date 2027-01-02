@@ -1378,6 +1378,14 @@ fn bare(fit: Fit, k: f32) -> f32 {
     if fit == Fit::Bare { k } else { 1.0 }
 }
 
+/// A close cut ends on the head. Otherwise the last dense row sits
+/// over the widest neck and travels out with the head on a turn. Fade
+/// one grid row sooner at the back, leaving the ears and temples alone.
+fn close_cut(a: At, soft: f32) -> f32 {
+    let nape = 1.0 - smooth((a.th.to_degrees().abs() - 26.0) / 38.0);
+    natural(a.th, a.ph + 7f32.to_radians() * nape, soft)
+}
+
 /// Short (the default): about a centimetre on top, shorter at the sides
 /// and the nape, a natural hairline, combed from the crown.
 fn short(s: &mut Shape, fit: Fit) {
@@ -1385,7 +1393,7 @@ fn short(s: &mut Shape, fit: Fit) {
     let style = move |a: At| V {
         // Several locks taper towards the temples and nape. Spread
         // their transition over more than one 7–8 degree grid row.
-        dense: natural(a.th, a.ph, 10.0 - 4.0 * front(a)),
+        dense: close_cut(a, 10.0 - 4.0 * front(a)),
         lift: (0.0035 + 0.0065 * top(a) + 0.002 * front(a) * top(a)) * k,
         shade: 1.0,
         flow: flow_crown(a),
@@ -1396,7 +1404,7 @@ fn short(s: &mut Shape, fit: Fit) {
 /// Buzz cut: two millimetres all over, the scalp showing through.
 fn buzz(s: &mut Shape, fit: Fit) {
     let style = |a: At| V {
-        dense: 0.88 * natural(a.th, a.ph, 10.0 - 3.5 * front(a)),
+        dense: 0.88 * close_cut(a, 10.0 - 3.5 * front(a)),
         lift: 0.0022,
         shade: 1.0,
         flow: flow_crown(a),
@@ -2997,6 +3005,30 @@ mod tests {
             .zip(list.iter())
             .chain([(rider::opt::HAIR_FRINGE, fringe)])
             .collect()
+    }
+
+    /// The head joint is at the top of the neck. On a head turn the
+    /// close cuts used to reach 24–26 mm below it, leaving a point
+    /// sticking out behind the slimmer figures in profile.
+    #[test]
+    fn short_hair_stops_at_the_nape() {
+        use crate::rider::body::{TORSO, TORSO_PIVOT};
+        let joint = Vec3::from(TORSO_PIVOT) + Vec3::Y * TORSO + Vec3::from(rider::HEAD_JOINT);
+        for fit in [Fit::Helmet, Fit::Bare] {
+            for k in [0, 1] {
+                let piece = style_parts(k, fit);
+                let hair = shape(&piece);
+                let lowest = hair
+                    .positions
+                    .iter()
+                    .zip(&hair.colors)
+                    .filter(|(p, c)| p.z > joint.z && c[0] > 0.33)
+                    .map(|(p, _)| p.y - joint.y)
+                    .reduce(f32::min)
+                    .expect("back of the head");
+                assert!((-0.010..0.010).contains(&lowest), "{k} {fit:?} {lowest}");
+            }
+        }
     }
 
     /// Every piece the same, bit for bit, built twice; every number
