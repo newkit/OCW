@@ -727,6 +727,11 @@ impl Face {
                     }
                 }
                 let over = skin + OVER;
+                // As the chin runs back into the throat, lift the sides
+                // towards the ears. A level underside here made a second
+                // straight edge appear under the chin in the mirror.
+                let under = smooth((-h - 0.087) / 0.019);
+                form -= 0.016 * under * a.sin().powi(2);
                 // Towards the temples the face ends earlier: the hair
                 // lies on the head's own skin there.
                 let side = a_max - 34f32.to_radians() * smooth(h / h_top);
@@ -2312,6 +2317,23 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn the_underside_of_the_jaw_rises_at_both_sides_of_the_throat() {
+        for k in 0..2 * SHAPES {
+            let face = face_end(k);
+            let (cols, rows) = face.size();
+            // The very last row is buried. The contour just before
+            // that used to run level for the whole width of the jaw.
+            let y = |i| face.vertex(i, rows - 2).0.y;
+            let centre = y(cols / 2);
+            for (inside, outside) in [(4, 1), (cols - 5, cols - 2)] {
+                let cheek = y(outside);
+                assert!(centre < y(inside) && y(inside) < cheek, "face {k}");
+                assert!(cheek - centre > 0.003, "face {k}: {}", cheek - centre);
             }
         }
     }

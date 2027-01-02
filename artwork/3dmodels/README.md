@@ -82,9 +82,11 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   the changed meshes with `make models-diff BASE=origin/main`.
   All seven faces and both ends of each morph share the eye and glasses
   anchors. An open lid clears the eye. Fit both nostrils to the triangles
-  under the nose throughout the morph. The underside of each jaw and the
-  bare edge of the hair close inside the skull. End the short and buzz
-  cuts at the head joint so they stay clear of a turning neck.
+  under the nose throughout the morph. Raise the sides of each jaw towards
+  the ears, leaving the central line from the chin to the throat in place.
+  Fit the helmet straps to this curve. The rim of the jaw and the bare
+  edge of the hair close inside the skull. End the short and buzz cuts
+  at the head joint so they stay clear of a turning neck.
   The jersey joins the yoke and collar on shared edges, and each glove
   has to clear the forearm at its cuff. The shoes share a profile from
   heel to toe, with a flat sole across the cleat and a raised toe box.
