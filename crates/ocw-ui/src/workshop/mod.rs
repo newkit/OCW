@@ -2683,11 +2683,11 @@ fn workshop_input(
     mut console: ResMut<ConsoleState>,
     mut state: ResMut<WorkshopState>,
     mut ride_now: ResMut<RideNow>,
-    (host, mut navigation, signed_out, panel, menu): (
+    (host, mut navigation, signed_out, mut panel, menu): (
         Option<Res<WorkshopHost>>,
         ResMut<PageNavigation>,
         Option<Res<SignedOut>>,
-        Option<Res<ocw_render::workshop_page::PagePointer>>,
+        Option<ResMut<ocw_render::workshop_page::PagePointer>>,
         Option<Res<ocw_render::menu::MenuView>>,
     ),
 ) {
@@ -2866,9 +2866,34 @@ fn workshop_input(
         if twice {
             acts.retain(|a| !matches!(a, Act::Activate(_)));
         }
+        // A button has priority even on the frame the mouse preview
+        // would open, and even if the marker has reached a row end.
+        let navigating = acts.iter().any(|a| {
+            matches!(
+                a,
+                Act::Left
+                    | Act::Right
+                    | Act::Up
+                    | Act::Down
+                    | Act::Confirm
+                    | Act::Back
+                    | Act::SlotPrev
+                    | Act::SlotNext
+                    | Act::Action
+            )
+        });
+        if navigating {
+            st.leave_at = None;
+            if let Some(p) = panel.as_deref_mut() {
+                p.take_focus();
+            }
+        }
         for e in pointer_events {
             // The pointer left a picture: what is on comes back a moment
             // later, unless it is over another one by then (spec 4R).
+            if navigating && matches!(e, WorkshopPointerEvent::PageHover(_)) {
+                continue;
+            }
             st.leave_at =
                 (e == WorkshopPointerEvent::PageHover(None)).then_some(now + LEAVE_DELAY_S);
             if twice && !matches!(e, WorkshopPointerEvent::PageHover(_)) {
@@ -2894,7 +2919,11 @@ fn workshop_input(
                 WorkshopPointerEvent::GoRide => Act::GoRide,
             });
         }
-        if st.leave_at.is_some_and(|t| now >= t) {
+        // The gap between cards can use up part of the grace period.
+        // Wait for the next preview instead of briefly switching back.
+        if st.leave_at.is_some_and(|t| now >= t)
+            && !panel.as_deref().is_some_and(|p| p.preview_pending())
+        {
             st.leave_at = None;
             acts.push(Act::Hover(None));
         }
@@ -3064,6 +3093,7 @@ pub fn page_json(v: &WorkshopView) -> Option<serde_json::Value> {
         "hearts": p.hearts,
         "targets": p.targets().into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "mark": v.page_focus.map(|(t, _)| t.name()),
+        "preview": v.page_preview,
         "box": p.buy.as_ref().map(|b| serde_json::json!({
             "name": b.name,
             "place": b.place,
@@ -3229,18 +3259,21 @@ fn write_view(
             .collect()
     };
     // The open panel (4T).
-    let page = scene.panel_view(&ctx).map(|mut p| {
-        p.hearts = if state.wallet.training {
-            String::new()
-        } else {
-            hearts(balance)
-        };
-        if p.tabs.1 == 2 {
-            p.above
-                .extend(injury_card(g.rider_condition(state.wallet.clock())));
-        }
-        p
-    });
+    let (page, page_preview) = scene
+        .panel_with_preview(&ctx, Some(state.active))
+        .map(|(mut p, label)| {
+            p.hearts = if state.wallet.training {
+                String::new()
+            } else {
+                hearts(balance)
+            };
+            if p.tabs.1 == 2 {
+                p.above
+                    .extend(injury_card(g.rider_condition(state.wallet.clock())));
+            }
+            (Some(p), label)
+        })
+        .unwrap_or_default();
     let page_focus = scene
         .page
         .as_ref()
@@ -3307,6 +3340,7 @@ fn write_view(
         moving: scene.cam.moving(),
         parts,
         page_focus,
+        page_preview,
         // No ride HUD in the workshop (the user, 2026-12-01; v7.96): only
         // the hearts at the top.
         status: String::new(),

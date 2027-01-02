@@ -4,7 +4,8 @@
 //! real models, made off screen under a light of their own – rendered
 //! **once** into an image and kept ([`Thumbnails`]: least recently used out
 //! beyond [`CACHE_SIZE`]). A camera draws a picture for a few frames
-//! ([`FRAMES_PER_THUMB`], at most [`AT_ONCE`] cameras at a time), then it,
+//! ([`FRAMES_PER_THUMB`] for a new view, `REPEAT_FRAMES` for another look
+//! in a ready view, at most [`AT_ONCE`] cameras at a time), then it,
 //! its lights and the model go and only the image stays. Until then the
 //! picture is not shown ([`ThumbCache::ready`]): its place has the
 //! picture's own ground ([`ground`]) and three loading dots.
@@ -33,9 +34,13 @@ pub const THUMB_LAYER: usize = 9;
 pub const THUMB_SIZE: UVec2 = UVec2::new(240, 160);
 /// Width over height.
 pub const THUMB_ASPECT: f32 = THUMB_SIZE.x as f32 / THUMB_SIZE.y as f32;
-/// Frames a thumbnail camera renders before it is put away: the first ones
-/// ask for the meshes and pipelines.
+/// Frames for a fresh camera setup. The first ones ask for the meshes
+/// and pipelines.
 pub const FRAMES_PER_THUMB: u32 = 14;
+/// Another rider in the same framing still needs the upload, extraction
+/// and drawing of its own model. Keep the five startup frames and allow
+/// one more draw. A pipeline request restores the full settling period.
+const REPEAT_FRAMES: u32 = FRAMES_PER_THUMB - SETTLED_FRAMES + 1;
 /// Its last frames wait while the graphics card still compiles: a picture
 /// closed before its pipelines were there stayed empty for good.
 pub const SETTLED_FRAMES: u32 = 9;
@@ -62,12 +67,43 @@ pub enum ThumbKey {
     Rider(RiderThumb),
 }
 
+impl ThumbKey {
+    /// Keep the camera and its render target fixed. These two portraits
+    /// have room on each side, so the grid can show a larger face or
+    /// torso by cropping just the background. The card grows vertically
+    /// in proportion, preserving the width of the jaw and shoulders.
+    fn crop(&self) -> Option<Rect> {
+        let Self::Rider(r) = self else { return None };
+        let width = match r.shot {
+            RiderShot::FaceFront => 156.0,
+            RiderShot::Figure => 184.0,
+            _ => return None,
+        };
+        let size = THUMB_SIZE.as_vec2();
+        Some(Rect::from_center_size(size * 0.5, Vec2::new(width, size.y)))
+    }
+
+    pub(super) fn card_aspect(&self) -> f32 {
+        self.crop().map_or(THUMB_ASPECT, |r| r.width() / r.height())
+    }
+}
+
 /// The rider's stage: a cool grey between dark hair and white cloth.
 const RIDER: Stage = Stage {
     ground: Color::srgb(0.50, 0.55, 0.61),
     key: 1500.0,
     edge: 1300.0,
     ambient: 420.0,
+};
+
+/// A front portrait needs the same modelling light as the mirror.
+/// Too much fill flattens the cheekbones and washes out the eyes on
+/// the smaller cards. Keep the rim light for dark hair and fabrics.
+const PORTRAIT: Stage = Stage {
+    key: 1080.0,
+    edge: 980.0,
+    ambient: 190.0,
+    ..RIDER
 };
 
 /// The ground of the picture `key`: what its place shows until it is there.
@@ -108,8 +144,10 @@ pub enum RiderShot {
     HairBack,
     /// Mouth and chin (moustaches, beards).
     Beard,
-    /// The whole rider (base bodies, shapes).
+    /// The standing rider from head to thighs.
     Body,
+    /// Compare builds at the same scale from the shoulders to the hips.
+    Figure,
     /// The collar to the thighs with both arms (jerseys: the length of the
     /// sleeves, the suit's legs).
     Torso,
@@ -126,7 +164,7 @@ pub enum RiderShot {
 }
 
 impl RiderShot {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Face,
         Self::FaceFront,
         Self::Glasses,
@@ -135,6 +173,7 @@ impl RiderShot {
         Self::HairBack,
         Self::Beard,
         Self::Body,
+        Self::Figure,
         Self::Torso,
         Self::Chest,
         Self::Hands,
@@ -319,6 +358,23 @@ impl<H: Clone> ThumbCache<H> {
             .count()
     }
 
+    /// Only a finished rider picture warms the same view. In particular
+    /// the first two faces on WebGL 2 can both be compiling. A bike,
+    /// another angle or a picture that timed out tells us nothing.
+    fn frames_for(&self, key: &ThumbKey) -> u32 {
+        if let ThumbKey::Rider(wanted) = key
+            && self.entries.iter().any(|(k, e)| {
+                e.state == ThumbState::Done
+                    && e.held < MAX_HELD_FRAMES
+                    && matches!(k, ThumbKey::Rider(r) if r.shot == wanted.shot)
+            })
+        {
+            REPEAT_FRAMES
+        } else {
+            FRAMES_PER_THUMB
+        }
+    }
+
     /// Starts the queued renders while fewer than `at_once` run: their
     /// keys and images (newest requests first: the tiles on screen now).
     pub fn start(&mut self, at_once: usize) -> Vec<(ThumbKey, H)> {
@@ -327,13 +383,14 @@ impl<H: Clone> ThumbCache<H> {
             let Some(key) = self.queue.pop_back() else {
                 break;
             };
+            let frames = self.frames_for(&key);
             let Some(e) = self.entries.get_mut(&key) else {
                 continue;
             };
             if e.state != ThumbState::Queued {
                 continue;
             }
-            e.state = ThumbState::Rendering(FRAMES_PER_THUMB);
+            e.state = ThumbState::Rendering(frames);
             self.renders += 1;
             out.push((key, e.handle.clone()));
         }
@@ -348,6 +405,12 @@ impl<H: Clone> ThumbCache<H> {
         for (k, e) in &mut self.entries {
             if let ThumbState::Rendering(n) = e.state {
                 if compiling && n <= SETTLED_FRAMES && e.held < MAX_HELD_FRAMES {
+                    // Even a new pipeline first seen on the last frame
+                    // needs time to draw. Re-arm once, so intermittent
+                    // background compilation cannot start us over and over.
+                    if e.held == 0 {
+                        e.state = ThumbState::Rendering(SETTLED_FRAMES);
+                    }
                     e.held += 1;
                 } else if n <= 1 {
                     e.state = ThumbState::Done;
@@ -523,7 +586,7 @@ pub fn rider_framing(c: &ocw_core::Character, shot: RiderShot) -> (Vec3, Vec3) {
     // (Where, half the height shown, from where.)
     let (at, radius, dir) = match shot {
         RiderShot::Face => (head, HEAD_SHOT_HALF, from(0.6, 0.08)),
-        RiderShot::FaceFront => (near(-0.01), 0.118, from(0.12, 0.05)),
+        RiderShot::FaceFront => (head, 0.122, from(0.0, 0.025)),
         RiderShot::Glasses => (near(0.005), 0.080, from(0.30, 0.06)),
         RiderShot::Helmet => (near(0.035), 0.158, from(1.05, 0.10)),
         // A little above the hairline, close enough to tell a crew cut
@@ -549,6 +612,9 @@ pub fn rider_framing(c: &ocw_core::Character, shot: RiderShot) -> (Vec3, Vec3) {
         RiderShot::Beard => (near(-0.050), 0.090, from(0.40, 0.02)),
         // Head to thighs: where the shapes and bodies differ.
         RiderShot::Body => (body(1.22), 0.62, from(0.35, 0.12)),
+        // The small cards need to show the differences between the builds.
+        // Leave headwear and most of the legs to the full-length mirror.
+        RiderShot::Figure => (body(1.17), 0.405, from(0.13, 0.02)),
         // Keep the near sleeve visible: the aero jersey reaches the elbow.
         RiderShot::Torso => (body(1.10), 0.42, from(0.54, 0.12)),
         RiderShot::Chest => (body(1.24), 0.31, from(0.25, 0.08)),
@@ -671,11 +737,12 @@ impl Thumbnails {
     /// at once, whole (leafing back, a page drawn anew).
     pub fn picture(&mut self, key: &ThumbKey, images: &mut Assets<Image>) -> impl Bundle + use<> {
         let there = self.cache.ready(key);
-        let image = if there {
+        let mut image = if there {
             ImageNode::new(self.image(key, images))
         } else {
             ImageNode::default().with_color(Color::WHITE.with_alpha(0.0))
         };
+        image.rect = key.crop();
         (
             image,
             BackgroundColor(ground(key)),
@@ -1013,7 +1080,11 @@ fn render_thumbs(
                     at + standing_root(&c).translation,
                 ));
                 let (eye, target) = rider_framing(&c, r.shot);
-                (eye, target, RIDER, vec![root])
+                let stage = match r.shot {
+                    RiderShot::FaceFront | RiderShot::Figure => PORTRAIT,
+                    _ => RIDER,
+                };
+                (eye, target, stage, vec![root])
             }
         };
         let mut ents: Vec<Entity> = subjects;
@@ -1218,6 +1289,22 @@ mod tests {
     }
 
     #[test]
+    fn portraits_enlarge_the_centre_without_stretching_it() {
+        for shot in [RiderShot::FaceFront, RiderShot::Figure] {
+            let key = rider(RiderLook::default(), shot);
+            let area = key.crop().unwrap();
+            let size = THUMB_SIZE.as_vec2();
+            assert_eq!(area.center(), 0.5 * size);
+            assert_eq!(area.height(), size.y);
+            assert!((0.6 * size.x..0.8 * size.x).contains(&area.width()));
+            assert_eq!(key.card_aspect(), area.width() / area.height());
+        }
+        let other = rider(RiderLook::default(), RiderShot::Helmet);
+        assert!(other.crop().is_none());
+        assert_eq!(other.card_aspect(), THUMB_ASPECT);
+    }
+
+    #[test]
     fn braid_and_bun_previews_face_away() {
         for (i, style) in ocw_core::character::HAIR_STYLES.iter().enumerate() {
             let back = matches!(
@@ -1344,6 +1431,7 @@ mod tests {
                         }
                         RiderShot::Beard => (head - up(0.12), head, 0.5),
                         RiderShot::Body => (up(0.7), up(1.78), 0.7),
+                        RiderShot::Figure => (up(0.84), up(1.51), 0.8),
                         RiderShot::Torso => (up(0.75), up(1.45), 0.6),
                         RiderShot::Chest => (up(1.0), up(1.45), 0.6),
                         RiderShot::Hands => (hand(&c) - up(0.07), hand(&c) + up(0.07), 0.5),
@@ -1399,6 +1487,46 @@ mod tests {
         c.start(AT_ONCE);
         let n = (0..2 * MAX_HELD_FRAMES).take_while(|_| c.frame(true).is_empty());
         assert_eq!(n.count() as u32 + 1, FRAMES_PER_THUMB + MAX_HELD_FRAMES);
+    }
+
+    #[test]
+    fn the_next_face_can_finish_sooner_but_still_waits_for_new_pipelines() {
+        let mut c = ThumbCache::new(8);
+        let mut look = RiderLook::default();
+        let a = rider(look, RiderShot::FaceFront);
+        c.request(&a, || 1);
+        c.start(AT_ONCE_GL);
+        for _ in 1..FRAMES_PER_THUMB {
+            assert!(c.frame(false).is_empty());
+        }
+        assert_eq!(c.frame(false), vec![a]);
+
+        look.character.hair = 2;
+        let b = rider(look, RiderShot::FaceFront);
+        let body = rider(look, RiderShot::Figure);
+        c.request(&b, || 2);
+        c.request(&body, || 3);
+        c.start(AT_ONCE_GL);
+        // The new portrait has to show up before the first full figure.
+        for _ in 0..FRAMES_PER_THUMB - 1 {
+            c.frame(false);
+        }
+        assert!(c.ready(&b));
+        assert!(!c.ready(&body));
+        assert_eq!(c.frame(false), vec![body]);
+
+        look.character.hair = 4;
+        let d = rider(look, RiderShot::FaceFront);
+        c.request(&d, || 4);
+        c.start(AT_ONCE_GL);
+        for _ in 0..4 {
+            assert!(c.frame(false).is_empty());
+        }
+        assert!(c.frame(true).is_empty());
+        for _ in 1..SETTLED_FRAMES {
+            assert!(c.frame(false).is_empty());
+        }
+        assert_eq!(c.frame(false), vec![d]);
     }
 
     #[test]

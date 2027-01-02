@@ -48,7 +48,10 @@ import sys
 import threading
 import time
 
-from web_phone import ANDROID, IPHONE, check_maps, draw_frames, launch, map_site, page_values, route_maps
+from web_phone import (
+    ANDROID, IPHONE, check_maps, close_phone_context, draw_frames, launch,
+    map_site, page_values, route_maps,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -240,7 +243,7 @@ def main():
             with open(os.path.join(a.out, f"{a.engine}-{self.case}.log"), "w") as f:
                 f.write("\n".join(self.said))
             video = self.pg.video if a.video and self.case == "ride" else None
-            self.ctx.close()
+            close_phone_context(self.ctx)
             pages.remove(self)
             if video:
                 shutil.move(video.path(), os.path.join(a.out, f"{a.engine}-ride.webm"))
@@ -491,8 +494,10 @@ def main():
                 with open(os.path.join(a.out, f"{a.engine}-{g.case}.log"), "w") as f:
                     f.write("\n".join(g.said))
                 try:
-                    g.shot("failed")
-                    g.ctx.close()
+                    try:
+                        g.shot("failed")
+                    finally:
+                        close_phone_context(g.ctx)
                 except Exception:  # noqa: BLE001 - the page is gone
                     pass
             pages.clear()

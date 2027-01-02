@@ -341,7 +341,7 @@ mod tests {
     /// the close level's test (spec 4.6.1 T2).
     #[test]
     fn the_tree_shaders_declare_what_they_call() {
-        const BUILT_IN: [&str; 39] = [
+        const BUILT_IN: [&str; 40] = [
             "abs",
             "saturate",
             "select",
@@ -371,6 +371,7 @@ mod tests {
             "cross",
             "inverseSqrt",
             "textureSampleGrad",
+            "f32",
             "u32",
             "i32",
             "atan2",

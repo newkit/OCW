@@ -82,6 +82,9 @@ pub struct WorldGlobals {
     /// camera across the ground (x, z), z the close radius, w the shadow
     /// radius (m; 0: off).
     pub close: Vec4,
+    /// In flight: reach of level zero (m; 0 disables the blend), share
+    /// of geometry below the detail ceiling, tree range (m), height (m).
+    pub flight: Vec4,
     /// The ambient light by where a surface faces, as shares of the flat
     /// ambient light ([`crate::hemisphere`]): from the sky above …
     pub sky_light: Vec4,
@@ -92,6 +95,12 @@ pub struct WorldGlobals {
     /// The season ([`crate::season::terrain_uniform`]): altitude ramps of
     /// the snow, the grass and the degree days, and the crop calendars.
     pub season: [Vec4; 10],
+    /// Flight grid origin, inverse tile size and fully loaded half-width in tiles.
+    pub flight_grid: Vec4,
+    /// Packed arrival weights of the 11 by 11 grid, one byte per tile.
+    pub flight_tiles: [UVec4; crate::lod_blend::FLIGHT_WORDS],
+    /// The common flight bands: level-0 ground (xy) and objects (zw).
+    pub flight_bands: Vec4,
 }
 
 impl Default for WorldGlobals {
@@ -106,10 +115,14 @@ impl Default for WorldGlobals {
             sky_high: Vec4::ZERO,
             focus: crate::see_through::focus_uniform(None),
             close: Vec4::ZERO,
+            flight: Vec4::ZERO,
             sky_light: Vec3::ONE.extend(0.0),
             ground_light: Vec3::ONE.extend(0.0),
             ground_sun: Vec4::ZERO,
             season: [Vec4::ZERO; 10],
+            flight_grid: Vec4::ZERO,
+            flight_tiles: [UVec4::ZERO; crate::lod_blend::FLIGHT_WORDS],
+            flight_bands: Vec4::ZERO,
         }
     }
 }

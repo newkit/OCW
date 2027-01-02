@@ -934,9 +934,15 @@ pub(crate) fn far_view_visibility(
     mut variants: Option<ResMut<crate::lod_blend::FarVariants>>,
     mut far_materials: Option<ResMut<Assets<FarMaterial>>>,
     mut coarse: Option<ResMut<crate::lod_blend::CoarseUnder>>,
+    mut arrivals: Local<crate::lod_blend::FlightTiles>,
+    mut globals: Option<ResMut<crate::world_globals::WorldGlobals>>,
+    time: Option<Res<Time>>,
 ) {
     use crate::lod_blend::{FarKind, FarVariant};
     let Some(fvr) = far_view.as_deref().filter(|f| f.active()) else {
+        if let Some(g) = globals.as_mut().filter(|g| g.flight_grid.z > 0.0) {
+            arrivals.update(g, Default::default(), 0.0);
+        }
         if let Some(c) = coarse.as_deref_mut()
             && !c.pyramid.is_empty()
         {
@@ -981,6 +987,25 @@ pub(crate) fn far_view_visibility(
     // its finer level (else none: the uniforms stay as they are).
     let loaded = streamer.loaded.keys().copied();
     let mask = ground_mask(set, &grid_members, loaded, [ex, ez]);
+    // Only the flight needs time-varying detail at a streaming edge.
+    // The mask uses a single lattice; leave a rotated zone seam to the
+    // regular level transition rather than fading the other zone away.
+    let mut flying = false;
+    if let Some(g) = globals {
+        flying = g.flight.x > 0.0
+            && g.flight.w > 24.0
+            && !blend.off
+            && mask.size > 0.0
+            && grid_members.windows(2).all(|p| p[0].1.zone == p[1].1.zone);
+        if flying || g.flight_grid.z > 0.0 {
+            let mask = if flying { mask } else { Default::default() };
+            arrivals.update(
+                g.into_inner(),
+                mask,
+                time.as_deref().map_or(0.0, Time::delta_secs),
+            );
+        }
+    }
     let gap = |n: &LodName, b: &Built| {
         n.level != Level::L1
             && mask.touches(b.rect)
@@ -1057,9 +1082,15 @@ pub(crate) fn far_view_visibility(
                 let rect = sub_rect(n, sx, sk, &to_home);
                 let (near, far) = rect_span(rect, ex, ez);
                 let over = !finer && n.level != Level::L1 && ground.touches(rect);
-                let (visible, v) =
+                let (mut visible, mut v) =
                     blended_variant(n.level, &reach, finer, parent_built, near, far, over);
                 if n.level == Level::L1 {
+                    // A loaded tile can still be fading in. Keep its coarse
+                    // surface behind it until the shader hands over every pixel.
+                    if flying && finer && near < reach.level0_m && arrivals.needs_backing(rect) {
+                        visible = true;
+                        v.inner = true;
+                    }
                     if let Some(id) = level0_id(&n.grid_tile(sx, sk)) {
                         pyramid.insert(id);
                     }

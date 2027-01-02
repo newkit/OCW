@@ -1088,6 +1088,14 @@ pub fn view_direction(yaw: f64, pitch: f64) -> Vec3 {
     Vec3::new(-y.sin() * p.cos(), p.sin(), -y.cos() * p.cos())
 }
 
+/// The first-person mount and the local head use the same axes. A turn
+/// of the view must not take the camera through the base of the horn.
+pub(crate) fn flight_frame(f: &crate::FlightView) -> Quat {
+    Quat::from_rotation_y(f.yaw as f32)
+        * Quat::from_rotation_x(f.pitch as f32)
+        * Quat::from_rotation_z(-f.roll as f32)
+}
+
 /// Eye and look-at point of the flight camera: behind and a little above
 /// the unicorn, looking along the view; with C from the unicorn's head
 /// (the horn in view). Never under the ground (`solid`).
@@ -1095,7 +1103,9 @@ pub fn flight_eye(f: &crate::FlightView, solid: &dyn Fn(f64, f64) -> Option<f64>
     let body = crate::to_vec3(f.pos);
     let dir = view_direction(f.yaw, f.pitch);
     let eye = if f.first_person {
-        body + Quat::from_rotation_y(f.yaw as f32) * Vec3::new(0.0, 1.05, -1.5)
+        // The tip in the resting pose is at (0, 1.16, -2.08). Frame
+        // just its end low in the 45–55° field, clear of the near plane.
+        body + flight_frame(f) * Vec3::new(0.0, 1.52, -0.98)
     } else {
         body - dir * FLIGHT_BACK_M + Vec3::Y * FLIGHT_UP_M
     };

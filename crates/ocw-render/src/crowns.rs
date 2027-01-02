@@ -3,10 +3,11 @@
 //! are, and a neutral picture ([`CROWN_IDS`]) gives them the light and dark
 //! of sprays of leaves, needles or a palm's leaflets.
 //!
-//! **Colour.** The picture is divided by its own mean, so a crown keeps its
-//! colour of the season, near and far; beyond the fade distance
-//! ([`crate::quality::QualityPreset::crown_pattern`]) the plain colour is all
-//! there is.
+//! **Colour.** The picture is divided by its own mean. The vertex shader
+//! tempers the brightest greens, shades the underside of a crown and
+//! varies groups of trees in world metres. This continues past the end
+//! of the leaf pattern ([`crate::quality::QualityPreset::crown_pattern`])
+//! and on both meshes, including when there are no texture files.
 //!
 //! **Where.** A crown's vertices say only which picture it is
 //! ([`code`], in the bark's place in `TEXCOORD_0.y`: no vertex got bigger).

@@ -87,6 +87,83 @@ fn the_pattern_lies_on_the_crown_and_not_on_the_wood() {
     }
 }
 
+/// Read the same constants as the two vertex and fragment stages.
+fn shader_number(source: &str, name: &str) -> f32 {
+    let prefix = format!("const {name}: f32 = ");
+    source
+        .lines()
+        .find_map(|s| s.strip_prefix(&prefix))
+        .unwrap()
+        .trim_end_matches(';')
+        .parse()
+        .unwrap()
+}
+
+/// The distance along the trunk shares a varying with the layer.
+/// Across a whole projected triangle the layer must stay constant.
+#[test]
+fn the_bough_height_stays_in_the_needle_layer() {
+    let crown = include_str!("../crown.wesl");
+    let unit = shader_number(crown, "HEIGHT_UNIT");
+    let limit = shader_number(crown, "HEIGHT_LIMIT");
+    let spread = shader_number(include_str!("../bark.wesl"), "SPREAD");
+    assert!(unit > 0. && limit > 0. && limit + 0.5 < spread);
+    let mut samples = 0;
+    for sp in Species::ALL {
+        if layer_of(sp) != Ok(NEEDLE) {
+            continue;
+        }
+        for detail in [Detail::Near, Detail::Far] {
+            let tree = drawn(sp, &PlantLook::SUMMER, detail);
+            for [h, code] in tree.uvs {
+                let Some((NEEDLE, around, _)) = decode(code) else {
+                    continue;
+                };
+                assert_eq!(around, 0.);
+                let slot = (NEEDLE + 1) as f32;
+                let x = slot * spread + (h / unit).clamp(0., limit);
+                assert_eq!(((x + 0.5) / spread).floor(), slot);
+                assert!(((x - slot * spread) * unit - h.max(0.)).abs() < 0.0001);
+                samples += 1;
+            }
+        }
+    }
+    assert!(samples > 0);
+}
+
+/// Exercise actual vertex colours on both sides of the LOD switch,
+/// including a spring blossom and an autumn tree.
+#[test]
+fn the_green_foliage_band_leaves_blossoms_and_autumn_copper_alone() {
+    let threshold = |name| shader_number(include_str!("../crown.wesl"), name);
+    let (low, high) = (threshold("GREEN_MIN"), threshold("GREEN_FULL"));
+    assert!(low > 0.0 && low < high);
+    let flowers = PlantLook {
+        bloom: 1.0,
+        ..PlantLook::SUMMER
+    };
+    let copper = PlantLook {
+        autumn: 1.0,
+        ..PlantLook::SUMMER
+    };
+    for detail in [Detail::Near, Detail::Far] {
+        let peak = |sp, look| {
+            let m = drawn(sp, look, detail);
+            m.colors
+                .iter()
+                .zip(&m.uvs)
+                .filter(|(_, uv)| decode(uv[1]).is_some_and(|c| matches!(c.0, LEAF | NEEDLE)))
+                .map(|(c, _)| c[1] - c[0].max(c[2]))
+                .reduce(f32::max)
+                .expect("a crown")
+        };
+        assert!(peak(Species::Beech, &PlantLook::SUMMER) >= high);
+        assert!(peak(Species::NorwaySpruce, &PlantLook::SUMMER) > low);
+        assert!(peak(Species::FruitTree, &flowers) < low);
+        assert!(peak(Species::Beech, &copper) < low);
+    }
+}
+
 /// The sizes the meshes and the shader take are the library's, and leaves
 /// are leaves: a picture is about as wide as a few sprays.
 #[test]

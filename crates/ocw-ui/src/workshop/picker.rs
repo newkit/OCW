@@ -445,8 +445,13 @@ impl MirrorSlot {
             Self::Char(CharSlot::Glasses | CharSlot::GlassesFrame)
             | Self::Kit(Slot::Glasses | Slot::Lens) => RiderShot::Glasses,
             Self::Char(
-                CharSlot::Eyes | CharSlot::Lips | CharSlot::Eyeliner | CharSlot::FaceSlider,
+                CharSlot::Face
+                | CharSlot::Eyes
+                | CharSlot::Lips
+                | CharSlot::Eyeliner
+                | CharSlot::FaceSlider,
             ) => RiderShot::FaceFront,
+            Self::Char(CharSlot::Body | CharSlot::Shape) => RiderShot::Figure,
             Self::Char(CharSlot::Moustache | CharSlot::Beard | CharSlot::FacialHairColour) => {
                 RiderShot::Beard
             }
@@ -1071,6 +1076,17 @@ mod tests {
     use super::*;
     use crate::workshop::wallet::Wallet;
     use ocw_core::ProfileId;
+
+    #[test]
+    fn compare_faces_straight_on_and_builds_at_the_same_scale() {
+        use ocw_render::thumbs::RiderShot;
+        let shot = |s| MirrorSlot::Char(s).shot();
+        assert_eq!(shot(CharSlot::Face), RiderShot::FaceFront);
+        for slot in [CharSlot::Body, CharSlot::Shape] {
+            assert_eq!(shot(slot), RiderShot::Figure);
+        }
+        assert_eq!(MirrorSlot::Kit(Slot::Jersey).shot(), RiderShot::Body);
+    }
 
     fn cat() -> &'static Catalogue {
         ocw_assets::shipped::catalogue()

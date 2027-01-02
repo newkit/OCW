@@ -40,7 +40,8 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 import ocw_render::terrain_shadow;
-import ocw_render::world_globals::{world, season_snow};
+import ocw_render::lod_blend;
+import ocw_render::world_globals::{world, season_snow, flight_detail, flight_land};
 import ocw_render::wet;
 import ocw_render::maps;
 
@@ -832,6 +833,19 @@ fn fragment(
     // The half width comes packed (ocw-render `package::ROAD_HALF_SCALE`).
     let half = in.color.a * ROAD_HALF_SCALE;
     let u = in.uv.x;
+    // In a flight, thin paths disappear into a stand before the wider
+    // carriageways. Never leave bright ribbons over a morphing hillside.
+    if world.flight.x > 0.0 {
+        let d = lod_blend::ground_distance(wp);
+        let width = smoothstep(0.8, 3.5, half);
+        let land = flight_land(wp.xz);
+        // Fade the last few road pixels before the land underneath
+        // turns into the coarser surface (no road in that level).
+        let detail = flight_detail(d * mix(1.28, 1.0, width)) * land * land;
+        if lod_blend::noise(in.position.xy) >= detail {
+            discard;
+        }
+    }
     let v = in.uv.y;
 
     var albedo = pbr_input.material.base_color.rgb;

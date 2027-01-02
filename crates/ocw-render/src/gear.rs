@@ -332,7 +332,8 @@ pub fn is_lens(slot: &str, node: &str) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Reflect, ShaderType)]
 pub struct GearLook {
     /// x: kind; y: garment (0 none, 1 jersey, 2 shorts, 3 helmet); z:
-    /// pattern; w: flags (1 three colours, 2 textured, 4 mesh panels).
+    /// pattern. The w component packs the FLAG_* bits, including the
+    /// skin marker used to select the near model's vertex shader.
     pub mode: Vec4,
     /// x: race number; y: detail strength; z: detail size (m); w:
     /// anisotropy.
@@ -361,6 +362,10 @@ pub const FLAG_BIKE: u32 = 8;
 /// black parts); the others – paint, anodising, coloured tape and tyres –
 /// keep the slot's and take the finish's gloss and detail only.
 pub const FLAG_OWN_TONES: u32 = 16;
+
+/// Skin and the details on it share the hair and kit's eye-relative
+/// projection. The flag selects the vertex stage even on plain parts.
+const FLAG_SKIN: u32 = 32;
 
 /// The flags of a bike part's paint slot (0: not one).
 fn bike_flags(slot: &str, node: &str) -> u32 {
@@ -655,6 +660,16 @@ pub fn surface(
         flags |= FLAG_THREE;
     }
     flags |= bike_flags(slot, node);
+    // The scalp sits millimetres under the hair, as do the calves
+    // under the socks. Projecting one layer via an f32 world position
+    // can reverse their depth order far from the origin. Carry the
+    // features laid on the face along with it.
+    if matches!(
+        slot,
+        "skin" | "skin_line" | "eye" | "eye_white" | "eye_glint" | "iris" | "liner" | "lips"
+    ) {
+        flags |= FLAG_SKIN;
+    }
     // Only garments carry the design's colours: everything else is shared
     // by every rider in the same colour (one material, batched draws; a
     // material per rider and part cost 10× the frame time with 30 riders).
@@ -857,13 +872,14 @@ impl GearSurface {
 
     /// Whether the part needs the gear shader: its detail (carbon, metal,
     /// rubber, fabrics, leather) or the design's pattern, or what it
-    /// mirrors (a bike's paint and bottles). Other plain and plastic parts
+    /// mirrors (a bike's paint and bottles), or its position under
+    /// another layer (skin and decals). Other plain and plastic parts
     /// are standard materials with their finish: they batch across riders
     /// (a material of its own per rider and part costs a draw of its own in
     /// every pass).
     pub fn needs_shader(&self) -> bool {
         match self.kind {
-            GearKind::Plain => false,
+            GearKind::Plain => self.look.flags() & FLAG_SKIN != 0,
             _ if self.look.flags() & FLAG_BIKE != 0 => true,
             GearKind::Paint => self.livery,
             GearKind::Plastic => self.garment == Some(Garment::Helmet) && self.look.mode.z != 0.0,
@@ -1204,6 +1220,32 @@ mod tests {
         });
         let g = surface("flake", "bike", [0.004, 0.003, 0.006, 1.0], &other);
         assert_eq!(f.key(false), g.key(false));
+    }
+
+    #[test]
+    fn skin_and_the_layers_on_it_share_the_eye_relative_projection() {
+        let c = colours(&RiderLook::default());
+        let skin = surface("skin", "head", [1.0; 4], &c);
+        assert_eq!(skin.kind, GearKind::Plain);
+        assert_eq!(skin.base, c.skin);
+        for (slot, node) in [
+            ("skin", "head"),
+            ("hair", "hair_cap"),
+            ("skin_line", "face_lines"),
+            ("eye_white", "face_features"),
+            ("lips", "face_lips"),
+            ("skin", "thigh_l"),
+            ("shorts", "thigh_l"),
+            ("skin", "shin_r"),
+            ("sock", "shin_r"),
+        ] {
+            let s = surface(slot, node, [1.0; 4], &c);
+            assert!(s.needs_shader(), "{slot} on {node}");
+            if slot == "skin" {
+                assert_eq!(s.key(false), skin.key(false), "one material per skin tone");
+            }
+        }
+        assert!(!surface("felt", "hat", [1.0; 4], &c).needs_shader());
     }
 
     /// The down tube's "newk it" stays in front of the paint 25 km from a
@@ -1620,8 +1662,8 @@ mod tests {
         assert_eq!(brows.look.first, lin(c.skin));
         let iris = surface("iris", "face_features", [1.0; 4], &c);
         assert_eq!(iris.base, c.eye);
-        assert!(!iris.needs_shader() && !iris.clear);
-        assert_eq!(iris.plain_material().alpha_mode, AlphaMode::Opaque);
+        assert!(iris.needs_shader() && !iris.clear);
+        assert_eq!(iris.material(false).base.alpha_mode, AlphaMode::Opaque);
         let lens = surface("lens_clear", "glasses_round", [0.8, 0.9, 0.95, 1.0], &c);
         assert!(lens.clear && lens.needs_shader());
         let m = lens.material(false).base;

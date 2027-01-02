@@ -49,7 +49,10 @@ import sys
 import threading
 import time
 
-from web_phone import ANDROID, IPHONE, check_maps, draw_frames, launch, map_site, page_values, reading_in, route_maps
+from web_phone import (
+    ANDROID, IPHONE, check_maps, close_phone_context, draw_frames, launch,
+    map_site, page_values, reading_in, route_maps,
+)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -223,6 +226,25 @@ def load(name, file):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def ride_picture(page, capture, timeout):
+    """Compare the camera only when the road behind the rider is ready."""
+    ready = """() => {
+        const m = JSON.parse(window.ocw.heap()).materials;
+        return !m || !m.family || !!m.stopped || m.packs.includes("road");
+    }"""
+    # On a phone the temporary buffers during a location change can evict
+    # the asphalt even after its first upload. Let it draw, then check on
+    # both sides of the screenshot. Flat renderers have no stream to wait for.
+    for _ in range(3):
+        page.wait_for_function(ready, polling=250, timeout=timeout * 1000)
+        draw_frames(page, 30, timeout)
+        if page.evaluate(ready):
+            image = capture()
+            if page.evaluate(ready):
+                return image
+    raise RuntimeError("The road texture kept unloading during the camera check")
 
 
 def main():
@@ -412,7 +434,7 @@ def main():
             with open(os.path.join(a.out, f"{a.engine}-{self.case}.log"), "w") as f:
                 f.write("\n".join(self.said))
             video = self.pg.video if self.video else None
-            self.ctx.close()
+            close_phone_context(self.ctx)
             pages.remove(self)
             if video:
                 shutil.move(video.path(), os.path.join(a.out, f"{a.engine}-{self.case}.webm"))
@@ -441,7 +463,7 @@ def main():
               b and b[2] - b[0] >= 44 and b[3] - b[1] >= 44 and b[1] >= h[3] and b[0] >= 0 and b[2] <= 390, (b, h))
         g.shot("1-offered")
         still(g)
-        before = g.picture("2-ride-before")
+        before = ride_picture(g.pg, lambda: g.picture("2-ride-before"), a.timeout)
         g.hold(90, 0, wait=100)
         g.tap("#ocw-look")
         s = g.until(lambda s: s["on"] and s["note"], 10)
@@ -486,7 +508,7 @@ def main():
         s = g.until(lambda s: not s["on"], 10)
         check(f"{case}: off: nothing is read any more, the location stays", not s["on"] and s["listeners"] == 0 and s["here"] == "on", s)
         g.pg.wait_for_timeout(4000)
-        after = g.picture("5-ride-after")
+        after = ride_picture(g.pg, lambda: g.picture("5-ride-after"), a.timeout)
         rider = g.pg.evaluate(RIDER, [before, after])
         check(f"{case}: the ride's camera is back", rider["present"] and rider["change"] < 3, rider)
         # The location off takes the view with it.
@@ -733,8 +755,10 @@ def main():
                 with open(os.path.join(a.out, f"{a.engine}-{g.case}.log"), "w") as f:
                     f.write("\n".join(g.said))
                 try:
-                    g.shot("failed")
-                    g.ctx.close()
+                    try:
+                        g.shot("failed")
+                    finally:
+                        close_phone_context(g.ctx)
                 except Exception:  # noqa: BLE001 - the page is gone
                     pass
             pages.clear()

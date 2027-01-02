@@ -381,6 +381,14 @@ impl<'a> GroundColours<'a> {
     /// The colour of cell (column `c`, row `r`) in sRGB, and the share of
     /// summer crops of its field in the alpha (255: unknown).
     pub fn cell(&mut self, c: usize, r: usize) -> ([f32; 3], u8) {
+        let (rgb, crop, _) = self.cell_with_cover(c, r);
+        (rgb, crop)
+    }
+
+    /// The same colour and crop byte with the visible fraction of crowns
+    /// above this cell. Reuse the measured density and rock slope already
+    /// sampled here. Water, bare rock and glaciers do not acquire a canopy.
+    pub fn cell_with_cover(&mut self, c: usize, r: usize) -> ([f32; 3], u8, f32) {
         let Self {
             pkg,
             tile,
@@ -416,7 +424,7 @@ impl<'a> GroundColours<'a> {
         if class == LandClass::Water {
             let open = open.get(r * n + c).copied().unwrap_or(0.0);
             let mix = |k: usize| WATER_BED[k] + (OPEN_WATER[k] - WATER_BED[k]) * open;
-            return (std::array::from_fn(mix), u8::MAX);
+            return (std::array::from_fn(mix), u8::MAX, 0.0);
         }
         let flat = |c: LandClass| {
             super::region_look::stone_grey(
@@ -455,6 +463,7 @@ impl<'a> GroundColours<'a> {
             colour = std::array::from_fn(|j| colour[j] + (stone[j] - colour[j]) * k);
         }
         let alpha = summer.map_or(255u8, |m| (m * 250.0f32).round() as u8);
+        let mut trees = 0.0;
         if class != LandClass::Glacier {
             let rock = palette.map_or(ROCK, |_| flat(LandClass::Rock));
             let t = match palette {
@@ -469,9 +478,9 @@ impl<'a> GroundColours<'a> {
             // The canopy over the forest floor (the ground beyond the
             // trees' range is forest, not litter).
             let measured = forest.and_then(|(f, fc)| f.at(tile.key, size, fc, x, z));
-            let cover = super::season::measured_tree_cover(class, measured.map(|m| m.density))
-                * (1.0 - t)
-                * COLOUR_MAP_CANOPY;
+            trees =
+                super::season::measured_tree_cover(class, measured.map(|m| m.density)) * (1.0 - t);
+            let cover = trees * COLOUR_MAP_CANOPY;
             if cover > 0.0 && canopy {
                 let canopy = match (season, alt) {
                     (Some(day), Some(h)) => {
@@ -501,6 +510,6 @@ impl<'a> GroundColours<'a> {
             colour =
                 super::region_look::far_colour_alpine(colour, Some(sat.at(u, v)), alpine, russet);
         }
-        (colour, alpha)
+        (colour, alpha, trees)
     }
 }

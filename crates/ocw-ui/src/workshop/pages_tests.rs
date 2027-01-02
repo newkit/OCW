@@ -44,6 +44,44 @@ fn lines(out: Vec<Out>) -> Vec<String> {
         .collect()
 }
 
+/// The label follows the visible choice. Neither preview nor try-on
+/// spends hearts, and only a preview offers the next press.
+#[test]
+fn preview_says_what_pressing_does_then_clears() {
+    let (world, mut w) = on(RowId::Wheels, None, 5000);
+    let label =
+        |w: &Workshop, by| world.with_ctx(w, |w, c| w.panel_with_preview(c, Some(by)).unwrap().1);
+    assert!(label(&w, ActiveInput::Keyboard).is_none());
+    assert!(world.step(&mut w, &[Act::Right]).is_empty());
+    assert!(
+        label(&w, ActiveInput::Keyboard)
+            .unwrap()
+            .ends_with("Enter to try on")
+    );
+    assert!(
+        label(&w, ActiveInput::Gamepad)
+            .unwrap()
+            .ends_with("A to try on")
+    );
+    assert!(world.step(&mut w, &[Act::Confirm]).is_empty());
+    assert!(label(&w, ActiveInput::Keyboard).is_none());
+    assert_eq!(the_box_of(&world, &w).buttons[0].target, Target::Buy);
+    let (world, mut w) = on(RowId::Beard, Some(GroupId::Char(CharSlot::Beard)), 0);
+    let choice = Target::Choice {
+        group: index(RowId::Beard, GroupId::Char(CharSlot::Beard)),
+        at: 3,
+    };
+    let label = |w: &Workshop| {
+        world.with_ctx(w, |w, c| {
+            w.panel_with_preview(c, Some(ActiveInput::Mouse)).unwrap().1
+        })
+    };
+    assert!(world.step(&mut w, &[Act::Hover(Some(choice))]).is_empty());
+    assert!(label(&w).unwrap().ends_with("Click to select"));
+    assert!(world.step(&mut w, &[Act::Hover(None)]).is_empty());
+    assert_eq!(label(&w), None);
+}
+
 /// The arrows, the pad and a hover only show; a press on a part that costs
 /// hearts tries it on; one box says what it is, and its button sends one
 /// line. A press on the fitted one takes it off again.
