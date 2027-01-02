@@ -5,11 +5,11 @@
 //! scene model is Bevy-free in the app) and reports pointer events on its
 //! panels as [`WorkshopPointer`] events, as the menu does.
 //!
-//! While the workshop is open the world's camera renders the ride into a
-//! small image at a quarter of the window's size and 10 fps (the ride
-//! window, off with `workshop.ride_window off`: then not at all); the
-//! ride's own overlays are hidden and the workshop camera is the default
-//! UI camera. Everything is spawned on opening and despawned on leaving.
+//! While the ride window is visible, the world camera renders its image
+//! at a quarter of the window's size and 10 fps. A panel hides it, and
+//! `workshop.ride_window off` disables it entirely. The ride's own overlays
+//! are hidden and the workshop camera is the default UI camera. Everything
+//! is spawned on opening and despawned on leaving.
 //!
 //! The changing corner (W4, spec 4C): the rider stands in front of the
 //! mirror ([`RiderShow`]: the look with the character and the worn kit,
@@ -141,6 +141,9 @@ pub struct WorkshopView {
     /// What the keys, the pad or the pointer are on there, and whether it
     /// is ringed (not for a finger).
     pub page_focus: Option<(crate::workshop_page::Target, bool)>,
+    /// The temporary look and the action that would keep or try it.
+    /// Kept separate so moving the marker never rebuilds the panel.
+    pub page_preview: Option<String>,
     /// The status strip (power, speed, trainer) and the balance.
     pub status: String,
     pub hearts: String,
@@ -181,6 +184,13 @@ pub struct WorkshopView {
     pub calendar: Option<crate::wall_calendar::CalendarView>,
 }
 
+impl WorkshopView {
+    // Use the same rule for the image and the camera that feeds it.
+    fn shows_ride_window(&self) -> bool {
+        self.ride_window && self.page.is_none()
+    }
+}
+
 impl Default for WorkshopView {
     fn default() -> Self {
         Self {
@@ -197,6 +207,7 @@ impl Default for WorkshopView {
             parts: Vec::new(),
             page: None,
             page_focus: None,
+            page_preview: None,
             status: String::new(),
             hearts: String::new(),
             caption: None,
@@ -431,6 +442,9 @@ impl Plugin for WorkshopPlugin {
             crate::wall_picture::build::<crate::room_board::Board>(app);
             crate::wall_picture::build::<crate::wall_calendar::Sheet>(app);
         }
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render.add_systems(bevy::render::ExtractSchedule, keep_ride_targets);
+        }
         app.add_plugins(crate::workshop_page::WorkshopPagePlugin)
             .init_resource::<Scene>()
             .add_systems(
@@ -438,6 +452,7 @@ impl Plugin for WorkshopPlugin {
                 (
                     open_close,
                     sync_bikes,
+                    prepare_rider,
                     sync_rider,
                     cycle_lens,
                     sync_helmet_hook,
@@ -746,7 +761,7 @@ fn open_close(
     scene.image = Some(image.clone());
     for (_, mut cam, mut target) in &mut world_cams {
         *target = RenderTarget::Image(image.clone().into());
-        cam.is_active = view.ride_window;
+        cam.is_active = view.shows_ride_window();
     }
     // The ride's overlays hide (on a rebuild they are hidden already).
     if !rebuild {
@@ -1269,6 +1284,11 @@ fn sync_bikes(
     let root = scene.root.expect("open");
     scene.bikes.resize(view.bikes.len(), None);
     scene.close_shown.resize(view.bikes.len(), false);
+    // The saddle, cranks and wheel on the stand were posed for the
+    // rider. Restore them here when stepping off, before the next
+    // rider is placed. Removing the bike later leaves one frame empty.
+    let restore_stand = scene.rider.as_ref().is_some_and(|r| r.key.on_stand)
+        && !view.rider.as_ref().is_some_and(|r| r.on_stand);
     for (i, b) in view.bikes.iter().enumerate() {
         let built = models.get(b.profile, &b.variants);
         let mut key_variants = b.variants.clone();
@@ -1282,7 +1302,8 @@ fn sync_bikes(
         let close = i == view.stand;
         let current = scene.bikes[i].as_ref();
         let fresh = current.is_none_or(|(k, p, _, _)| *k != key || *p != paint)
-            || scene.close_shown[i] != close;
+            || scene.close_shown[i] != close
+            || (close && restore_stand);
         if fresh {
             if let Some((_, _, e, _)) = scene.bikes[i].take() {
                 commands.entity(e).despawn();
@@ -1467,6 +1488,44 @@ fn measure(
     }
 }
 
+// Between two 10 Hz pictures there can be more than three render
+// frames. Expiring the targets then allocates a fresh set of sun
+// cascades on every picture (320 MiB at High on WebGPU).
+fn keep_ride_targets(
+    view: bevy::render::Extract<Res<WorkshopView>>,
+    cams: bevy::render::Extract<Query<&Camera, With<FollowCamera>>>,
+    time: bevy::render::Extract<Res<Time<Real>>>,
+    mut last_picture: Local<Option<std::time::Duration>>,
+    cache: Option<ResMut<bevy::render::texture::TextureCache>>,
+) {
+    if !view.open || !view.ride_window {
+        *last_picture = None;
+        return;
+    }
+    let Some(camera) = cams.iter().next() else {
+        *last_picture = None;
+        return;
+    };
+    let now = time.elapsed();
+    if camera.is_active {
+        *last_picture = Some(now);
+    } else if let Some(last) = *last_picture
+        && now.saturating_sub(last) < std::time::Duration::from_secs(3)
+        && let Some(mut cache) = cache
+    {
+        if view.shows_ride_window() {
+            cache.keep_idle_this_frame(|_| true);
+        } else {
+            // A quick trip to a panel and back should not allocate another
+            // shadow array. Let colour and single-layer targets expire,
+            // including old sizes when the workshop is being resized.
+            cache.keep_idle_this_frame(|desc| {
+                desc.size.depth_or_array_layers > 1 && desc.format.is_depth_stencil_format()
+            });
+        }
+    }
+}
+
 /// The ride window at [`RIDE_WINDOW_FPS`]: the world camera renders only
 /// some frames.
 fn ride_window(
@@ -1479,13 +1538,21 @@ fn ride_window(
     if !scene.open {
         return;
     }
-    scene.since_frame += time.delta_secs();
-    let due = scene.since_frame >= 1.0 / RIDE_WINDOW_FPS;
-    if due {
-        scene.since_frame = 0.0;
-    }
+    let interval = 1.0 / RIDE_WINDOW_FPS;
+    let visible = view.shows_ride_window();
+    let elapsed = scene.since_frame + time.delta_secs();
+    let due = visible && elapsed >= interval;
+    // Show a fresh picture immediately after closing the panel. Keep
+    // explicit loading-screen warm-up independent of the ride window.
+    scene.since_frame = if !visible {
+        interval
+    } else if due {
+        0.0
+    } else {
+        elapsed
+    };
+    let want = due || warm.as_deref().is_some_and(|w| w.0);
     for mut c in &mut cams {
-        let want = view.ride_window && due || warm.as_deref().is_some_and(|w| w.0);
         if c.is_active != want {
             c.is_active = want;
         }
@@ -1551,7 +1618,7 @@ fn draw_ui(
         t.0 = view.caption.clone().unwrap_or_default();
     }
     if let Ok(mut n) = nodes.p0().single_mut() {
-        n.display = if view.ride_window && view.page.is_none() {
+        n.display = if view.shows_ride_window() {
             Display::Flex
         } else {
             Display::None
@@ -2249,18 +2316,16 @@ fn cycle_lens(
     }
 }
 
-#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
-fn sync_rider(
+/// Replace the model before posing it. The chain flushes the spawn
+/// commands between the two systems. A query in the spawning system
+/// cannot see the new root or bones until the following frame.
+fn prepare_rider(
     mut commands: Commands,
-    time: Res<Time>,
     view: Res<WorkshopView>,
     models: Res<BikeModels>,
     mut scene: ResMut<Scene>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GearMaterial>>,
-    mut transforms: Query<&mut Transform>,
-    mut visibility: Query<&mut Visibility>,
-    blinks: Option<Res<crate::riders::BlinkControl>>,
 ) {
     if !view.open || scene.root.is_none() {
         return;
@@ -2278,39 +2343,27 @@ fn sync_rider(
     {
         scene.rider = None;
     }
-    let Some(show) = view.rider.clone() else {
+    let Some(show) = view.rider.as_ref() else {
         if let Some(r) = scene.rider.take() {
             commands.entity(r.root).try_despawn();
-            // The stand bike back without the rider's saddle and cranks.
-            if r.key.on_stand
-                && let Some(b) = scene.bikes.get_mut(view.stand)
-                && let Some((_, _, e, _)) = b.take()
-            {
-                commands.entity(e).despawn();
-            }
         }
         return;
     };
-    let layout = ocw_assets::workshop::layout(view.bikes.len());
-    let stand_bike = view
-        .bikes
-        .get(view.stand)
-        .map(|b| models.get(b.profile, &b.variants));
     let fresh = scene.rider.as_ref().is_none_or(|r| {
-        r.key.look != show.look || r.key.kit != show.kit || r.key.on_stand != show.on_stand
+        r.key.look != show.look
+            || r.key.kit != show.kit
+            || r.key.name != show.name
+            || r.key.on_stand != show.on_stand
     });
     if fresh {
-        let was_on_stand = scene.rider.as_ref().is_some_and(|r| r.key.on_stand);
         if let Some(r) = scene.rider.take() {
             commands.entity(r.root).try_despawn();
         }
-        if was_on_stand != show.on_stand
-            && let Some(b) = scene.bikes.get_mut(view.stand)
-            && let Some((_, _, e, _)) = b.take()
-        {
-            // Respawned by `sync_bikes`: the saddle and cranks as built.
-            commands.entity(e).despawn();
-        }
+        let layout = ocw_assets::workshop::layout(view.bikes.len());
+        let stand_bike = view
+            .bikes
+            .get(view.stand)
+            .map(|b| models.get(b.profile, &b.variants));
         let rig = ocw_assets::shipped::rider_rig();
         let c = show.look.character.validated();
         let bike_rig = stand_bike
@@ -2347,13 +2400,24 @@ fn sync_rider(
             parent: None,
         });
     }
-    let root_entity = scene.root.expect("open");
-    let stand = scene
-        .bikes
-        .get(view.stand)
-        .and_then(|b| b.as_ref())
-        .map(|(_, _, e, nodes)| (*e, nodes.clone()));
-    let Some(r) = scene.rider.as_mut() else {
+}
+
+#[allow(clippy::too_many_arguments)] // a Bevy system: one parameter per resource
+fn sync_rider(
+    mut commands: Commands,
+    time: Res<Time>,
+    view: Res<WorkshopView>,
+    models: Res<BikeModels>,
+    mut scene: ResMut<Scene>,
+    mut transforms: Query<&mut Transform>,
+    mut visibility: Query<&mut Visibility>,
+    blinks: Option<Res<crate::riders::BlinkControl>>,
+) {
+    let (Some(root_entity), Some(show)) = (scene.root.filter(|_| view.open), &view.rider) else {
+        return;
+    };
+    let Scene { rider, bikes, .. } = &mut *scene;
+    let Some(r) = rider.as_mut() else {
         return;
     };
     r.key.yaw = show.yaw;
@@ -2366,6 +2430,7 @@ fn sync_rider(
             r.parent = Some(root_entity);
         }
         if let Ok(mut t) = transforms.get_mut(r.root) {
+            let layout = ocw_assets::workshop::layout(view.bikes.len());
             *t = standing_rider_root(&layout, r.body.scale, show.yaw);
         }
         // Standing at ease (spec 4C): the idle animation, not the rest
@@ -2417,10 +2482,14 @@ fn sync_rider(
         return;
     }
     // On the stand bike: in its frame, pedalling slowly (spec 4C).
-    let Some((bike_e, bike_nodes)) = stand else {
+    let Some((_, _, bike_e, bike_nodes)) = bikes.get(view.stand).and_then(|b| b.as_ref()) else {
         return;
     };
-    let Some(built) = stand_bike else { return };
+    let bike_e = *bike_e;
+    let Some(bike) = view.bikes.get(view.stand) else {
+        return;
+    };
+    let built = models.get(bike.profile, &bike.variants);
     if r.parent != Some(bike_e) {
         commands.entity(r.root).insert(ChildOf(bike_e));
         r.parent = Some(bike_e);
@@ -2699,6 +2768,223 @@ const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ten_hz_ride_window_reuses_its_shadow_map_across_skipped_frames() {
+        use bevy::render::{MainWorld, renderer::RenderDevice, texture::TextureCache};
+        let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(device);
+        let mut game = MainWorld::default();
+        game.init_resource::<Time<Real>>();
+        game.insert_resource(WorkshopView {
+            open: true,
+            ride_window: true,
+            ..default()
+        });
+        let camera = game.spawn((Camera::default(), FollowCamera)).id();
+        let mut render = App::new();
+        render
+            .insert_resource(game)
+            .init_resource::<TextureCache>()
+            .add_systems(Update, keep_ride_targets);
+        // Use the real cache with a tiny version of the ride's depth
+        // array and an ordinary colour target.
+        #[derive(Clone, Copy)]
+        enum Frame {
+            Draw,
+            Skip,
+            Panel,
+            Disabled,
+        }
+        let mut frame = |state: Frame, ms| {
+            let draw = matches!(state, Frame::Draw);
+            let mut world = render.world_mut().resource_mut::<MainWorld>();
+            world
+                .resource_mut::<Time<Real>>()
+                .advance_by(std::time::Duration::from_millis(ms));
+            let mut view = world.resource_mut::<WorkshopView>();
+            view.ride_window = !matches!(state, Frame::Disabled);
+            view.page = matches!(state, Frame::Panel).then(default);
+            world.get_mut::<Camera>(camera).unwrap().is_active = draw;
+            render.update();
+            let mut cache = render.world_mut().resource_mut::<TextureCache>();
+            let mut target = |layers, format| {
+                cache
+                    .get(
+                        &device,
+                        wgpu::TextureDescriptor {
+                            label: None,
+                            size: wgpu::Extent3d {
+                                width: 16,
+                                height: 16,
+                                depth_or_array_layers: layers,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        },
+                    )
+                    .texture
+                    .id()
+            };
+            let ids = draw.then(|| {
+                (
+                    target(5, wgpu::TextureFormat::Depth32Float),
+                    target(1, wgpu::TextureFormat::Rgba8Unorm),
+                )
+            });
+            cache.update();
+            ids
+        };
+        let first = frame(Frame::Draw, 0).unwrap();
+        for gap in [5, 11, 23, 47] {
+            for _ in 0..gap {
+                frame(Frame::Skip, 100 / (gap + 1));
+            }
+            assert_eq!(frame(Frame::Draw, 16), Some(first));
+        }
+        // Reopening the window quickly reuses only the layered depth target.
+        for _ in 0..120 {
+            frame(Frame::Panel, 16);
+        }
+        let brief = frame(Frame::Draw, 16).unwrap();
+        assert_eq!(brief.0, first.0);
+        assert_ne!(brief.1, first.1);
+        // Long pauses, camera stalls and disabling the window free both.
+        let mut last = brief;
+        for (ms, pause) in [
+            (1_200, Frame::Panel),
+            (1_200, Frame::Skip),
+            (16, Frame::Disabled),
+        ] {
+            for _ in 0..3 {
+                frame(pause, ms);
+            }
+            let fresh = frame(Frame::Draw, 16).unwrap();
+            assert_ne!(fresh.0, last.0);
+            assert_ne!(fresh.1, last.1);
+            last = fresh;
+        }
+    }
+
+    #[test]
+    fn only_a_visible_ride_window_or_an_explicit_warm_up_draws_the_world() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(Scene {
+                open: true,
+                ..default()
+            })
+            .insert_resource(WorkshopView {
+                open: true,
+                ride_window: true,
+                page: Some(default()),
+                ..default()
+            })
+            .add_systems(PostUpdate, ride_window);
+        let id = app
+            .world_mut()
+            .spawn((Camera::default(), FollowCamera))
+            .id();
+        let mut frame = |dt_ms, page: bool, enabled, warm| {
+            let world = app.world_mut();
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(dt_ms));
+            let mut view = world.resource_mut::<WorkshopView>();
+            view.ride_window = enabled;
+            view.page = page.then(default);
+            world.insert_resource(crate::tiles_ahead::WarmAhead(warm));
+            app.update();
+            app.world().get::<Camera>(id).unwrap().is_active
+        };
+        // At less than ten fps the hidden window used to cost a whole
+        // extra world draw every frame, even on a thumbnail page.
+        assert!(!frame(160, true, true, false));
+        assert!(!frame(160, true, true, false));
+        assert!(frame(1, false, true, false), "fresh picture on returning");
+        assert!(!frame(16, false, true, false), "keep the ten fps cap");
+        assert!(frame(90, false, true, false));
+        assert!(!frame(160, false, false, false), "explicitly off");
+        assert!(frame(1, true, false, true), "warm the starting area");
+        assert!(!frame(1, true, false, false));
+    }
+
+    /// On a preview the new root used to spend one frame at the origin.
+    /// Check the *first* update of the actual hierarchy, including the
+    /// return from trying a kit on the stand bike.
+    #[test]
+    fn every_preview_is_in_place_on_its_first_frame() {
+        let mut app = App::new();
+        let room = app.world_mut().spawn_empty().id();
+        let show = RiderShow {
+            look: Default::default(),
+            kit: Vec::new(),
+            name: "Rider".into(),
+            on_stand: false,
+            yaw: 0.21,
+            lens_cycle: false,
+        };
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<GearMaterial>>()
+            .init_resource::<BikeModels>()
+            .insert_resource(Scene {
+                root: Some(room),
+                ..default()
+            })
+            .insert_resource(WorkshopView {
+                open: true,
+                bikes: vec![BikeView {
+                    profile: ProfileId::Road,
+                    variants: Vec::new(),
+                    paint: None,
+                    card: Vec::new(),
+                }],
+                rider: Some(show),
+                ..default()
+            })
+            .add_systems(Update, (sync_bikes, prepare_rider, sync_rider).chain());
+
+        for (face, on_stand) in [(0, false), (1, false), (1, true), (2, true), (2, false)] {
+            {
+                let mut view = app.world_mut().resource_mut::<WorkshopView>();
+                let show = view.rider.as_mut().unwrap();
+                show.look.character.face = face;
+                show.on_stand = on_stand;
+            }
+            app.update();
+            let w = app.world();
+            let scene = w.resource::<Scene>();
+            let stand = scene.bikes[0].as_ref().expect("bike is visible").2;
+            let rider = scene.rider.as_ref().unwrap();
+            let root = w.get::<Transform>(rider.root).unwrap();
+            let parent = w.get::<ChildOf>(rider.root).unwrap().parent();
+            let model = ocw_assets::shipped::rider_model();
+            let pelvis = rider.nodes[model.node(ocw_assets::pose::nodes::PELVIS).unwrap()];
+            let hip = w.get::<Transform>(pelvis).unwrap();
+            if on_stand {
+                assert_eq!(parent, stand);
+                let pose = ocw_assets::pose::pose(
+                    &rider.body.rider,
+                    &rider.body.bike,
+                    &rider.body.fit,
+                    &ocw_assets::pose::PoseParams::default(),
+                );
+                assert_eq!(hip.translation, pose.pelvis.0 / rider.body.scale);
+            } else {
+                assert_eq!(parent, room);
+                let layout = ocw_assets::workshop::layout(1);
+                assert_eq!(*root, standing_rider_root(&layout, rider.body.scale, 0.21));
+                let pose = standing_pose(&rider.key.look.character, 0.0);
+                assert_eq!(hip.rotation, pose.pelvis.1);
+            }
+        }
+    }
 
     /// The loading strip has the keys (spec 3.2.8): the room's ring is not
     /// shown under it. A bar without words is not shown either (a rider

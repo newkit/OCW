@@ -1428,7 +1428,10 @@ pub(crate) mod tests {
                 slot,
                 MirrorSlot::Char(C::Glasses | C::GlassesFrame) | MirrorSlot::Kit(Slot::Lens)
             );
-            let face = matches!(row, RowId::Face | RowId::Eyes | RowId::Hair | RowId::Beard);
+            let face = matches!(
+                row,
+                RowId::Body | RowId::Face | RowId::Eyes | RowId::Hair | RowId::Beard
+            );
             assert_eq!(w.bare_head(), (face || glasses, face), "{slot:?}");
             let shot = match w.view() {
                 View::Page(s) => s,
@@ -1452,6 +1455,30 @@ pub(crate) mod tests {
             assert_eq!(w.view(), View::List(Shot::Body), "{slot:?}");
             world.settle(&mut w);
         }
+    }
+
+    #[test]
+    fn skin_choices_reveal_the_face_without_unequipping_the_rider() {
+        use crate::workshop::picker::{CharSlot, MirrorSlot};
+        use ocw_assets::rider::HELMET_OFF;
+        let mut world = World::new();
+        world.look.character.glasses = 1;
+        let mut w = at_list(&world, Tab::Rider);
+        let (row, group) = pages::row_of_slot(MirrorSlot::Char(CharSlot::Skin));
+        let outfit = |w: &Workshop| world.with_ctx(w, |w, ctx| w.rider_look(ctx));
+        let (dressed, kit) = outfit(&w);
+        assert_eq!(dressed.character.glasses, 1);
+        world.step(&mut w, &[Act::OpenRow(row, Some(group))]);
+        world.settle(&mut w);
+        assert_eq!(w.view(), View::Page(Shot::Body));
+        let (bare, models) = outfit(&w);
+        assert_eq!(bare.character.glasses, 0);
+        assert!(models.iter().any(|name| name == HELMET_OFF));
+        world.step(&mut w, &[Act::Back]);
+        world.settle(&mut w);
+        let (again, restored) = outfit(&w);
+        assert_eq!(again.character.glasses, 1);
+        assert_eq!(restored, kit);
     }
 
     /// A click or a tap anywhere on a part of the rider opens its page – the
