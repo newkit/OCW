@@ -84,7 +84,9 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   of each jaw and the bare edge of the hair at the nape close inside
   the skull. The neck turns on a separate joint. An open lid clears the eye.
   The jersey joins the yoke and collar on shared edges, and each glove
-  has to clear the forearm at its cuff.
+  has to clear the forearm at its cuff. The shoes share a profile from
+  heel to toe, with a flat sole across the cleat and a raised toe box.
+  Keep the heel and toe on the same closed mesh when adapting that profile.
   Keep the rest coordinates used by `gear.wesl` for seams and grippers.
   Check the fit and triangle limits with `cargo test -p ocw-assets --lib`,
   then check the tracked models with `ocw-assets model export-all --check`.

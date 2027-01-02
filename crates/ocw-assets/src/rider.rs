@@ -930,8 +930,10 @@ pub fn lower_lip_offset(open: f32) -> Vec3 {
 /// meet it (bug 2026-11-19: its top was level with the joints and
 /// narrower than the bent thighs' tops; `crate::hips` checks it).
 pub const SEAT: [[f32; 4]; 3] = [
-    [-0.07, 0.15, 0.1, 0.01],
-    [-0.03, 0.142, 0.095, 0.016],
+    // Keep the seat against the saddle. On the front, ease the
+    // padding into the thighs rather than a ledge below the waist.
+    [-0.064, 0.15, 0.092, 0.018],
+    [-0.03, 0.142, 0.093, 0.018],
     [0.014, 0.134, 0.082, 0.028],
 ];
 
@@ -1887,7 +1889,7 @@ const SLEEVE_RADII: (f32, f32) = (0.0515, 0.047);
 type Ball = (&'static [(f32, f32)], f32);
 /// Rounded deltoid: the fullest section sits below the joint, and the
 /// cloth tapers towards the sleeve. The far silhouette keeps its blunt cap.
-const SHOULDER_BALL: Ball = (&[(0.74, 0.55), (0.09, 0.99), (-1.12, 1.055)], 0.92);
+const SHOULDER_BALL: Ball = (&[(0.72, 0.55), (0.09, 0.99), (-1.12, 1.055)], 0.90);
 const SHOULDER_BALL_FAR: Ball = (&[(0.25, 0.97)], 0.9);
 /// The elbow's (near; its lower half would be hidden in the forearm).
 const ELBOW_BALL: Ball = (&[(0.707, 0.707), (0.0, 1.0)], 1.0);
@@ -1908,6 +1910,57 @@ const FOREARM_PROFILE: Ball = (
     ],
     1.0,
 );
+
+/// A cycling shoe in the near model. Follow the heel, instep, ball and
+/// toe box. The two bottom edges form a flat, darker sole at the cleat.
+/// All three finishes share the same last. The rain cover adds thickness.
+fn cycling_shoe(shape: &mut Shape, ankle: Vec3, cover: f32, toe: f32) {
+    // Along the foot (−z), half width, height and lift of the toe.
+    let rows = [
+        (0.044 + cover, 0.036, 0.083, 0.0),
+        (-0.025, 0.044, 0.086, 0.0),
+        (-0.132, 0.049, 0.052, 0.0),
+        (-0.189, 0.039 - toe, 0.038, 0.005),
+    ];
+    let bottom = ankle + Vec3::Y * (body::CLEAT[1] - cover);
+    let mut points = Vec::new();
+    let mut tris = Vec::new();
+    let mut light = Vec::new();
+    const N: u32 = 8;
+    for (z, w, h, lift) in rows {
+        let w = w + cover;
+        let h = h + 2.0 * cover;
+        // Rubber sole, edge of the upper and the curve over the foot.
+        for (x, y, value) in [
+            (0.95, 0.011, 0.16),
+            (0.81, 0.0, 0.09),
+            (-0.81, 0.0, 0.09),
+            (-0.95, 0.011, 0.16),
+            (-1.0, 0.018, 0.92),
+            (-0.57, h, 1.0),
+            (0.57, h, 1.0),
+            (1.0, 0.018, 0.92),
+        ] {
+            points.push(bottom + Vec3::new(x * w, lift + y, z));
+            light.push(value);
+        }
+    }
+    let heel = points.len() as u32;
+    points.push(bottom + Vec3::new(0.0, 0.037, 0.055 + cover));
+    points.push(bottom + Vec3::new(0.0, 0.021, -0.215 - cover - toe));
+    light.extend([0.72, 0.65]);
+    for i in 0..N {
+        let j = (i + 1) % N;
+        for row in 0..3 {
+            let (a, b) = (row * N + i, row * N + j);
+            tris.extend([[a, b, a + N], [b, b + N, a + N]]);
+        }
+        tris.extend([[heel, j, i], [heel + 1, 3 * N + i, 3 * N + j]]);
+    }
+    let start = shape.positions.len();
+    shape.add_smooth(&points, &tris);
+    shape.colour_from(start, |i| [light[i], light[i], light[i], 1.0]);
+}
 
 /// Close the calf over the knee in the same loft. The old full sphere
 /// duplicated an entire hemisphere inside the shin. The shared rim also
@@ -2054,7 +2107,7 @@ fn jersey_collar() -> Ring {
 }
 
 fn yoke(s: f32, c: f32) -> Vec3 {
-    v(body::TORSO_PIVOT) + Vec3::new(0.157 * c, 0.455 + 0.017 * c * c, 0.011 - 0.089 * s)
+    v(body::TORSO_PIVOT) + Vec3::new(0.157 * c, 0.455 + 0.012 * c * c, 0.011 - 0.089 * s)
 }
 
 fn jersey_mesh(detail: Detail, collar: Option<Ring>) -> (Vec<Vec3>, Vec<[u32; 3]>) {
@@ -2133,7 +2186,7 @@ fn jersey_mesh(detail: Detail, collar: Option<Ring>) -> (Vec<Vec3>, Vec<[u32; 3]
         let rim = verts.len() as u32;
         for k in 0..sides {
             let (s, c) = (k as f32 / n * std::f32::consts::TAU).sin_cos();
-            verts.push(collar.centre + collar.u * c + collar.v * s + Vec3::Y * (0.012 * c * c));
+            verts.push(collar.centre + collar.u * c + collar.v * s + Vec3::Y * (0.026 * c * c));
         }
         let dip = verts.len() as u32;
         verts.push(collar.centre - Vec3::Y * (neck::COLLAR_DIP + neck::COLLAR[0]));
@@ -2694,12 +2747,18 @@ pub fn build(detail: Detail) -> Model {
                 .chain([(-0.14, 0.07), (shorts_end.y - hip.y, 0.06)])
                 .map(|(y, r)| {
                     let mut ring = Ring::circle(hip + Vec3::Y * y, Vec3::NEG_Y, r + k);
-                    if hi && y == -0.14 {
+                    if hi && (y == -0.14 || y == THIGH_TOP[1][0]) {
                         // A deep upper thigh, tapering to the gripper.
+                        // Blend the upper ring into the seat in front,
+                        // keeping the outer line inside the hip plate.
                         // Both layers follow the same quadriceps.
+                        let depth = if y == -0.14 { 1.16 } else { 1.29 };
                         ring.centre.z -= 0.006;
-                        ring.u.z *= 1.16;
-                        ring.v.z *= 1.16;
+                        ring.centre.x -= x.signum() * 0.005;
+                        ring.u.x *= 1.064;
+                        ring.v.x *= 1.064;
+                        ring.u.z *= depth;
+                        ring.v.z *= depth;
                     }
                     ring
                 })
@@ -2803,6 +2862,10 @@ pub fn build(detail: Detail) -> Model {
         // Shoes: heel to toe along -Z, the sole at the cleat's height.
         let sole = ankle.y + body::CLEAT[1];
         let shoe = |p: &mut Parts, slot: &'static str, k: f32, toe: f32| {
+            if hi {
+                cycling_shoe(p.slot(slot), ankle, k, toe);
+                return;
+            }
             let r = |z: f32, hw: f32, top: f32| Ring {
                 centre: Vec3::new(x, 0.5 * (sole - k + top), ankle.z + z),
                 u: Vec3::X * (hw + k),
@@ -2932,8 +2995,8 @@ pub fn build(detail: Detail) -> Model {
                     // collar's slope and in the sleeve's ball: the line
                     // from the neck runs out to the arm without a notch.
                     let rings = [
-                        (0.064, 0.461, 0.77),
-                        (0.127, 0.449, 1.00),
+                        (0.064, 0.466, 0.77),
+                        (0.127, 0.452, 1.00),
                         (0.181, 0.447, 0.91),
                     ]
                     .map(|(x, y, k)| Ring {
@@ -3388,6 +3451,49 @@ mod tests {
     use super::*;
     use crate::pose::RiderRig;
     use crate::stable::Stable;
+
+    #[test]
+    fn a_flat_sole_covers_the_cleat_and_the_toe_curls_up() {
+        for (cover, toe) in [(0.0, 0.0), (0.0, 0.006), (0.005, 0.0)] {
+            let mut shoe = Shape::default();
+            cycling_shoe(&mut shoe, Vec3::ZERO, cover, toe);
+            assert_eq!(shoe.positions.len(), shoe.colors.len());
+            let [_, sole, cleat] = body::CLEAT;
+            let floor = sole - cover;
+            let mut support = [false; 2];
+            let mut tip = false;
+            for (p, colour) in shoe.positions.iter().zip(shoe.colours()) {
+                assert!(p.y >= floor);
+                if p.z < -0.18 {
+                    assert!(p.y > floor);
+                    tip = true;
+                }
+                if p.y == floor {
+                    assert!(colour[0] < 0.2 && colour[3] == 1.0);
+                    support[usize::from(p.z < cleat)] = true;
+                }
+            }
+            assert!(tip && support == [true, true]);
+            // A face on the flat part of the sole points down, and
+            // the shoe is closed, with opposite winding on each edge.
+            let mut edges = std::collections::BTreeMap::new();
+            let (triangles, extra) = shoe.indices.as_chunks::<3>();
+            assert!(extra.is_empty());
+            for t in triangles {
+                let [a, b, c] = t.map(|i| shoe.positions[i as usize]);
+                let n = (b - a).cross(c - a);
+                assert!(n.length_squared() > 0.0);
+                if a.y == floor && b.y == floor && c.y == floor {
+                    assert!(n.y < 0.0);
+                }
+                for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                    let uses = edges.entry((u.min(v), u.max(v))).or_insert([0, 0]);
+                    uses[usize::from(u > v)] += 1;
+                }
+            }
+            assert!(edges.values().all(|e| *e == [1, 1]));
+        }
+    }
 
     #[test]
     fn glove_fit_tracks_the_actual_tapered_forearm() {
