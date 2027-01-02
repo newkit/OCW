@@ -542,7 +542,7 @@ fn keys(
     if pressed(Action::Wild) {
         let wild = !s.client.wild();
         s.client.set_wild(wild);
-        info!("wild mode {}", if wild { "on" } else { "off" });
+        info!("{}", s.client.wild_status());
     }
     let dir = steer_direction(
         b.pressed(Action::SteerLeft, &keys, pads.iter().map(|(_, p)| p)),

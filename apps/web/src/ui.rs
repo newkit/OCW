@@ -127,7 +127,7 @@ fn save_ride_photo(
                 .get_resource::<crate::world::WorldStream>()
                 .and_then(|s| s.identity.clone())
                 .unwrap_or_default(),
-            route: view.map(|v| v.route.name().to_string()).unwrap_or_default(),
+            route: view.map(|v| v.course_name().to_owned()).unwrap_or_default(),
             lat: gps.map(|g| g.lat),
             lon: gps.map(|g| g.lon),
             height_m: t.pose.eye[1],
@@ -916,7 +916,10 @@ pub fn map_view_json(
     serde_json::json!({
         "shown": info.rect.is_some(),
         "rect": info.rect,
-        "banner": info.banner,
+        // The race panel can replace the map on a phone. The renderer
+        // keeps the last banner until the map returns. It may still name
+        // a course that the rider has since left in Wild mode.
+        "banner": if info.rect.is_some() { info.banner.as_str() } else { "" },
         "level": info.level,
         "auto": info.auto,
         "night": info.shade == ocw_render::navi_map::Shade::Night,
@@ -1190,7 +1193,7 @@ fn web_rows(world: &World, page: sub::Page) -> Option<Vec<Row>> {
                 .or_else(|| {
                     world
                         .get_resource::<RideView>()
-                        .map(|v| v.route.name().to_string())
+                        .map(|v| v.course_name().to_owned())
                 })
                 .unwrap_or_default();
             let tm = world
@@ -1549,7 +1552,7 @@ pub(crate) fn save_ride(world: &mut World) -> Result<String, String> {
         .unwrap_or_default();
     let route = world
         .get_resource::<RideView>()
-        .map(|v| v.route.name().to_string())
+        .map(|v| v.course_name().to_owned())
         .unwrap_or_default();
     let entry = ocw_client::history::RideEntry::from_activity(
         &ride.activity,
@@ -1945,6 +1948,24 @@ mod tests {
             let c = app.world().get::<bevy::window::CursorOptions>(win).unwrap();
             assert!(c.visible && c.grab_mode == bevy::window::CursorGrabMode::None);
         }
+    }
+
+    #[test]
+    fn a_hidden_map_never_publishes_the_previous_turn_in_wild_mode() {
+        let mut info = ocw_render::navi_map::NaviMapInfo {
+            rect: Some([10.0, 10.0, 254.0, 330.0]),
+            banner: "↱ 55 m Test Hills".into(),
+            ..Default::default()
+        };
+        let report = |info: &ocw_render::navi_map::NaviMapInfo| {
+            serde_json::from_str::<serde_json::Value>(&map_view_json(info, None, None)).unwrap()
+        };
+        assert_eq!(report(&info)["banner"], "↱ 55 m Test Hills");
+        info.rect = None;
+        assert_eq!(report(&info)["banner"], "");
+        info.banner = "Wild mode".into();
+        info.rect = Some([10.0, 10.0, 254.0, 330.0]);
+        assert_eq!(report(&info)["banner"], "Wild mode");
     }
 
     /// `window.ocw.hudMap()` (spec 3.2 Q1, Q7): the map's box, whether it

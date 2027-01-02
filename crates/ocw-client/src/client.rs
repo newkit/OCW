@@ -30,6 +30,7 @@ mod start_wait;
 mod steer_device;
 mod steer_log;
 mod sync;
+mod wild;
 pub use start_wait::{STILL_LOADING_EVERY_S, still_loading};
 pub use sync::SyncStats;
 
@@ -205,9 +206,14 @@ struct FreeRide {
     /// Riders whose snapshot says they jumped before their new path came:
     /// not drawn until it comes.
     awaiting: std::collections::BTreeSet<RiderId>,
-    /// The route state where the own rider left the road for the terrain
-    /// (spec 5.2.1 *Wild mode leaves the road on a route ride*): the path
-    /// the server joins them to goes on from it, as on the server.
+    /// A legacy server still announces reversals as a whole road frame.
+    wild_positions: bool,
+    /// Drawn from a physical position instead of a replicated itinerary.
+    wild_others: std::collections::BTreeSet<RiderId>,
+    /// A restart or formation path can arrive ahead of its snapshot.
+    /// Wait for that confirmation before installing it.
+    pending_reset: Option<v1::PathUpdate>,
+    /// Progress saved once at entry, to resume when wild ends.
     route_left: Option<ocw_world::RouteState>,
 }
 
@@ -329,6 +335,7 @@ pub struct ClientCore {
     /// The power keys' hint at the soft lock at 0 W (spec 3.2 *Soft lock
     /// at 0 W*): set by `input::KeyThrottle`, shown in the status line.
     key_hint: Option<&'static str>,
+    wild_denied_at: Option<f64>,
     /// The power source and the brake's release by pedalling
     /// ([`crate::power_source`]).
     power_gate: crate::power_source::PowerGate,
@@ -581,6 +588,7 @@ impl ClientCore {
             hearts: 0,
             braking: false,
             key_hint: None,
+            wild_denied_at: None,
             power_gate: Default::default(),
             paused: false,
             last_sample_us: 0,
@@ -704,6 +712,9 @@ impl ClientCore {
                 waits_for: None,
                 jumps: BTreeMap::new(),
                 awaiting: Default::default(),
+                wild_positions: false,
+                wild_others: Default::default(),
+                pending_reset: None,
                 route_left: None,
             }),
             ..core
@@ -853,7 +864,11 @@ impl ClientCore {
 
     /// Name of what is ridden (the route's, or "Free ride").
     pub fn course_name(&self) -> &str {
-        self.route.name()
+        if self.guidance_suspended() {
+            "Wild mode"
+        } else {
+            self.route.name()
+        }
     }
 
     /// (lat, lon) of the local metres, if known (route files, packages).
@@ -908,6 +923,7 @@ impl ClientCore {
 
     /// The first message to send after connecting.
     pub fn hello(&self) -> Vec<u8> {
+        let guided = !self.guidance_suspended();
         encode(&client_message(C::Hello(v1::Hello {
             protocol_version: PROTOCOL_VERSION,
             display_name: self.name.clone(),
@@ -934,11 +950,19 @@ impl ClientCore {
             // The native transport says so itself (`NetClient`).
             probes_silent_path: false,
             traffic_edge_ids: true,
+            wild_positions: true,
             start_at: self
                 .start_at
+                .filter(|_| guided)
                 .map(|(lat_deg, lon_deg)| v1::PlaceOnEarth { lat_deg, lon_deg }),
             rides_earth: true,
-            roundabout_exit: ocw_protocol::roundabout_to_wire(self.ring_exit),
+            // A rejoin while wild needs neither a start nor exit choices.
+            // Send the current preference with the first guided path.
+            roundabout_exit: if guided {
+                ocw_protocol::roundabout_to_wire(self.ring_exit)
+            } else {
+                v1::RoundaboutExit::Straight as i32
+            },
             holds_start: self.start.waits(),
         })))
     }
@@ -968,7 +992,7 @@ impl ClientCore {
         // Said again with the next new path: a hello on its way may still
         // have the old one.
         self.ring_changed = true;
-        if !self.ring_offered || self.rider_id.is_none() {
+        if self.guidance_suspended() || !self.ring_offered || self.rider_id.is_none() {
             return;
         }
         let rule = self.ring_rule();
@@ -990,6 +1014,9 @@ impl ClientCore {
     /// The next message about the setting for roundabouts to send, if any
     /// (asked every frame).
     pub fn roundabout_message(&mut self) -> Option<Vec<u8>> {
+        if self.guidance_suspended() {
+            return None;
+        }
         self.ring_out.pop_front()
     }
 
@@ -1039,7 +1066,6 @@ impl ClientCore {
         self.forget_others();
         self.others_now.clear();
         self.flying_others.clear();
-        self.off_now.clear();
         self.vehicles.clear();
         // A restarted server numbers its riders again: no old build or
         // look on a new rider (the server sends them all after the Welcome).
@@ -1198,7 +1224,7 @@ impl ClientCore {
     }
 
     pub fn key_hint(&self) -> Option<&'static str> {
-        self.key_hint
+        self.wild_denial().or(self.key_hint)
     }
 
     /// Why the power moves the rider not now, though it counts later: the
@@ -1364,8 +1390,12 @@ impl ClientCore {
                 }
                 // Riders are distances along the course: both sides must
                 // ride the same one (graph rides are checked above).
+                let resumed_wild = w.resumed
+                    && self.rejoin_token.is_some()
+                    && w.wild.unwrap_or_else(|| self.guidance_suspended());
+                let omitted_course = resumed_wild && w.wild == Some(true) && w.route_id.is_empty();
                 if w.free_ride != self.free.is_some()
-                    || (!w.free_ride && w.route_id != self.route.id())
+                    || (!w.free_ride && !omitted_course && w.route_id != self.route.id())
                 {
                     let theirs = if w.free_ride {
                         "on a world package's road graph".to_owned()
@@ -1403,6 +1433,7 @@ impl ClientCore {
                 self.steer_sent = None;
                 if let Some(fr) = &mut self.free {
                     fr.turn_sent = None;
+                    fr.wild_positions = w.wild.is_some();
                 }
                 self.shown_name = Some(w.display_name.clone()).filter(|n| !n.is_empty());
                 self.name_note = w.name_note.clone();
@@ -1441,11 +1472,19 @@ impl ClientCore {
                 // A new ride on this server (a rejoin keeps its climbing).
                 if !w.resumed {
                     self.reset_climbing();
+                    self.reset_wild();
+                } else if resumed_wild && !self.guidance_suspended() {
+                    self.set_wild(true);
+                } else if !resumed_wild && self.guidance_suspended() {
+                    // The server may have formed up a new event while offline.
+                    self.reset_wild();
                 }
                 self.hearts_credited = w.hearts_credited;
                 self.world_access = Some(ocw_protocol::access_from_wire(w.world_access));
                 self.god_access = Some(ocw_protocol::access_from_wire(w.god_access));
-                self.follow_server_course(&w);
+                if !resumed_wild {
+                    self.follow_server_course(&w);
+                }
                 self.collisions.on_welcome(&w);
                 self.traffic.on_welcome(&w);
                 // A new session: its server sends the vehicles again.
@@ -1568,12 +1607,17 @@ impl ClientCore {
             }
             S::Event(e) => {
                 let info = ocw_protocol::event_info(&e);
-                if self.event.on_state(info, self.rider_id, now_s) {
+                let formation = self.event.on_state(info, self.rider_id, now_s);
+                if formation || (!self.wild_allowed() && self.guidance_suspended()) {
+                    self.reset_for_formation();
                     // Moved to the start formation: steer from the new
                     // place on (autodrive, the lane the server gave).
                     self.lateral_target = None;
                     self.lean = None;
                     self.steer_sent = None;
+                } else if self.guidance_suspended() {
+                    // Wild can already be on when the start signal arrives.
+                    self.event.suspend_course();
                 }
                 self.refresh_physics();
                 None
@@ -1781,8 +1825,23 @@ impl ClientCore {
     /// correction of the own prediction (spec §6.5).
     fn on_path(&mut self, u: &v1::PathUpdate) {
         let own_id = self.rider_id;
-        let ring_rule = self.ring_rule();
+        let wild = self.wild || self.wild_return;
+        let ring_rule = if wild {
+            RingRule::default()
+        } else {
+            self.ring_rule()
+        };
         let Some(fr) = &mut self.free else { return };
+        // Ignore in-flight guidance. A reliable restart can race ahead
+        // of the event or snapshot that confirms the change of mode.
+        // On an older server a reset also locates a wild rider after a
+        // reversal. Accept only its physical frame, with no plan.
+        if wild && Some(RiderId(u.rider_id)) == own_id && (fr.wild_positions || !u.reset) {
+            if u.reset {
+                fr.pending_reset = Some(u.clone());
+            }
+            return;
+        }
         let Ok(segments) = ocw_protocol::path_segments(u, &fr.net) else {
             self.stats.malformed += 1;
             return;
@@ -1818,19 +1877,18 @@ impl ClientCore {
         let net = fr.net.clone();
         // The own path follows the route (others' paths only come from the
         // server and need no route).
-        let plan = if Some(rider) == own_id {
+        let plan = if !wild && Some(rider) == own_id {
             fr.plan.clone()
         } else {
             None
         };
-        // A new own path goes on from the route state the rider had (spec
-        // 5.2.1): where the old path turned round, or where they left the
-        // road for the terrain – the step and lap kept, as on the server.
-        let seed = match &current {
-            _ if plan.is_none() || !u.reset => None,
-            _ if self.predictor.off_road().is_some() => fr.route_left.take(),
-            Some(old) => old.route_state_before(self.predictor.state().distance),
-            None => None,
+        // Only a return from wild resumes the saved progress. A new
+        // start formation, restart or ordinary reset has its own course.
+        let distance = self.predictor.state().distance;
+        let seed = if plan.is_some() && u.reset {
+            fr.route_left.take()
+        } else {
+            None
         };
         // Every path may ride the route's off-road parts (spec 2.2.1).
         let tracks = fr.plan.as_ref().map(|p| p.tracks.clone());
@@ -1844,7 +1902,10 @@ impl ClientCore {
             )
             .ok()
             .map(|p| {
-                let p = p.with_plan_after(plan.clone(), seed);
+                let p = match (&plan, seed) {
+                    (Some(plan), Some(before)) => p.with_plan_at(plan.clone(), before, distance),
+                    _ => p.with_plan(plan.clone()),
+                };
                 // Others' exits only come from the server.
                 Arc::new(if Some(rider) == own_id {
                     p.with_ring_rule(ring_rule)
@@ -1924,6 +1985,7 @@ impl ClientCore {
         // A new path counts its steps anew: from which one the setting for
         // roundabouts holds is said again.
         if u.reset
+            && !wild
             && Some(rider) == own_id
             && self.ring_offered
             && (self.ring_changed || self.ring_exit != RingExit::default())
@@ -1948,13 +2010,9 @@ impl ClientCore {
         }
     }
 
-    /// The server gave the own rider a new path (a reset) while in wild
-    /// mode on the road: when it passes where the rider is – the road
-    /// turned round (spec 5.2.1 *Wild mode rides in any direction*,
-    /// [`ocw_sim::wild::turn_round`]) – the prediction's lateral offset
-    /// and heading are taken over into it at once, so the rider stays
-    /// where they are, riding the same way, until the server's next state.
-    /// A new path elsewhere (a teleport) is left to that state.
+    /// When a wild rider reverses, express the prediction in the new
+    /// road frame immediately, preserving the visible position and heading.
+    /// For a teleport, wait for the next authoritative rider state.
     fn own_path_turned(&mut self, old: &RidePath, new: &RidePath) {
         if !self.wild || self.predictor.off_road().is_some() {
             return;
@@ -1963,9 +2021,30 @@ impl ClientCore {
         let Some(next) = ocw_sim::wild::reframe_near(old, new, &st, 20.0) else {
             return;
         };
+        // The server can already be a step beyond the point where it
+        // reversed. Reproject the *drawn* position into the opposite
+        // frame as well. Otherwise one step of lag appears as a two-step
+        // jump, even when both sides agree on the road and odometer.
+        let shown = self.own_drawn(st, self.clock_s);
+        let at = old
+            .sample(shown.distance)
+            .offset_position(shown.lateral_offset);
+        let b = new.sample(next.distance);
+        let along =
+            (at[0] - b.position[0]) * b.direction[0] + (at[2] - b.position[2]) * b.direction[1];
+        let right = b.right();
+        let lateral = (at[0] - b.position[0]) * right[0] + (at[2] - b.position[2]) * right[1]
+            - next.lateral_offset;
+        let heading = ocw_sim::wild::reframe(old, new, &shown).heading - next.heading;
         self.predictor.set_state(next);
         self.prev_state = ocw_sim::wild::reframe(old, new, &self.prev_state);
         self.sync.own_offset.clear();
+        self.sync.own_offset.correct_own(
+            self.clock_s,
+            [along, lateral, heading],
+            [0.0; 3],
+            st.speed,
+        );
         // The server drops the junction choices with the old path.
         if let Some(fr) = &mut self.free {
             fr.choice = None;
@@ -1983,6 +2062,11 @@ impl ClientCore {
     /// a new session).
     fn forget_others(&mut self) {
         self.others = SnapshotBuffer::default();
+        self.off_others = Default::default();
+        self.off_now.clear();
+        if let Some(fr) = &mut self.free {
+            fr.wild_others.clear();
+        }
         self.playback.reset();
         self.others_offset.clear();
         self.present_w.clear();
@@ -2278,9 +2362,15 @@ impl ClientCore {
             .retain(|id, _| s.riders.iter().any(|u| u.rider_id == id.0) || keep.contains(id));
         for u in &s.riders {
             let (id, state) = dequantize(u);
+            if let Some(pos) = u.wild {
+                self.wild_position(id, state, pos);
+            } else if let Some(fr) = &mut self.free {
+                fr.wild_others.remove(&id);
+            }
             let god = ocw_protocol::rider_god(u);
             // Off the road (spec §14 Phase 13A), on a world with ground.
-            let off = ocw_protocol::rider_off_road(u).filter(|_| ground.is_some());
+            let off = ocw_protocol::rider_off_road(u)
+                .filter(|_| ground.is_some() && (Some(id) != self.rider_id || self.wild_allowed()));
             if Some(id) == self.rider_id {
                 if let Some(e) = self.god.on_own_snapshot(god.is_some(), now_s) {
                     self.god_notice = Some(e);
@@ -2324,6 +2414,7 @@ impl ClientCore {
                     // others for the first seconds as the server keeps it.
                     self.restarted = true;
                     self.reset_climbing();
+                    self.reset_for_formation();
                     self.lateral_target = None;
                     self.lean = None;
                     self.steer_sent = None;
@@ -2365,14 +2456,6 @@ impl ClientCore {
                     self.avoid = Default::default();
                 }
                 self.was_down = down;
-                // Off the road from here: the route state it left at.
-                if off.is_some()
-                    && self.predictor.off_road().is_none()
-                    && let Some(fr) = &mut self.free
-                {
-                    let d = self.predictor.state().distance;
-                    fr.route_left = fr.own.as_ref().and_then(|p| p.route_state_before(d));
-                }
                 if off.is_none() {
                     self.rejoin_road = None;
                 } else if let Some(left) = &mut self.rejoin_road {
@@ -2385,9 +2468,7 @@ impl ClientCore {
                 if off.is_some() && !self.wild && self.rejoin_road.is_none() {
                     // Landed on the ground or out of the band: wild mode,
                     // as the server switched it on.
-                    self.wild = true;
-                    self.predictor.set_wild(true);
-                    self.set_autodrive(false);
+                    self.set_wild(true);
                 }
                 if self.held_at_start() || god.is_some() || self.god.active() || down || jumped {
                     // Held at an event's start line, flying in god mode
@@ -2435,6 +2516,8 @@ impl ClientCore {
             fr.awaiting
                 .retain(|id| others.iter().any(|(o, _)| o == id) || keep.contains(id));
             // Forget riders who left; drop what lies far behind the others.
+            fr.wild_others
+                .retain(|id| others.iter().any(|(o, _)| o == id) || keep.contains(id));
             fr.others
                 .retain(|id, _| others.iter().any(|(o, _)| o == id) || keep.contains(id));
             for (id, st) in &others {
@@ -2669,6 +2752,7 @@ impl ClientCore {
             // shows the rider on the road.
             self.wild = false;
             self.rejoin_road = Some(REJOIN_WAIT_SNAPSHOTS);
+            self.clear_guidance_inputs();
         } else if self.beside_road() {
             // Steered back onto the road within the band, then wild off.
             self.wild = false;
@@ -2690,6 +2774,7 @@ impl ClientCore {
         if self.wild_return && !self.beside_road() {
             self.wild_return = false;
             self.predictor.set_wild(self.wild);
+            self.switch_guidance(false);
         }
     }
 
@@ -2740,9 +2825,16 @@ impl ClientCore {
     /// steering), so the rider can leave the road; switching it off keeps
     /// the steering mode (spec §5.2.1).
     pub fn set_wild(&mut self, wild: bool) {
-        // Off the road the rider is always free of the road (spec §14
-        // Phase 13A); wild mode goes off once back on a road.
+        // On terrain wild mode stays on until the rider returns to a road.
         let wild = wild || self.predictor.off_road().is_some();
+        if wild && !self.wild_allowed() {
+            self.wild_denied_at = Some(self.clock_s);
+            return;
+        }
+        self.wild_denied_at = None;
+        if wild != self.guidance_suspended() {
+            self.switch_guidance(wild);
+        }
         self.wild = wild;
         self.wild_return = false;
         self.rejoin_road = None;
@@ -2760,7 +2852,7 @@ impl ClientCore {
     }
 
     /// The menu opened (spec §3.2.1): the ride goes on, so the rider stays
-    /// on the road by itself: autodrive on (wild mode off; from manual
+    /// on its line by itself: autodrive on (wild mode stays on; from manual
     /// steering at the rider's current line, so it does not swerve) and the
     /// next junction back to its default exit. [`Self::release_steering`]
     /// restores the previous mode. Holding twice keeps the first mode.
@@ -2772,9 +2864,8 @@ impl ClientCore {
             autodrive: self.autodrive(),
             wild: self.wild,
         });
-        if self.wild {
-            self.set_wild(false);
-        }
+        // Hold the steering without leaving wild: the menu must never
+        // resume route guidance or send a route to the server.
         if !self.autodrive() {
             let state = self.predictor.state();
             let here = ocw_sim::ride::hold_offset(self.track(), &state);
@@ -2790,10 +2881,8 @@ impl ClientCore {
         let Some(h) = self.menu_hold.take() else {
             return;
         };
-        if h.wild {
-            // Directly: `set_wild` would also switch autodrive off.
-            self.wild = true;
-            self.predictor.set_wild(true);
+        if h.wild && self.wild_allowed() && !self.wild {
+            self.set_wild(true);
         }
         if !h.autodrive {
             self.set_lean(0.0);
@@ -2848,8 +2937,7 @@ impl ClientCore {
     /// The junction the own path ends at (the next decision) and its path
     /// distance.
     fn next_junction(&self) -> Option<(Junction, f64)> {
-        // Off the road there is no junction ahead (spec §14 Phase 13A).
-        if self.predictor.off_road().is_some() {
+        if self.guidance_suspended() || self.predictor.off_road().is_some() {
             return None;
         }
         self.free.as_ref()?.own.as_ref()?.next_junction()
@@ -2861,7 +2949,7 @@ impl ClientCore {
     /// ahead, spec 2.2.1), else the next one. With its path distance,
     /// whether the prediction locked it, and the exit chosen now.
     fn open_junction(&self) -> Option<(Junction, f64, bool, usize)> {
-        if self.predictor.off_road().is_some() {
+        if self.guidance_suspended() || self.predictor.off_road().is_some() {
             return None;
         }
         let fr = self.free.as_ref()?;
@@ -3163,6 +3251,9 @@ impl ClientCore {
     /// Manual U-turn (spec §2.2.2): predicted at once; returns the message
     /// for the server. At most every [`UTURN_INTERVAL_S`].
     pub fn u_turn(&mut self, now_s: f64) -> Option<Vec<u8>> {
+        if self.guidance_suspended() {
+            return None;
+        }
         let st = self.predictor.state();
         let fr = self.free.as_mut()?;
         if fr
@@ -3197,7 +3288,7 @@ impl ClientCore {
     /// – here in the view the app writes, not removed by a later system,
     /// so no system order can show it for a frame (the flicker).
     pub fn junction_view(&self) -> Option<JunctionView> {
-        if self.god.active() || self.predictor.off_road().is_some() {
+        if self.guidance_suspended() || self.god.active() || self.predictor.off_road().is_some() {
             return None;
         }
         let fr = self.free.as_ref()?;
@@ -3223,15 +3314,18 @@ impl ClientCore {
     /// `ride.rejoin`, key J). Predicted at once; returns the message for the
     /// server, or why it is not possible.
     pub fn rejoin_route(&mut self) -> Result<Vec<u8>, String> {
-        let st = self.predictor.state();
-        if self.predictor.off_road().is_some() {
-            // Off the road (spec §14 Phase 13A): the server puts the
-            // rider on the nearest road (the snapshot brings it here).
-            return Ok(encode(&client_message(C::RouteRejoin(v1::RouteRejoin {
-                distance_cm: (st.distance * 100.0).round().max(0.0) as u32,
-                speed_mm_s: 0,
-            }))));
+        if self.wild && self.predictor.off_road().is_some() {
+            // J on terrain is a request to stop wild riding at the closest
+            // road. There is no route or junction to send.
+            self.leave_wild_for_autodrive();
+            return self
+                .steer_message(self.clock_s)
+                .ok_or_else(|| "not riding yet".into());
         }
+        if self.guidance_suspended() {
+            return Err("Leave wild mode before rejoining a route".into());
+        }
+        let st = self.predictor.state();
         let fr = self.free.as_mut().ok_or("not riding a route")?;
         let own = fr.own.as_mut().ok_or("not riding yet")?;
         // Quantized like the message, so the server finds the same way.
@@ -3334,9 +3428,10 @@ impl ClientCore {
     /// events name it (a hosted ride's uploaded GPX: this client had a
     /// free ride, "Free ride" until now); `anew`: also when the name stays.
     fn ride_served_plan(&mut self, plan: RoutePlan, anew: bool) {
+        let guided = !self.guidance_suspended();
         let Some(fr) = &mut self.free else { return };
         let plan = Arc::new(plan);
-        if let Some(own) = fr.own.take() {
+        if guided && let Some(own) = fr.own.take() {
             fr.own = Some(Arc::new((*own).clone().with_plan(Some(plan.clone()))));
         }
         fr.plan = Some(plan.clone());
@@ -3368,25 +3463,44 @@ impl ClientCore {
     /// The roads of the route ridden (a lean grid ride keeps their graph
     /// blocks for the next lap).
     pub fn route_edges(&self) -> std::collections::BTreeSet<usize> {
-        self.route_plan().map_or_else(Default::default, |p| {
-            p.steps
-                .iter()
-                .filter_map(|s| match s {
-                    ocw_world::path::Segment::Edge { edge, .. } => Some(*edge),
-                    _ => None,
-                })
-                .collect()
-        })
+        if self.guidance_suspended() {
+            return Default::default();
+        }
+        self.stored_route_edges()
+    }
+
+    /// Retain the backing road data while a course is suspended, so it
+    /// cannot be evicted by the streaming cache before wild ends.
+    pub fn stored_route_edges(&self) -> std::collections::BTreeSet<usize> {
+        // The stored course must remain available when guidance resumes.
+        self.free
+            .as_ref()
+            .and_then(|f| f.plan.as_ref())
+            .map_or_else(Default::default, |p| {
+                p.steps
+                    .iter()
+                    .filter_map(|s| match s {
+                        ocw_world::path::Segment::Edge { edge, .. } => Some(*edge),
+                        _ => None,
+                    })
+                    .collect()
+            })
     }
 
     /// The route this client rides on the road graph (its own, or the
     /// one the server sent, spec 2.7 Q2 (a)); `None`: a free ride.
     pub fn route_plan(&self) -> Option<&Arc<RoutePlan>> {
+        if self.guidance_suspended() {
+            return None;
+        }
         self.free.as_ref()?.plan.as_ref()
     }
 
     /// Route ride: whether the rider is on the route right now.
     pub fn on_route(&self) -> Option<bool> {
+        if self.guidance_suspended() {
+            return None;
+        }
         let own = self.free.as_ref()?.own.as_ref()?;
         own.plan()?;
         if self.predictor.off_road().is_some() {
@@ -3399,6 +3513,9 @@ impl ClientCore {
     /// "Rheintal 3.2 / 12.4 km", "Rheintal lap 2 0.4 / 3.1 km", or
     /// "Rheintal (off the route)".
     pub fn route_status(&self) -> Option<String> {
+        if self.guidance_suspended() {
+            return None;
+        }
         let fr = self.free.as_ref()?;
         let Some(plan) = fr.plan.as_ref() else {
             // The server's route, which this client has no plan for.
@@ -3434,6 +3551,9 @@ impl ClientCore {
     /// a plain route ride the same along the route; `None` in a free ride
     /// without a route and before the own rider is there.
     pub fn route_to_go_m(&self) -> Option<f64> {
+        if self.guidance_suspended() {
+            return None;
+        }
         self.rider_id()?;
         if let Some(fr) = self.free.as_ref() {
             fr.plan.as_ref()?;
@@ -3462,6 +3582,9 @@ impl ClientCore {
     /// The round of a loop route the rider is on (0 = the first), for the
     /// navi's lap fields (spec 3.2 H3); `None` without a loop.
     pub fn route_lap(&self) -> Option<u32> {
+        if self.guidance_suspended() {
+            return None;
+        }
         self.rider_id()?;
         let d = self.predictor.state().distance;
         if let Some(fr) = self.free.as_ref() {
@@ -3501,18 +3624,9 @@ impl ClientCore {
     }
 
     pub fn notice(&self) -> Option<String> {
-        if self.predictor.off_road().is_some() {
-            // Off the road on a route ride (wild mode, spec 5.2.1): off
-            // the route; J puts the rider on the road back to it.
-            let fr = self.free.as_ref()?;
-            fr.plan.as_ref()?;
-            if matches!(fr.route_left, Some(RouteState::Finished)) {
-                return None;
-            }
-            return Some("Off the route - press J (ride.rejoin) to return".into());
+        if self.guidance_suspended() {
+            return self.room_bound.clone();
         }
-        // The server did not take the rider's junction choice (spec 6.2.1
-        // P3).
         if let Some(n) = self.missed_turn_notice(self.clock_s) {
             return Some(n);
         }
@@ -3648,6 +3762,7 @@ impl ClientCore {
         }
         let me = self.predictor.state();
         let off_road = self.predictor.off_road().is_some();
+        let guidance = !self.guidance_suspended();
         // Free ride: extend the own path like the server (lock point);
         // not while off the road (spec §14 Phase 13A).
         if let Some(fr) = &mut self.free
@@ -3672,7 +3787,8 @@ impl ClientCore {
                     .choice
                     .as_ref()
                     .is_some_and(|c| locked.contains(&c.junction));
-                if let Some((j, at)) = pending
+                if guidance
+                    && let Some((j, at)) = pending
                     && locked.contains(&j.vertex)
                 {
                     let chosen = freeride::exit_index(&j, fr.choice.as_ref());
@@ -3945,6 +4061,18 @@ impl ClientCore {
     /// parts' memory is used again, so a frame allocates nothing for a
     /// rider who was there before (realism plan O7).
     pub fn view_into(&self, now_s: f64, alpha: f64, out: &mut Vec<RiderView>) {
+        self.view_with_terrain(now_s, alpha, out, &self.off_road_tracks(now_s));
+    }
+
+    /// The rendered frame already has the interpolated terrain tracks.
+    /// A rider on one needs no road path, even for an observer joining now.
+    pub(crate) fn view_with_terrain(
+        &self,
+        now_s: f64,
+        alpha: f64,
+        out: &mut Vec<RiderView>,
+        terrain: &BTreeMap<RiderId, Arc<ocw_world::ground::OffRoadTrack>>,
+    ) {
         let mut riders = Refill::new(out);
         let Some(own) = self.rider_id else {
             return;
@@ -3997,10 +4125,11 @@ impl ClientCore {
                 state.distance = own_state.distance - gap;
                 state.speed = own_state.speed;
             }
-            // Free ride: only riders whose path is known can be placed; a
-            // restarted rider whose new path has not come stands where it
-            // was (spec 6.2.1 P4).
-            if let Some(fr) = &self.free {
+            // Only riders on roads need their road frame. A restarted
+            // rider waits for the new path at the last place (6.2.1 P4).
+            if let Some(fr) = &self.free
+                && !terrain.contains_key(&id)
+            {
                 if !fr.others.contains_key(&id) {
                     continue;
                 }
@@ -4809,13 +4938,17 @@ impl ClientCore {
     /// The event's HUD view at client time `now_s` (spec §2.3).
     pub fn event_view(&self, now_s: f64) -> Option<ocw_render::EventView> {
         let others: Vec<f64> = self.others_now.iter().map(|(_, s)| s.distance).collect();
-        let mut v = self.event.view(
+        let mut v = self.event.view_for_ride(
             now_s,
             self.server_tick_now(now_s),
             self.rider_id,
             self.predictor.state().distance,
             &others,
+            !self.guidance_suspended(),
         )?;
+        if let Some(reason) = self.wild_denial() {
+            v.lines.push(reason.to_owned());
+        }
         // The event's feed (spec §14 Phase 12C): "R. Rider crashed at km 12.4".
         v.lines.extend(self.collisions.feed(now_s));
         // Damage dots and crashes in the results (spec §14 Phase 12F).
@@ -4836,6 +4969,9 @@ impl ClientCore {
     /// The own rider's part of the event, for the FIT laps
     /// ([`EventClient::lap_segment`]).
     pub fn event_lap_segment(&self) -> Option<(u32, u32)> {
+        if self.guidance_suspended() {
+            return None;
+        }
         self.event.lap_segment(self.rider_id)
     }
 
@@ -4856,6 +4992,9 @@ impl ClientCore {
     /// The time trial's ghost at client time `now_s`, beside the rider's
     /// line (it is not on the server, so nobody drafts it).
     pub fn ghost_state(&self, now_s: f64) -> Option<RiderState> {
+        if self.guidance_suspended() {
+            return None;
+        }
         let tick = self.server_tick_now(now_s);
         let d = self.event.ghost_distance(tick, self.rider_id)?;
         let half = 0.25 / ocw_core::SIM_DT;
@@ -4876,6 +5015,9 @@ impl ClientCore {
 
     /// The time trial's ghost to load, if not loaded yet.
     pub fn wants_ghost(&self) -> Option<GhostKey> {
+        if self.guidance_suspended() {
+            return None;
+        }
         self.event.wants_ghost()
     }
 
@@ -5494,12 +5636,12 @@ impl ClientCore {
     }
 
     /// Where leaving god mode over (x, z) lands (spec §14 Phase 13A): the
-    /// nearest road of the graph in free ride, the nearest point of the
+    /// nearest road of the graph in free ride or wild, the nearest point of the
     /// route on a route (the road surface, local metres).
     pub fn landing_spot(&self, x: f64, z: f64) -> Option<[f64; 3]> {
         let lift = f64::from(ocw_render::ROAD_SURFACE_LIFT_M);
         let p = match &self.free {
-            Some(fr) => match &fr.plan {
+            Some(fr) => match self.route_plan() {
                 Some(plan) => ocw_sim::god::nearest_on_plan(&fr.net, plan, [x, z])?.1,
                 None => {
                     let (edge, offset) = fr.net.nearest([x, z])?;
@@ -5512,16 +5654,16 @@ impl ClientCore {
     }
 
     /// Where the unicorn over (x, z) facing `yaw` would land (spec §14
-    /// Phase 13A, Q8 (a)): in a free ride (no route, no event) on a world
+    /// Phase 13A, Q8 (a)): in free ride or wild mode on a world
     /// with ground anywhere on land – the road when it is near, the ground,
     /// or refused (water, a building, an obstacle, outside the world) –,
     /// else on the route as [`Self::landing_spot`]. The same rule as the
     /// server's (`ocw_sim::offroad::landing`).
     pub fn landing(&self, x: f64, z: f64, yaw: f64) -> Option<ocw_sim::offroad::Landing> {
         if let Some(fr) = &self.free
-            && fr.plan.is_none()
             && fr.net.ground().is_some()
-            && self.event.info().is_none()
+            && ((self.guidance_suspended() && self.wild_allowed())
+                || (fr.plan.is_none() && self.event.info().is_none()))
         {
             let mut w = self.landing_world.lock().ok()?;
             if w.is_empty() && (fr.net.obstacles().is_some() || fr.net.woods().is_some()) {
@@ -5748,6 +5890,7 @@ mod tests {
     mod start_wait_tests;
     mod traffic_tests;
     mod whole_rides;
+    mod wild_tests;
 
     fn route() -> Route {
         Route::test_loop()
@@ -7721,10 +7864,10 @@ mod tests {
         h.client.release_steering();
         assert!(h.client.autodrive());
         assert_eq!(h.client.lateral_target(), Some(1.0));
-        // Wild mode: off while the menu is open (back within the road).
+        // The menu holds the line but never resumes guidance.
         h.client.set_wild(true);
         h.client.hold_steering();
-        assert!(!h.client.wild() && h.client.autodrive());
+        assert!(h.client.wild() && h.client.autodrive());
         let limit = ocw_sim::physics::lateral_limit(7.0);
         assert!(h.client.lateral_target().unwrap().abs() <= limit);
         h.client.release_steering();
@@ -9468,7 +9611,7 @@ mod tests {
     /// held the rider at ~83° to the road. Now the lean (the Sterzo's bar
     /// angle, keys and pads all send it) turns the rider round on the
     /// server and in the prediction: they ride against the route and keep
-    /// going, and the route's "Off the route" notice shows meanwhile.
+    /// going without any route guidance or off-route warnings.
     #[test]
     fn wild_mode_turns_round_against_the_route() {
         let mut h = Harness::route_ride(0);
@@ -9509,11 +9652,10 @@ mod tests {
         assert!(dir[0] < -0.95, "the server rides west: {dir:?} {server:?}");
         let mine = travel(h.client.track(), &h.client.state());
         assert!(mine[0] < -0.95, "the prediction rides west: {mine:?}");
-        // Off the route: the notice stays while the route is loaded.
-        assert_eq!(h.client.on_route(), Some(false));
-        let notice = h.client.notice().unwrap_or_default();
-        assert!(notice.starts_with("Off the route"), "{notice}");
-        assert!(h.client.route_status().unwrap().contains("off the route"));
+        assert_eq!(h.client.on_route(), None);
+        assert!(h.client.notice().is_none());
+        assert!(h.client.route_status().is_none());
+        assert!(h.server.session().path(own).unwrap().plan().is_none());
         // And keeps going west: nothing turns it back or holds it.
         h.ride(250.0, 10.0);
         let server = h.server.session().rider_state(own).unwrap();
@@ -9530,12 +9672,7 @@ mod tests {
             close(c, s, 1.5),
             "prediction and server agree: {c:?} vs {s:?}"
         );
-        assert!(
-            h.client
-                .notice()
-                .unwrap_or_default()
-                .starts_with("Off the route")
-        );
+        assert!(h.client.notice().is_none());
     }
 
     /// The drawn own rider's place and direction of travel in the world:
@@ -9555,8 +9692,8 @@ mod tests {
     /// teleporting … looked strange"): through the whole U-turn and the
     /// ride back, the drawn rider moves at most its speed's step per
     /// prediction step (plus 5 cm) and its direction of travel turns at
-    /// most 3 degrees a step – also at the path reset where the server
-    /// turns the path round.
+    /// most 3 degrees a step, even when the new position reverses
+    /// the road frame without a path reset.
     #[test]
     fn the_wild_turn_round_is_drawn_without_a_jump() {
         let mut h = Harness::route_ride(0);
@@ -9594,12 +9731,12 @@ mod tests {
 
     /// The decision of 2026-12-21 (the user rode in wild mode and was told
     /// "missed the turn: the server took the other road"): wild mode's
-    /// turn round – the server's new path – never tells a missed turn;
-    /// it is counted as a new path.
+    /// turn round never tells a missed turn or receives a new route.
     #[test]
     fn the_wild_turn_round_tells_no_missed_turn() {
         let mut h = Harness::route_ride(0);
         h.ride(250.0, 4.0);
+        let resets = h.client.sync_stats().path_resets;
         h.client.set_wild(true);
         h.client.set_lean(0.5);
         let msg = h.client.steer_message(h.time_s).expect("wild lean intent");
@@ -9619,7 +9756,7 @@ mod tests {
         assert!(straight, "turned round");
         let s = h.client.sync_stats();
         assert_eq!(s.turns_not_taken, 0, "{s:?}");
-        assert!(s.path_resets >= 1, "the server's new path: {s:?}");
+        assert_eq!(s.path_resets, resets, "position updates only: {s:?}");
         assert_eq!(h.server.turns_refused().total(), 0);
     }
 

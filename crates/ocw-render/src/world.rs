@@ -25,7 +25,12 @@ impl Plugin for WorldPlugin {
                 brightness: 600.0,
                 ..default()
             })
-            .add_systems(Startup, spawn_world);
+            .add_systems(Startup, spawn_world)
+            .add_systems(
+                PostUpdate,
+                show_course_arch
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            );
     }
 }
 
@@ -465,6 +470,23 @@ pub fn tree_positions(route: &Route, terrain: &Terrain) -> Vec<(Vec3, f32)> {
     trees
 }
 
+/// Only the fixed course's start/finish marker belongs to route guidance.
+/// Leave the road, its markings and any physical scenery in place.
+#[derive(Component)]
+#[require(Visibility)]
+struct CourseArch;
+
+fn show_course_arch(view: Res<RideView>, mut arches: Query<&mut Visibility, With<CourseArch>>) {
+    let visibility = if view.wild {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for mut arch in &mut arches {
+        arch.set_if_neq(visibility);
+    }
+}
+
 /// Start/finish arch at distance 0.
 fn spawn_start_arch(
     commands: &mut Commands,
@@ -484,6 +506,7 @@ fn spawn_start_arch(
         pos.y += 2.5;
         commands.spawn((
             SceneEntity,
+            CourseArch,
             Mesh3d(post.clone()),
             MeshMaterial3d(mat.clone()),
             Transform::from_translation(pos),
@@ -491,6 +514,7 @@ fn spawn_start_arch(
     }
     commands.spawn((
         SceneEntity,
+        CourseArch,
         Mesh3d(meshes.add(Cuboid::new(half as f32 * 2.0 + 0.4, 0.8, 0.4))),
         MeshMaterial3d(mat),
         arch_bar_transform(&p),
@@ -522,6 +546,38 @@ pub fn fog() -> DistanceFog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wild_hides_the_course_arch_and_restores_it_without_rebuilding_the_road() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, WorldPlugin))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<SeeThroughMaterial>>()
+            .insert_resource(RideView::new(Route::test_hills()));
+        let mut road = None;
+        for (wild, expected) in [
+            (false, Visibility::Inherited),
+            (true, Visibility::Hidden),
+            (false, Visibility::Inherited),
+        ] {
+            app.world_mut().resource_mut::<RideView>().wild = wild;
+            app.update();
+            let world = app.world_mut();
+            let arch: Vec<_> = world
+                .query_filtered::<&Visibility, With<CourseArch>>()
+                .iter(world)
+                .copied()
+                .collect();
+            assert_eq!(arch, [expected; 3]);
+            let overlays: Vec<_> = world
+                .query_filtered::<Entity, With<FlatOverlay>>()
+                .iter(world)
+                .collect();
+            assert_eq!(overlays.len(), 2);
+            assert_eq!(road.get_or_insert_with(|| overlays.clone()), &overlays);
+        }
+    }
 
     /// The start room (spec 3.2.8): the placeholder route is not drawn.
     #[test]

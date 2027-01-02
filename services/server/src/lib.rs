@@ -538,6 +538,9 @@ pub struct GameServer {
     /// themselves (`Hello.weather_cells`); the others get their own
     /// rider's weather in the snapshot.
     cell_clients: BTreeSet<ConnectionId>,
+    /// Older observers need an unplanned road frame to draw wild riders.
+    /// Current clients use only the rider position in each snapshot.
+    legacy_path_clients: BTreeSet<ConnectionId>,
     /// Performs real weather's requests (`None`: this server has no
     /// weather service – the browser's local server, most tests).
     /// (In a mutex only so the server stays `Sync`; it is never contended.)
@@ -800,6 +803,9 @@ fn organiser_summary(ev: &ocw_sim::Event) -> String {
     } else {
         ", riding aids not allowed"
     });
+    if ev.allow_wild {
+        s.push_str(", wild mode allowed");
+    }
     if let Some(c) = ev.chaotic_bots {
         s.push_str(if c {
             ", chaotic bots"
@@ -887,6 +893,7 @@ impl GameServer {
             real,
             regional: Default::default(),
             cell_clients: BTreeSet::new(),
+            legacy_path_clients: BTreeSet::new(),
             fetcher: None,
             live_air: live_air::LiveAirFeed::new(
                 Box::new(live_air::AdsbLol::from_env()),
@@ -1768,6 +1775,7 @@ impl GameServer {
 
     /// Everything kept per connection except its rider.
     fn forget_connection(&mut self, conn: ConnectionId) {
+        self.legacy_path_clients.remove(&conn);
         self.names.remove(&conn);
         self.taken.release(&conn);
         self.accounts.remove(&conn);
@@ -2149,7 +2157,7 @@ impl GameServer {
             let echoes = self.session.echoes();
             out.extend(
                 self.session
-                    .all_paths()
+                    .all_paths_for(self.legacy_path_clients.contains(&conn))
                     .iter()
                     .filter(|c| echoes.iter().all(|(e, _)| *e != c.rider))
                     .map(|c| encode(&server_message(S::Path(ocw_protocol::path_update(c, net))))),
@@ -2451,6 +2459,11 @@ impl GameServer {
         let rejoin_token = self.new_rejoin_token();
         self.rejoin_tokens.insert(conn, rejoin_token.clone());
         self.compact.set(conn, hello.compact_snapshots);
+        if hello.wild_positions {
+            self.legacy_path_clients.remove(&conn);
+        } else {
+            self.legacy_path_clients.insert(conn);
+        }
         self.vehicles
             .finds_roads_by_id(conn, hello.traffic_edge_ids);
         if hello.weather_cells {
@@ -2463,21 +2476,38 @@ impl GameServer {
         // welcome's weather already shows it.
         self.update_climate(self.session_time_s());
         tracing::info!(%rider, name = %hello.display_name, weight_kg = profile.rider_mass_kg, bike = profile.bike.id(), resumed, "rider joined");
+        // Reconnecting to the same wild rider needs no itinerary, even
+        // when this room distributes an uploaded or streamed course.
+        let wild = resumed && hello.wild_positions && self.session.wild(rider);
         S::Welcome(v1::Welcome {
             protocol_version: PROTOCOL_VERSION,
             rider_id: rider.0,
             tick_rate_hz: SIM_TICK_HZ,
             broadcast_rate_hz: BROADCAST_HZ,
-            route_id: self.session.route().id().to_owned(),
+            wild: Some(wild),
+            route_id: if wild {
+                String::new()
+            } else {
+                self.session.route().id().to_owned()
+            },
             free_ride: self.session.is_free_ride(),
             world: ours,
             graph_route: self
                 .session
                 .plan()
+                .filter(|_| !wild)
                 .map(|p| p.name.clone())
                 .unwrap_or_default(),
-            graph_route_text: self.graph_route_text(),
-            route_file_text: self.route_file_text(),
+            graph_route_text: if wild {
+                String::new()
+            } else {
+                self.graph_route_text()
+            },
+            route_file_text: if wild {
+                String::new()
+            } else {
+                self.route_file_text()
+            },
             voice: self.config.voice.is_some(),
             clock,
             world_access: ocw_protocol::access_to_wire(self.config.world_access),
@@ -2506,7 +2536,7 @@ impl GameServer {
             compact_snapshots: hello.compact_snapshots,
             input_ack: true,
             world_grid: self.world_grid.clone(),
-            route_edges: self.sent_route.clone(),
+            route_edges: if wild { None } else { self.sent_route.clone() },
             physics_model: ocw_sim::physics::MODEL_VERSION,
             starts_at_place: self.starts_at_place(),
             roundabout_exits: true,
@@ -3199,6 +3229,9 @@ impl GameServer {
                 None => result(false, "no event to cancel".into()),
             },
             Some(v1::event_request::Req::Start(start)) => {
+                if start.allow_wild && self.host() != Some(rider) {
+                    return result(false, "only the host may allow wild mode".into());
+                }
                 let (ok, message) = self.begin_event(&start);
                 result(ok, message)
             }
@@ -3464,15 +3497,24 @@ impl GameServer {
             }
         }
         if let Some(net) = self.session.network().cloned() {
-            for c in self.session.take_path_changes() {
+            let legacy = !self.legacy_path_clients.is_empty();
+            for c in self.session.take_path_changes_for(legacy) {
                 let bytes = encode(&server_message(S::Path(ocw_protocol::path_update(
                     &c, &net,
                 ))));
+                let wild = self.session.wild(c.rider);
                 // An Echo rider's path goes to its owner alone (spec 7).
                 match self.session.echo_owner(c.rider) {
                     Some(owner) => {
-                        if let Some(conn) = self.conn_of(owner) {
+                        if let Some(conn) = self.conn_of(owner)
+                            && (!wild || self.legacy_path_clients.contains(&conn))
+                        {
                             self.directed.push((conn, bytes));
+                        }
+                    }
+                    None if wild => {
+                        for &conn in &self.legacy_path_clients {
+                            self.directed.push((conn, bytes.clone()));
                         }
                     }
                     None => out.push(bytes),
@@ -3769,7 +3811,6 @@ impl GameServer {
     /// A steering intent (from the stream, or its copy in a sample).
     fn apply_steer(&mut self, rider: RiderId, steer: &v1::SteerIntent) {
         let off_road = self.session.off_road(rider).is_some();
-        self.session.set_wild(rider, steer.wild);
         let fresh = if steer.lean_steering {
             self.session
                 .set_lean(rider, steer.seq, f64::from(steer.lean_mrad) / 1000.0)
@@ -3780,16 +3821,18 @@ impl GameServer {
                 f64::from(steer.lateral_target_cm) / 100.0,
             )
         };
-        // Autodrive switched on in wild mode off the road (spec 5.2.1
-        // *Autodrive leaves wild mode*): on the nearest road, as J, and
-        // wild mode off there.
-        if fresh && off_road && steer.rejoin_road && !steer.wild {
-            match self.session.rejoin_route(rider, None) {
-                Ok(()) => {
-                    self.session.set_wild(rider, false);
-                }
-                Err(e) => tracing::debug!(%rider, %e, "autodrive's rejoin refused"),
-            }
+        // A delayed stream intent can arrive after a newer sample. Its
+        // wild bit and road-return request expire with its steering.
+        if !fresh {
+            return;
+        }
+        self.session.set_wild(rider, steer.wild);
+        if off_road
+            && steer.rejoin_road
+            && !steer.wild
+            && let Err(e) = self.session.rejoin_road(rider)
+        {
+            tracing::debug!(%rider, %e, "road return refused");
         }
     }
 
@@ -3797,6 +3840,9 @@ impl GameServer {
     /// 6.2.1 P1); one that comes after the server locked its junction may
     /// still re-lock it (P2's grace, [`Session::relock_turn`]).
     fn apply_turn(&mut self, rider: RiderId, turn: &v1::TurnIntent) {
+        if self.session.wild(rider) {
+            return;
+        }
         let Some(net) = self.session.network() else {
             return;
         };
@@ -4093,6 +4139,7 @@ mod tests {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: false,
+            wild_positions: false,
             roundabout_exit: 0,
             start_at: None,
             rides_earth: false,
@@ -4124,6 +4171,7 @@ mod tests {
                 weather_cells: false,
                 probes_silent_path: false,
                 traffic_edge_ids: false,
+                wild_positions: false,
                 roundabout_exit: 0,
                 start_at: None,
                 rides_earth: false,
@@ -4704,6 +4752,173 @@ mod tests {
         assert_eq!(back.name, name);
         assert_eq!(back.resolve(&net).unwrap(), plan);
         assert!(welcome(false).graph_route_text.is_empty());
+    }
+
+    fn wild_steer(seq: u32, wild: bool) -> v1::SteerIntent {
+        v1::SteerIntent {
+            seq,
+            wild,
+            lean_steering: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn wild_replicates_a_position_without_a_route_in_full_and_compact_rooms() {
+        for compact in [false, true] {
+            let net = line_network("Testland", 800.0);
+            let plan = ocw_world::RoutePlan::new(
+                &net,
+                "Line",
+                vec![ocw_world::Segment::whole(&net, 0, true)],
+                false,
+            )
+            .unwrap();
+            let mut server = GameServer::new(
+                Course::RouteRide {
+                    net: net.clone(),
+                    plan: Arc::new(plan),
+                },
+                ServerConfig::default(),
+            );
+            let join = |s: &mut GameServer, modern| {
+                let mut h = decode_hello(&hello(PROTOCOL_VERSION));
+                h.wild_positions = modern;
+                h.compact_snapshots = compact;
+                let c = s.connect();
+                let replies = s.handle(c, &encode(&client_message(C::Hello(h))));
+                let S::Welcome(w) = decode_server(&replies[0]).unwrap() else {
+                    panic!("welcome")
+                };
+                (c, RiderId(w.rider_id), replies)
+            };
+            let (me, id, _) = join(&mut server, true);
+            let own_path =
+                |b: &Vec<u8>| matches!(decode_server(b), Ok(S::Path(p)) if p.rider_id == id.0);
+            server.handle(me, &encode(&client_message(C::Steer(wild_steer(2, true)))));
+            assert!(server.session.wild(id));
+            assert!(server.session.path(id).unwrap().plan().is_none());
+            let (peer, _, hello) = join(&mut server, true);
+            assert!(!hello.iter().any(own_path), "late join has no wild path");
+            let (old, _, hello) = join(&mut server, false);
+            assert!(
+                hello.iter().any(own_path),
+                "legacy observer can still locate the rider"
+            );
+            let mut seen = false;
+            for _ in 0..10 {
+                let mut packets = server.tick();
+                packets.extend(server.take_directed().into_iter().filter_map(|(to, b)| {
+                    if own_path(&b) {
+                        assert_eq!(to, old);
+                    }
+                    (to == me || to == peer).then_some(b)
+                }));
+                assert!(!packets.iter().any(own_path));
+                for b in packets {
+                    if let Ok(S::Snapshot(s)) = decode_server(&b)
+                        && let Some(u) = s.riders.iter().find(|r| r.rider_id == id.0)
+                    {
+                        let p = u.wild.expect("the ordinary position remains available");
+                        assert_eq!(p.edge_id, Some(net.edge(0).id.0));
+                        seen = true;
+                    }
+                }
+            }
+            assert!(seen);
+            server.handle(me, &encode(&client_message(C::Steer(wild_steer(3, false)))));
+            assert!(server.session.path(id).unwrap().plan().is_some());
+            assert!(server.tick().iter().any(|b| matches!(decode_server(b),
+                Ok(S::Path(p)) if p.rider_id == id.0 && p.reset && !p.steps.is_empty())));
+        }
+    }
+
+    #[test]
+    fn only_the_local_host_can_enable_wild_for_others() {
+        let mut s = GameServer::new(
+            Route::test_loop(),
+            ServerConfig {
+                allow_local_events: true,
+                ..Default::default()
+            },
+        );
+        let (host, _) = join(&mut s);
+        let (guest, _) = join(&mut s);
+        let start = event_msg(v1::event_request::Req::Start(v1::EventStart {
+            allow_wild: true,
+            ..ocw_protocol::event_start(&EventSpec::GroupRide { target_w: None }, None)
+        }));
+        let denied = s.handle(guest, &start);
+        assert!(matches!(decode_server(&denied[0]), Ok(S::DevResult(r)) if !r.ok));
+        assert!(s.session.event().is_none());
+        s.handle(host, &start);
+        assert!(s.event_state().allow_wild);
+    }
+
+    #[test]
+    fn wild_is_an_organiser_rule_and_old_intents_cannot_toggle_it() {
+        let mut server = GameServer::new(Route::test_loop(), ServerConfig::default());
+        let (me, w) = join(&mut server);
+        let id = RiderId(w.rider_id);
+        let steer = |s: &mut GameServer, seq, on| {
+            s.handle(me, &encode(&client_message(C::Steer(wild_steer(seq, on)))));
+        };
+        let request = |allow_wild| v1::EventStart {
+            allow_wild,
+            ..ocw_protocol::event_start(
+                &EventSpec::Race {
+                    laps: Some(1),
+                    length_m: None,
+                },
+                None,
+            )
+        };
+        steer(&mut server, 2, true);
+        steer(&mut server, 1, false);
+        assert!(server.session.wild(id), "older intent");
+        assert!(server.begin_event(&request(false)).0);
+        assert!(
+            !server.session.wild(id),
+            "the pen reset an already-wild rider"
+        );
+        // Even a direct request from a rider who sets their own flag fails.
+        let reply = server.handle(me, &event_msg(v1::event_request::Req::Start(request(true))));
+        assert!(matches!(decode_server(&reply[0]), Ok(S::DevResult(r)) if !r.ok));
+        steer(&mut server, 3, true);
+        assert!(!server.session.wild(id));
+        for _ in 0..=ocw_sim::event::COUNTDOWN_TICKS {
+            server.tick();
+        }
+        assert_eq!(server.session.event().unwrap().phase, EventPhase::Running);
+        let mut sample = v1::SensorSample {
+            seq: 1,
+            steer: Some(wild_steer(4, true)),
+            ..Default::default()
+        };
+        server.handle(me, &encode(&client_message(C::Sample(sample.clone()))));
+        assert!(
+            !server.session.wild(id),
+            "redundant input is subject to the same rule"
+        );
+        assert!(server.begin_event(&request(true)).0);
+        assert!(server.event_state().allow_wild);
+        sample.seq += 1;
+        sample.steer = Some(wild_steer(5, true));
+        server.handle(me, &encode(&client_message(C::Sample(sample))));
+        assert!(server.session.wild(id));
+        steer(&mut server, 4, false);
+        assert!(
+            server.session.wild(id),
+            "delayed reliable intent cannot undo the sample"
+        );
+        assert!(server.begin_event(&request(false)).0);
+        assert!(!server.session.wild(id));
+        server.session.cancel_event();
+        steer(&mut server, 6, true);
+        assert!(
+            server.session.wild(id),
+            "normal riding resumes after cancellation"
+        );
     }
 
     #[test]
@@ -6749,6 +6964,7 @@ mod tests {
                 weather_cells: false,
                 probes_silent_path: false,
                 traffic_edge_ids: false,
+                wild_positions: false,
                 roundabout_exit: 0,
                 start_at: None,
                 rides_earth: false,

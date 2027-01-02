@@ -1085,7 +1085,9 @@ pub fn screen_view(
                 .iter()
                 .map(field)
                 .collect();
-            if let (Some(l), Some(t)) = (view.local(), from.track) {
+            if !view.wild
+                && let (Some(l), Some(t)) = (view.local(), from.track)
+            {
                 let climb = from.climb.filter(|c| c.gain_m >= 5.0);
                 out.bars = climb_bars(t, l.state.distance, climb, BARS);
             }
@@ -1521,7 +1523,7 @@ pub fn update_screens(
     });
     let rider_m = local.map_or(0.0, |l| l.state.distance);
     let now_s = time.elapsed_secs_f64();
-    let climb = match (track, &*scan) {
+    let climb = match (track.filter(|_| !view.wild), &*scan) {
         (None, _) => {
             *scan = None;
             None

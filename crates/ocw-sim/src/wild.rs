@@ -1,19 +1,20 @@
-//! Wild mode rides in any direction (spec 5.2.1 *Wild mode rides in any
-//! direction*, 2.2.1): on a road-graph path – a free ride or a route ride –
-//! the route does not bind a wild rider's direction. The rider turns square
-//! across the road ([`physics::WILD_TURN_HEADING`]); leaning on beyond, the
-//! path turns round ([`turn_round`]): it is rebuilt from where the rider is
-//! along the same road the other way, and the rider's lateral offset and
-//! heading are taken over into it ([`reframe`]) – where the rider is and
-//! where they ride stay exactly the same. From there they ride against the
-//! route (off the route: the route's notice says so, J brings them back),
-//! take any exit, or turn round again. The game server decides
-//! ([`crate::session::Session`]); the client takes the server's new path
-//! into its prediction with [`reframe`]. Pure and deterministic.
+//! Wild mode (spec 2.2.1, 5.2.1). On a road graph, turning square across
+//! the road and leaning on reverses the physical reference. The server
+//! decides when to turn. A rider's position tells the client which way
+//! the road runs under the wheels. Both sides preserve the rider's place
+//! and direction of travel with [`reframe`]. Guidance stays suspended.
 
 use ocw_world::{RidePath, Track};
 
 use crate::physics::{self, RiderState, Steering};
+
+/// Present only in wild mode. On a road graph the current edge, direction
+/// and offset locate the rider without transmitting any future steps.
+/// Terrain uses the usual off-road pose and fixed roads use distance alone.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Position {
+    pub road: Option<(ocw_world::graph::EdgeId, bool, f64)>,
+}
 
 /// Whether a wild rider riding with `steering` turns round now: square
 /// across the road ([`physics::WILD_TURN_HEADING`]) and still leaning on

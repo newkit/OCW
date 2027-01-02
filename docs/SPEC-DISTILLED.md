@@ -34,7 +34,7 @@ State words: **built**, **partly built**, **planned** (decided, not built yet), 
 - With a steering plate the rider takes an exit by steering into it. Built.
 - **Dead ends:** warned ahead; an automatic U-turn loop on the road at the end; a manual U-turn key, which on one-way roads moves to the first legal stretch. Built.
 - **Edge of the built world:** automatic U-turn with "not built yet"; exits that lead only out of the world are dimmed and never the default. Built.
-- **Wild mode:** ride in any direction, leave the road, ride on the terrain at its real gradient. Built.
+- **Wild mode** suspends route guidance and route sync. Ride in any direction, leave the road and ride on the terrain at its real gradient. Events require explicit host permission, including in the start pen. Built.
 - Sharp turns and U-turns slow the rider down automatically (a trainer has no brakes). Built.
 
 ### Steering

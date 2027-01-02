@@ -225,7 +225,7 @@ fn expect_sub(page: sub::Page, platform: Platform) -> Reach {
         }
         P::HistoryWaiting => Data("Strava recordings waiting"),
         P::StravaWaiting => App("asked when Strava's credentials come"),
-        P::EventRules => Walk,
+        P::EventRules | P::EventIncidents => Walk,
         P::TrustedKeys => Walk,
         P::TrustedKey(_) => Data("a trusted world key"),
         // Settings → Devices and its role pages (one Devices menu,
@@ -356,6 +356,7 @@ pub fn all_pages() -> Vec<Page> {
         P::HistoryWaiting,
         P::StravaWaiting,
         P::EventRules,
+        P::EventIncidents,
         P::TrustedKeys,
         P::TrustedKey(0),
         P::Devices,

@@ -70,7 +70,10 @@ impl Plugin for HudPlugin {
                 )
                     .chain(),
             )
-            .add_systems(PostUpdate, fit_top_panel)
+            .add_systems(
+                PostUpdate,
+                fit_top_panel.before(bevy::ui::UiSystems::Prepare),
+            )
             .add_systems(Last, measure_hud);
         crate::heart_hud::plugin(app);
         app.add_systems(
@@ -391,7 +394,7 @@ fn fit_top_panel(
     layout: Option<Res<crate::hud_fit::HudLayout>>,
     right: Query<&ComputedNode, With<HudTopRight>>,
     panel_size: Query<&ComputedNode, With<HudTopPanel>>,
-    mut panel: Query<&mut Node, (With<HudTopPanel>, Without<HudTopRight>)>,
+    mut panel: Query<(&mut Node, &mut UiTransform), (With<HudTopPanel>, Without<HudTopRight>)>,
     mut column: Query<&mut Node, (With<HudTopRight>, Without<HudTopPanel>)>,
     mut width: ResMut<TopPanelWidth>,
     status: Option<Res<crate::status_line::HudStatus>>,
@@ -429,10 +432,11 @@ fn fit_top_panel(
     let room = max.min(ui_w * r.inverse_scale_factor() * 0.94).floor();
     // Centred at the top, as far as the column leaves room (H1).
     let ui_px = ui_w * r.inverse_scale_factor();
+    let row_width = needed(status.as_deref());
     let max = if narrow {
         room
     } else {
-        top_panel_width(ui_px, room, needed(status.as_deref()))
+        top_panel_width(ui_px, room, row_width)
     };
     width.set_if_neq(TopPanelWidth(max));
     // Unicorn mode with the inspection panel at the right: beside it.
@@ -489,7 +493,24 @@ fn fit_top_panel(
         }
         _ => (left, TOP_MARGIN_PX),
     };
-    for mut n in &mut panel {
+    // A switch to or from Wild adds or removes several fields at once.
+    // ComputedNode still has the previous width. Anchor the riding panel
+    // by its centre or right edge so layout uses this frame's width. Keep
+    // the explicit positions for panels that dodge touch controls.
+    let (left, shift) = if !narrow && !inspecting && console.is_none() && row_width > 0.0 {
+        let limit = TOP_MARGIN_PX + room;
+        if (ui_px + row_width.min(max)) / 2.0 > limit {
+            (limit, percent(-100.0))
+        } else {
+            (ui_px / 2.0, percent(-50.0))
+        }
+    } else {
+        (left, px(0.0))
+    };
+    for (mut n, mut transform) in &mut panel {
+        if transform.translation.x != shift {
+            transform.translation.x = shift;
+        }
         let want = Val::Px(max);
         if n.max_width != want {
             n.max_width = want;
@@ -815,7 +836,10 @@ pub(crate) fn update_look_ahead(
     mut ahead: ResMut<LookAhead>,
     #[cfg(not(target_arch = "wasm32"))] mut warm: Local<Option<bevy::tasks::Task<()>>>,
 ) {
-    let path = view.local().and_then(|l| Some((view.paths.get(&l.id)?, l)));
+    let path = view
+        .local()
+        .filter(|_| !view.wild)
+        .and_then(|l| Some((view.paths.get(&l.id)?, l)));
     let Some((path, local)) = path else {
         if ahead.key.is_some() {
             *ahead = LookAhead::default();
@@ -1209,7 +1233,7 @@ fn update_profile(
     let Ok(mut panel) = panel.single_mut() else {
         return;
     };
-    let local = view.local().filter(|_| show.0);
+    let local = view.local().filter(|_| show.0 && !view.wild);
     let display = if local.is_some() {
         Display::Flex
     } else {
@@ -1994,7 +2018,9 @@ fn update_hud(
     set_text(&mut big, &mut big_node, "");
     let default_keys = RideKeys::default();
     let rk = ride_keys.as_deref().unwrap_or(&default_keys);
-    let keys = if view.route_status.is_some() {
+    let keys = if view.wild {
+        rk.plain.as_str()
+    } else if view.route_status.is_some() {
         rk.route.as_str()
     } else if view.free_ride {
         rk.free.as_str()

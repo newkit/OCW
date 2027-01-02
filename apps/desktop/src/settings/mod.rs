@@ -713,6 +713,7 @@ mod tests {
             pages::Page::NaviPickGroup(NaviScreen::Ride, 0, 1),
             pages::Page::NaviReset,
             pages::Page::EventRules,
+            pages::Page::EventIncidents,
         ]) {
             let rows = {
                 let w = app.world();

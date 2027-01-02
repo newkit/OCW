@@ -521,19 +521,90 @@ impl RidePath {
         plan: Option<Arc<RoutePlan>>,
         before: Option<RouteState>,
     ) -> Self {
+        self.assign_plan(plan, before, 0);
+        self
+    }
+
+    /// Apply a saved position to the road under the rider in a full path
+    /// reset. The trail before it may include miles ridden without a plan.
+    pub fn with_plan_at(mut self, plan: Arc<RoutePlan>, before: RouteState, d: f64) -> Self {
+        self.assign_plan(Some(plan), Some(before), self.step_index_at(d));
+        self
+    }
+
+    fn assign_plan(
+        &mut self,
+        plan: Option<Arc<RoutePlan>>,
+        before: Option<RouteState>,
+        here: usize,
+    ) {
         if let Some(p) = &plan {
             self.tracks = Some(p.tracks.clone());
         }
         self.plan = plan;
         self.junction = None;
-        let mut state = before;
-        for i in 0..self.steps.len() {
-            let (st, idx) = self.route_after(state, &self.steps[i].seg);
-            self.steps[i].route = st;
-            self.steps[i].plan_index = idx;
-            state = Some(st);
+        for step in &mut self.steps[..here] {
+            step.route = before.unwrap_or(RouteState::Finished);
+            step.plan_index = None;
         }
-        self
+        let mut state = before;
+        for i in here..self.steps.len() {
+            let (after, index) = self.route_after(state, &self.steps[i].seg);
+            self.steps[i].route = after;
+            self.steps[i].plan_index = index;
+            state = Some(after);
+        }
+    }
+
+    /// Change guidance at the rider, abandoning even choices already built
+    /// into the path ahead. Preserve the road under the wheels, its entry
+    /// curve and the trail behind (including for reverse riding). A turning
+    /// loop or an off-road connector needs its landing edge to finish.
+    pub fn change_guidance(
+        &mut self,
+        d: f64,
+        speed: f64,
+        plan: Option<Arc<RoutePlan>>,
+        before: Option<RouteState>,
+        ring: RingRule,
+    ) {
+        let here = self.step_index_at(d);
+        let last = (here..self.steps.len())
+            .find(|&i| matches!(self.steps[i].seg, Segment::Edge { .. }))
+            .unwrap_or(here);
+        self.steps.truncate(last + 1);
+        // A planned turn or a track can leave halfway along a road.
+        // Without that turn the physical road runs to its vertex.
+        if let Segment::Edge { edge, from_m, to_m } = self.steps[last].seg {
+            let end = if to_m > from_m {
+                self.net.geometry(edge).length()
+            } else {
+                0.0
+            };
+            if (end - to_m).abs() > 1e-6 {
+                self.cut_last(edge, from_m, end);
+            }
+        }
+        self.steps[last].rebuild(0.0);
+        self.ring_rules = RingRules::new(ring);
+        self.assign_plan(plan, before, here);
+        // A restored course may leave this edge halfway along it. Only
+        // take a connector if its departure is still ahead of the rider.
+        let lap = match before {
+            Some(RouteState::On { lap, .. } | RouteState::Off { lap, .. }) => lap,
+            _ => 0,
+        };
+        if let Some(i) = self.steps[last].plan_index
+            && let Some(Segment::Edge { to_m: exit, .. }) = self.ridden(i, lap)
+            && let Segment::Edge { edge, from_m, to_m } = self.steps[last].seg
+            && (exit - to_m).abs() > 1e-6
+            && (exit - from_m).abs() < (to_m - from_m).abs()
+            && self.steps[last].end_m() - (to_m - exit).abs() > d
+        {
+            self.cut_last(edge, from_m, exit);
+        }
+        self.rebuild_route();
+        self.extend_at_speed(d, speed, &mut |j| j.default);
     }
 
     pub fn plan(&self) -> Option<&Arc<RoutePlan>> {
@@ -3464,6 +3535,51 @@ mod tests {
         // No route, no state.
         let free = RidePath::start(g, edge, offset, forward, d, 0);
         assert_eq!(free.route_state_before(d), None);
+    }
+
+    #[test]
+    fn wild_discards_a_locked_exit_and_preserves_a_partly_ridden_lap() {
+        let n = net(grid());
+        let plan = Arc::new(
+            RoutePlan::new(
+                &n,
+                "block",
+                vec![
+                    whole(&n, 0, 1),
+                    whole(&n, 1, 4),
+                    whole(&n, 4, 3),
+                    whole(&n, 3, 0),
+                ],
+                true,
+            )
+            .unwrap(),
+        );
+        let mut p = RidePath::on_route(n.clone(), plan.clone(), 0.0, 0);
+        ride(&mut p, 0.0, 1300.0, &mut |j| j.default);
+        let d = 900.0;
+        let old = p.route_progress(d).unwrap();
+        assert_eq!(old.lap, 1);
+        let seed = p.route_state_before(d).unwrap();
+        let pos = p.locate(d);
+        p.change_guidance(d, 9.0, None, None, RingRule::default());
+        assert_eq!(p.locate(d), pos);
+        assert!(p.plan().is_none() && p.route_progress(d).is_none());
+        let (j, _) = p.next_junction().unwrap();
+        assert!(j.route.is_none());
+        // Staying on the same road, resume the same point on the same lap.
+        p.change_guidance(d, 9.0, Some(plan.clone()), Some(seed), RingRule::default());
+        assert_eq!(p.route_progress(d).unwrap(), old);
+        // Recreate the reliable reset, whose retained trail contains lap 0.
+        let reset = RidePath::from_segments(
+            n,
+            &p.segments_from(p.first_index()),
+            p.begin_m(),
+            p.first_index(),
+        )
+        .unwrap()
+        .with_plan_at(plan, seed, d);
+        assert_eq!(reset.route_progress(d).unwrap(), old);
+        assert_eq!(reset.route_state(), p.route_state());
     }
 
     #[test]

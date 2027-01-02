@@ -609,6 +609,8 @@ message EventStart {
   // for an event started on demand (`event ... --pen`); the field lines up
   // first come, first served and is held until GO. Absent: the 5 s.
   optional uint32 pen_s = 17;
+  // Only the organiser can opt this event into wild riding. Absent = off.
+  bool allow_wild = 18;
 }
 
 // An event's weather (spec §14 Phase 9, S5, Q4: the organizer decides).
@@ -796,6 +798,8 @@ message Hello {
   // 15 minutes in all. Events and the others go on. Older servers ignore it:
   // the rider rolls from the join on. Not for a rider who rejoins.
   bool holds_start = 23;
+  // Understands a wild rider's current position in place of PathUpdates.
+  bool wild_positions = 24;
 }
 
 // The signed-in account of a rider (spec §9.1).
@@ -1639,6 +1643,8 @@ message EventState {
   // rider hears the same (spec 6.2 *Start pen*). Unspecified (an older
   // server): the client draws it from the event id.
   AnnouncerVoice announcer = 25;
+  // Applies in the start pen and through the finish. Absent = off.
+  bool allow_wild = 26;
 }
 
 // The voice that announces an event's start (spec 6.2 *Start pen*).
@@ -1839,6 +1845,10 @@ message Welcome {
   // The rider waits at the start until RideReady, as Hello.holds_start
   // asked. False from older servers and without the question.
   bool holds_start = 40;
+  // A resumed rider still steering freely. Both sides already have the
+  // room and road geometry. No course is sent again while wild.
+  // Older servers omit this field and use path resets for reversals.
+  optional bool wild = 41;
 }
 
 enum ClockMode {
@@ -2184,6 +2194,17 @@ message RiderUpdate {
   // The rider's power is negative (the power keys below 0 W, at most
   // -100 W): power_w is its size. Absent: 0 W or more.
   bool power_negative = 28;
+  // Present in wild mode, even on a fixed road or on terrain. No itinerary.
+  WildPosition wild = 29;
+}
+
+// The local road frame for distance_cm, lateral_offset_cm and heading_mrad.
+// A position, never a choice of exit, next road, route, lap or destination.
+// Absent on terrain (use off_road), a fixed road, or inside a turning loop.
+message WildPosition {
+  optional fixed64 edge_id = 1;
+  bool forward = 2;
+  uint32 offset_cm = 3;
 }
 
 // A rider's place off the road (spec §14 Phase 13A): local millimetres
