@@ -319,6 +319,51 @@ mod tests {
         assert!(l.means[Layer::Glass as usize].x < 0.1);
     }
 
+    /// A frame must leave a usable pane even on the smallest house.
+    /// From the side a person sees the edge of the opening nearer the
+    /// eye hide the frame. Test the actual catalogue and shader dimensions.
+    #[test]
+    fn casements_fit_and_the_reveal_offsets_in_the_view_direction() {
+        let src = include_str!("joinery.wesl");
+        let metres = |name: &str| {
+            let prefix = format!("const {name}: f32 = ");
+            src.lines()
+                .find_map(|s| s.strip_prefix(&prefix))
+                .unwrap()
+                .trim_end_matches(';')
+                .parse::<f32>()
+                .unwrap()
+        };
+        let (recess, sash) = (metres("RECESS"), metres("SASH"));
+        let (bar, pitch) = (metres("MULLION"), metres("PITCH"));
+        assert!(bar > 0.0 && bar < sash && sash < recess);
+        let styles = &*crate::house_style::STYLES;
+        let look = BuildingLook::new(styles);
+        let mut counts = Vec::new();
+        for (i, w) in styles.windows.iter().enumerate() {
+            let opening = look.windows[4 * i];
+            let (width, height) = (opening.y, opening.z);
+            if width <= 0.0 {
+                continue;
+            }
+            let n = (width / pitch + 0.85).floor().clamp(1.0, 5.0);
+            counts.push(n as u32);
+            assert!(width / n - 2.0 * sash > 0.25, "{}", w.id);
+            assert!(height * 0.5 > sash + bar, "{}", w.id);
+            assert!(width + 0.13 < opening.x, "sill of {}", w.id);
+            // Looking across the opening, see the far reveal and a pane
+            // by the near edge. Even a narrow window has glass in the middle.
+            let half = 0.5 * width;
+            let at = |x: f32, tangent: f32| (x - recess * tangent).abs();
+            for side in [-1.0, 1.0] {
+                assert!(at(-side * half, side) > half);
+                assert!(at(side * half, side) < half - sash);
+                assert!(at(0.0, side) < half - sash);
+            }
+        }
+        assert!(counts.contains(&1) && counts.contains(&2) && counts.iter().any(|&n| n >= 3));
+    }
+
     /// Regression (spec §14 Phase 9, 9I-S2): lit windows were all the same
     /// harsh warm white at 60; now per building a share of them, warm and
     /// varied, dimmer, some buildings dark – deterministic.
