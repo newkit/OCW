@@ -49,7 +49,7 @@ struct GearLook {
     // x: kind (KIND_*); y: garment (0 none, 1 jersey, 2 shorts, 3 helmet);
     // z: pattern (ocw_core::KitPattern wire number); w: flags (1 three
     // colours, 2 textured, 4 mesh side panels, 8 a bike's part, 16 its
-    // finishes have their own colours).
+    // finishes have their own colours, 32 skin and facial details).
     mode: vec4<f32>,
     // x: race number (0 none); y: detail strength; z: detail size (m);
     // w: anisotropy (brushed metal).
@@ -1475,6 +1475,11 @@ fn fragment(
     var n = pbr_input.N;
     var rough = pbr_input.material.perceptual_roughness;
     var albedo = look.base.rgb;
+    // Skin and facial details retain the standard material's vertex
+    // colours (face shading, pupils and iris rims).
+    if kind == KIND_PLAIN {
+        albedo = pbr_input.material.base_color.rgb;
+    }
     if make != 0u {
         var m: Made;
         m.albedo = albedo;
