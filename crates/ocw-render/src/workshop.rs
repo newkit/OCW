@@ -442,6 +442,9 @@ impl Plugin for WorkshopPlugin {
             crate::wall_picture::build::<crate::room_board::Board>(app);
             crate::wall_picture::build::<crate::wall_calendar::Sheet>(app);
         }
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render.add_systems(bevy::render::ExtractSchedule, keep_ride_targets);
+        }
         app.add_plugins(crate::workshop_page::WorkshopPagePlugin)
             .init_resource::<Scene>()
             .add_systems(
@@ -1482,6 +1485,23 @@ fn measure(
     };
     if drawn.bones != bones {
         drawn.bones = bones;
+    }
+}
+
+// Between two 10 Hz pictures there can be more than three render
+// frames. Expiring the targets then allocates a fresh set of sun
+// cascades on every picture (320 MiB at High on WebGPU).
+fn keep_ride_targets(
+    view: bevy::render::Extract<Res<WorkshopView>>,
+    cams: bevy::render::Extract<Query<&Camera, With<FollowCamera>>>,
+    cache: Option<ResMut<bevy::render::texture::TextureCache>>,
+) {
+    if view.open
+        && view.shows_ride_window()
+        && cams.iter().any(|camera| !camera.is_active)
+        && let Some(mut cache) = cache
+    {
+        cache.keep_idle_this_frame();
     }
 }
 
@@ -2727,6 +2747,76 @@ const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ten_hz_ride_window_reuses_its_shadow_map_across_skipped_frames() {
+        use bevy::render::{MainWorld, renderer::RenderDevice, texture::TextureCache};
+        let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let device = RenderDevice::from(device);
+        let mut game = MainWorld::default();
+        game.insert_resource(WorkshopView {
+            open: true,
+            ride_window: true,
+            ..default()
+        });
+        let camera = game.spawn((Camera::default(), FollowCamera)).id();
+        let mut render = App::new();
+        render
+            .insert_resource(game)
+            .init_resource::<TextureCache>()
+            .add_systems(Update, keep_ride_targets);
+        // Use the real cache and a small version of the ride's depth array.
+        let mut frame = |draw: bool, page: bool| {
+            let mut world = render.world_mut().resource_mut::<MainWorld>();
+            world.resource_mut::<WorkshopView>().page = page.then(default);
+            world.get_mut::<Camera>(camera).unwrap().is_active = draw;
+            render.update();
+            let mut cache = render.world_mut().resource_mut::<TextureCache>();
+            let id = draw.then(|| {
+                cache
+                    .get(
+                        &device,
+                        wgpu::TextureDescriptor {
+                            label: Some("directional_light_shadow_map_texture"),
+                            size: wgpu::Extent3d {
+                                width: 16,
+                                height: 16,
+                                depth_or_array_layers: 5,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Depth32Float,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        },
+                    )
+                    .texture
+                    .id()
+            });
+            cache.update();
+            id
+        };
+        let first = frame(true, false).unwrap();
+        for gap in [5, 11, 23, 47] {
+            for _ in 0..gap {
+                frame(false, false);
+            }
+            assert_eq!(frame(true, false), Some(first));
+        }
+        // A panel covers the window. Ordinary cleanup releases the map.
+        for _ in 0..3 {
+            frame(false, true);
+        }
+        let fresh = frame(true, false).unwrap();
+        assert_ne!(fresh, first);
+        // If the camera stalls indefinitely, it cannot pin the cache.
+        for _ in 0..70 {
+            frame(false, false);
+        }
+        assert_ne!(frame(true, false), Some(fresh));
+    }
 
     #[test]
     fn only_a_visible_ride_window_or_an_explicit_warm_up_draws_the_world() {

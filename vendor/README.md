@@ -16,6 +16,12 @@ apply to upstream code.
 | `bevy_pbr` | crates.io `bevy_pbr` 0.20.1 | 0.20.1 (`[patch.crates-io]`) | MIT OR Apache-2.0 | `render/mesh_view_bindings.rs` / `.wesl` and `render/mesh.rs` add `AppViewTexture` (spec 4.6.7), one 3D texture and its sampler in the bind group of every view (bindings 39 and 40, shader def `APP_VIEW_TEXTURE`). The app inserts it before `MeshPipelineSystems` in `RenderStartup`. In `render/shadows.wesl`, desktop rides can select a four-read sun filter beyond the first cascade or a hardware comparison through `globals.scene[1].w`. A zero value keeps the upstream filter. One picture of the documentation is left out |
 | `offset-allocator` | <https://github.com/pcwalton/offset-allocator> (crates.io 0.2.0) | 0.2.0 (`[patch.crates-io]`) | MIT | `lib.rs` only (v-next, the same section): the node table and the free list grow as they are used (published: 4 MB per allocator at once; every mesh slab has one). The same offsets in the same order |
 
+In `bevy_render`, `texture/texture_cache.rs` lets an intermittent camera
+defer the eviction of idle targets for one cleanup (spec 14 Phase 4,
+workshop scene). Each texture still becomes available at the end of
+the frame. The next normal cleanup uses the original three-frame
+limit, and even repeated requests expire an idle texture at 64 frames.
+
 `bevy_render` also writes the common native terrain, road and building
 vertex layouts in one pass into each staging buffer (`mesh/allocator.rs`
 and `mesh/vertex_copy.rs`, spec 11.4.2 *Upload pacing*). The bytes and
