@@ -108,9 +108,6 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
     let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
-@if(VERTEX_NORMALS)
-    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
-    var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
     // The tree's foot across the ground, and whether this pipeline draws
     // the tree (`tree_path.wesl`).
     var foot = vec2<f32>(1.0e6, 1.0e6);
@@ -143,6 +140,17 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     let drawn = tree_path::drawn_solid(hidden, tested, alpha);
 @else
     let drawn = tree_path::drawn_tested(hidden, tested, alpha, see_through.close_side.w);
+    // Every vertex of an omitted triangle goes to the same point.
+    // Skip its wind, terrain and colour work in the other pipeline.
+    if !drawn {
+        out.position = tree_path::NOWHERE;
+        return out;
+    }
+@if(VERTEX_NORMALS)
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(vertex.normal, vertex_in.instance_index);
+    var wp = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(vertex.position, 1.0));
+    // Wind and foliage share the unswayed position in terrain metres.
+    let site = terrain_shadow::pattern_xz(wp.xz);
     var height = vertex.position.y + see_through.sway.y;
 @if(VERTEX_UVS_A) {
     if see_through.sway.x < 0.5 {
@@ -152,7 +160,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     var swayed = 0.0;
     let amount = world.wind.y;
     if amount > 0.0 {
-        let phase = globals.time * (1.3 + 0.8 * amount) + dot(terrain_shadow::pattern_xz(wp.xz), vec2<f32>(0.021, 0.034));
+        let phase = globals.time * (1.3 + 0.8 * amount) + dot(site, vec2<f32>(0.021, 0.034));
         let d = sway_offset(height, 9.0, amount, phase);
         wp = vec4<f32>(wp.x + world.wind.x * d, wp.y - 0.08 * d * d, wp.z + world.wind.z * d, wp.w);
         swayed = d;
@@ -160,7 +168,7 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     // The Earth's curvature (spec 4.7.4 Q12).
     wp = lod_blend::curved(wp);
     out.world_position = wp;
-    out.position = select(tree_path::NOWHERE, position_world_to_clip(wp.xyz), drawn);
+    out.position = position_world_to_clip(wp.xyz);
 @if(VERTEX_UVS_A)
     out.uv = bark::decode(vertex.uv.y);
     // A crown's pattern lies on it where it stands in calm air: the
@@ -185,13 +193,12 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.instance_index = vertex_in.instance_index;
 @if(VERTEX_COLORS && VERTEX_NORMALS && VERTEX_UVS_A) {
     let layer = bark::layer_of(out.uv);
-    if drawn && crown::projected(layer) {
-        // Use the unswayed vertex. Ground plants, trunks and the painted
-        // palm fronds use other layers and keep their authored colour.
-        let fixed = wp.xz - world.wind.xz * swayed;
+    if crown::projected(layer) {
+        // Ground plants, trunks and painted palm fronds use other layers
+        // and keep their authored colour.
         let sun = vec2<f32>(world.sky_sun.w, world.sky_high.w);
         let shade = crown::foliage(out.color.rgb, out.world_normal,
-            terrain_shadow::pattern_xz(fixed), sun, layer == crown::LEAF);
+            site, sun, layer == crown::LEAF);
         out.color = vec4<f32>(shade, out.color.a);
         // The entire far cone shares one upward tip normal. Give it
         // less weight across the sides: the next normalisation is
@@ -326,7 +333,7 @@ fn fragment(
             }
             rough = mix(rough, mix(crown::DRY_ROUGH, 1.0, a.a), min(t, 1.0));
         }
-        if layer == crown::LEAF + 1u && away < 1100.0 {
+        if layer == crown::LEAF + 1u && away > 80.0 && away < 1100.0 {
             let h = (in.uv.x - f32(layer) * bark::SPREAD) * crown::HEIGHT_UNIT;
             let footprint = max(length(dp1), length(dp2));
             if footprint < 1.4 {
