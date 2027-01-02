@@ -15,6 +15,75 @@ const PAINT_LEAST: f32 = 0.25;
 // A door this wide (m) has two leaves, one the mirror of the other.
 const TWO_LEAVES: f32 = 1.5;
 
+// A recessed window, measured on the wall in metres. The same
+// thickness separates the reveal from the sash at every angle.
+// The glass fraction applies to reflections and room light too.
+struct Window {
+    paint: vec3<f32>,
+    glass: f32,
+    through: f32,
+}
+
+const RECESS: f32 = 0.105;
+const SASH: f32 = 0.062;
+const MULLION: f32 = 0.048;
+const PITCH: f32 = 0.84;
+
+fn inside(d: f32, aa: f32) -> f32 {
+    return 1.0 - smoothstep(-aa, aa, d);
+}
+
+// ray: direction towards the eye in wall axes (along, up, outward).
+// p: offset from the centre of the opening in the wall. r: its half size.
+fn window(
+    p: vec2<f32>, r: vec2<f32>, ray: vec3<f32>, aa: f32, detail: f32,
+    paint: vec3<f32>, plaster: vec3<f32>, room: vec3<f32>, day: f32, shop: bool,
+) -> Window {
+    // Intersect the ray with the glass. Limit the shift near a grazing
+    // view, where a pixel can cover most of a window anyway.
+    let slope = ray.xy / max(ray.z, 0.22);
+    let at = p - RECESS * slope * detail;
+    let edge = abs(at) - r;
+    let inset = max(edge.x, edge.y);
+    let sash = inside(inset, aa);
+    var glass = inside(inset + SASH, aa);
+    // Keep a narrow single casement, split ordinary windows, and
+    // divide larger spans evenly. A shop has high transom lights.
+    let count = clamp(floor(2.0 * r.x / PITCH + 0.85), 1.0, 5.0);
+    let pitch = 2.0 * r.x / count;
+    let mid = abs(fract((at.x + r.x) / pitch + 0.5) - 0.5) * pitch;
+    let bar = min(mid, select(2.0, abs(at.y - 0.49 * r.y), shop || r.y > 0.73));
+    glass *= 1.0 - detail * inside(bar - MULLION * 0.5, aa);
+
+    // The stone beneath a recessed frame catches light. The lintel
+    // and the sides remain in shade.
+    let bottom = smoothstep(-0.02, 0.02, -at.y - r.y);
+    let reveal = plaster * mix(0.39, 0.96, bottom);
+    let head = 1.0 - smoothstep(0.0, 0.22, r.y - at.y);
+    let side = 1.0 - smoothstep(0.0, 0.13, r.x - abs(at.x));
+    let shade = 1.0 - detail * (0.32 * head + 0.16 * side);
+    let frame = mix(reveal, paint * shade, sash);
+
+    // A blind or curtains sit farther into the room. Keep their place
+    // in the bay as the viewer moves. Avoid patterns below pixel size.
+    let rear = at - 0.19 * slope;
+    let blind = inside(r.y * (0.89 - 1.4 * room.y) - rear.y, aa);
+    let drape = inside(r.x * (0.49 + 0.5 * room.z) - abs(rear.x), aa);
+    var cloth = select(drape, blind, room.x > 0.68);
+    cloth *= select(0.0, 1.0, !shop && r.y > 0.45 && room.x > 0.23);
+    let folds = select(rear.x, rear.y, room.x > 0.68);
+    let pleat = 1.0 + 0.095 * sin(43.0 * folds) * (1.0 - smoothstep(0.02, 0.065, aa));
+    let interior = mix(vec3<f32>(0.018, 0.025, 0.035) * (0.65 + room.z),
+                       vec3<f32>(0.195, 0.165, 0.126) * pleat, cloth);
+    // A high window reflects more of the sky than one seen from
+    // above. This is diffuse tint, leaving highlights to the PBR pass.
+    let sky = smoothstep(-0.09, 0.34, -ray.y);
+    let grazing = 1.0 - clamp(ray.z, 0.0, 1.0);
+    let tint = vec3<f32>(0.078, 0.129, 0.18) * (0.10 + 0.78 * sky + 0.54 * grazing * grazing);
+    let pane = (interior + tint * day) * shade;
+    return Window(mix(frame, pane, glass), glass, 1.0 - 0.58 * cloth * detail);
+}
+
 // The picture of a leaf at a pixel.
 struct Leaf {
     // Where on its sheet.

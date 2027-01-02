@@ -62,10 +62,6 @@ var array_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103)
 var normal_array: texture_2d_array<f32>;
 
-fn hash2(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-}
-
 // PCG hash (exact integer arithmetic: the Rust twin
 // `building_material::window_light` gives the same windows).
 fn pcg(v: u32) -> u32 {
@@ -315,17 +311,45 @@ fn fragment(
                         leaf.share *= shutter * fade;
                     }
                 }
-                // Panes: dark, a little different behind each window
-                // (curtains, rooms), some lit at night.
-                let h = hash2(vec2<f32>(cell + in.color.r * 97.0, storey + in.color.g * 131.0));
-                let pane = vec3<f32>(0.035, 0.045, 0.055) + vec3<f32>(0.05, 0.045, 0.04) * h;
-                albedo = mix(albedo, p1.rgb, (whole - glass) * fade);
-                albedo = mix(albedo, pane, glass * fade);
-                rough = mix(rough, 0.08, glass * fade);
-                pane_share = max(pane_share, glass * fade);
-                n = normalize(mix(n, wall_n, whole));
-                let light = window_light(light_seed, i32(cell), i32(storey));
-                emissive = light * look.facade.w * look.facade.z * glass * fade;
+                // A narrow projecting sill and the strip of shade it
+                // casts. Both fade before either becomes a thin line.
+                if lv < sill + aa {
+                    let ledge = (1.0 - smoothstep(0.03, 0.095, aa)) * fade
+                        * cover(du - 0.065, aa) * (1.0 - is_door);
+                    let below = sill - lv;
+                    let lip = cover(abs(below - 0.031) - 0.031, aa);
+                    let shade = cover(abs(below - 0.098) - 0.037, aa);
+                    albedo *= 1.0 - ledge * 0.39 * shade;
+                    albedo = mix(albedo, 0.75 * p1.rgb + vec3<f32>(0.06), ledge * lip);
+                }
+                // Choose a room by integer address. Interpolated wall
+                // colours can vary in their low bits across triangles.
+                if whole > 0.0 {
+                    let key = pcg(light_seed ^ pcg(bitcast<u32>(i32(cell)) * 7013u + u32(storey) * 15731u));
+                    let h = unit(key);
+                    let pane = vec3<f32>(0.035, 0.045, 0.055) + vec3<f32>(0.05, 0.045, 0.04) * h;
+                    var surface = mix(p1.rgb, pane, glass / whole);
+                    var through = 1.0;
+                    let detail = (1.0 - smoothstep(52.0, 110.0, dist))
+                        * (1.0 - smoothstep(0.04, 0.14, aa));
+                    if detail > 0.0 {
+                        let eye = pbr_input.V;
+                        let ray = vec3<f32>(dot(eye.xz, vec2<f32>(-wall_n.z, wall_n.x)), eye.y, dot(eye, wall_n));
+                        let room = vec3<f32>(h, unit(pcg(key + 11u)), unit(pcg(key + 41u)));
+                        let at = vec2<f32>(lu, lv - sill - 0.5 * wh);
+                        let opening = joinery::window(at, 0.5 * vec2<f32>(ww, wh), ray,
+                            aa, detail, p1.rgb, albedo, room, 1.0 - look.facade.z, (flags & 2u) != 0u && storey < 0.5);
+                        surface = mix(surface, opening.paint, detail);
+                        glass = mix(glass, opening.glass * whole, detail);
+                        through = opening.through;
+                    }
+                    albedo = mix(albedo, surface, whole * fade);
+                    rough = mix(rough, 0.12, glass * fade);
+                    pane_share = max(pane_share, glass * fade);
+                    n = normalize(mix(n, wall_n, whole));
+                    let light = window_light(light_seed, i32(cell), i32(storey));
+                    emissive = light * look.facade.w * look.facade.z * glass * fade * through;
+                }
             }
             // Its picture over the plain colour, which is the picture's mean.
             if leaf.share > 0.0 && look.joinery.x > 0.5 {
