@@ -6,6 +6,7 @@ Project Description and Technical Architecture
 Version 13.52 – January 2027
 | Version | Change |
 |---|---|
+| next | **Shade groups of trees along the road** (4.6.1). Temper bright green crowns, shade their undersides and let a little sun through the tops of broadleaf trees. Keep the same colour treatment on the close and distant trees. |
 | 13.52 | **Wild mode suspends the route** (2.2.1, 2.3.1, 3.2.1, 5.2.1, 6.1, 13A). The rider steers freely with a map and a position. Guidance and course exchange resume on leaving Wild. Races, time trials and group rides require the host to opt in before anyone can use Wild. |
 | 13.51 | **Keep workshop answers separate from earlier Phase 4 decisions** (4T, 11.2, dashboard 1.35.2). The eleven new questions continue at Q43 through Q53. Lint reports both lines of a repeated ID. The dashboard hides answers for that ID while it is ambiguous and rejects replies to ambiguous or already decided questions. |
 | 13.50 | **Paved tracks keep their surface between the wheel ruts.** The road shader in both apps draws a grass strip only on gravel and dirt tracks (4.6 *Track surfaces*). This clears the green band across the asphalt on Guschgerstrasse in Liechtenstein. The wheel ruts and the ride stay the same. |
@@ -4192,6 +4193,8 @@ Open: the Black Forest's species shares from BWI 4 by growth area, Liechtenstein
 - **Snow and wet** work as before, on top of the bark.
 - **Tests:** the numbers' round trip and the shader's copies of the constants, the size on every thickness, no side with the picture backwards, the same shape with and without bark for every species, the trunks' colours against the pictures' list, the Scots pine's two colours near and far, the close models' wood, plain wood elsewhere, the library and quality switches through the app's systems.
 - **Pictures:** `scripts/bark-scenes.toml` (each scene takes plain and bark in one run).
+
+**Light within a crown.** For green leaves and needles, shade the sheltered lower surfaces and soften bright lime highlights. Let the exposed leaves on the far side of the crown pick up a little warm light. Vary colour gradually through a stand in the same fixed coordinates used by the leaf patterns, before wind displacement. Apply this at the vertices on both tree meshes, including beyond the reach of detailed patterns and with the material library absent. Reduce the influence of a conifer’s upward tip normal on its sides. Where the needle pattern is available, show the broader tiers of branches beyond the individual needles and fade these tiers before they become smaller than a pixel. Leave trunks, palm fronds, bare twigs, pale blossom and copper autumn leaves at their authored colours. Rain and snow still follow the weather. Keep the foliage opacity and the visibility of the rider unchanged.
 
 **Leaf and needle patterns on the crowns (v13.12; realism plan stage TX5, 2026-12-24).** A crown is a few big flat sides; beside the real bark it looked like folded paper. Now a neutral picture (4.6 *Plant pictures*: `crown_leaf`, `crown_needle`, `crown_palm`) gives the sides the light and dark of leaves, needles or a frond's leaflets, until real leaves come (TX15, TX16). `ocw-render::crowns` and `crown.wesl`.
 

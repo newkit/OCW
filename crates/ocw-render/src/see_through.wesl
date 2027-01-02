@@ -168,6 +168,11 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
 @if(VERTEX_UVS_A) {
     if crown::projected(bark::layer_of(out.uv)) {
         out.uv.y = swayed;
+        // Projected needles use no around-trunk coordinate. Keep the
+        // height (m) within the layer's 16-unit slot in that varying.
+        if bark::layer_of(out.uv) == crown::LEAF + 1u {
+            out.uv.x += clamp(vertex.uv.x / crown::HEIGHT_UNIT, 0.0, crown::HEIGHT_LIMIT);
+        }
     }
 }
 @if(VERTEX_UVS_B)
@@ -178,6 +183,25 @@ fn vertex(vertex_in: Vertex) -> VertexOutput {
     out.color = vertex.color;
 @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     out.instance_index = vertex_in.instance_index;
+@if(VERTEX_COLORS && VERTEX_NORMALS && VERTEX_UVS_A) {
+    let layer = bark::layer_of(out.uv);
+    if drawn && crown::projected(layer) {
+        // Use the unswayed vertex. Ground plants, trunks and the painted
+        // palm fronds use other layers and keep their authored colour.
+        let fixed = wp.xz - world.wind.xz * swayed;
+        let sun = vec2<f32>(world.sky_sun.w, world.sky_high.w);
+        let shade = crown::foliage(out.color.rgb, out.world_normal,
+            terrain_shadow::pattern_xz(fixed), sun, layer == crown::LEAF);
+        out.color = vec4<f32>(shade, out.color.a);
+        // The entire far cone shares one upward tip normal. Give it
+        // less weight across the sides: the next normalisation is
+        // in the fragment, after interpolation with the rim.
+        if layer == crown::LEAF + 1u {
+            let tip = smoothstep(0.80, 1.0, out.world_normal.y);
+            out.world_normal *= 1.0 - 0.72 * tip;
+        }
+    }
+}
 @if(VISIBILITY_RANGE_DITHER)
     out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(vertex_in.instance_index, world_from_local[3]);
     return out;
@@ -301,6 +325,15 @@ fn fragment(
                 pbr_input.N = normalize(n + maps::along(n, dp1, dp2, duv1, duv2) * xy);
             }
             rough = mix(rough, mix(crown::DRY_ROUGH, 1.0, a.a), min(t, 1.0));
+        }
+        if layer == crown::LEAF + 1u && away < 1100.0 {
+            let h = (in.uv.x - f32(layer) * bark::SPREAD) * crown::HEIGHT_UNIT;
+            let footprint = max(length(dp1), length(dp2));
+            if footprint < 1.4 {
+                let calm = terrain_shadow::pattern_xz(wp.xz - world.wind.xz * in.uv.y);
+                let fade = smoothstep(80.0, 160.0, away) * (1.0 - smoothstep(820.0, 1100.0, away));
+                colour *= mix(1.0, crown::boughs(calm, h, footprint), fade);
+            }
         }
         // Rain on the leaves, near and far.
         let wet = world.weather.x;
