@@ -126,6 +126,17 @@ fn in_lamp_light(p: vec3<f32>) -> f32 {
     return most;
 }
 
+// A meadow or canopy can colour most of the indirect light in shade.
+// Adapt to a green illuminant on objects we see against it. Work on
+// the light relative to the scene's ambient white, before the surface
+// colour or the direct lights enter. Leave a little of the reflection.
+fn adapted_bounce(light: vec3<f32>) -> vec3<f32> {
+    let excess = light.g - max(light.r, light.b);
+    let amount = 0.8 * saturate(excess / max(light.g * 0.08, 1e-6));
+    let grey = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return mix(light, vec3<f32>(grey), amount);
+}
+
 // How much of the flat ambient light a small free thing gets, by colour
 // (`Hemisphere::factor_free`). Only in the ride's views: their ambient light
 // has no alpha (`sky::apply_sky`); the workshop, the portraits, the globe
@@ -143,7 +154,7 @@ fn sky_light(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
         if grid.a > 0.0 {
             local = vec4<f32>(grid.rgb, grid.a * (1.0 - in_lamp_light(p)));
             if local.a >= 1.0 {
-                return local.rgb;
+                return adapted_bounce(local.rgb);
             }
         }
     }
@@ -153,7 +164,7 @@ fn sky_light(n: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     let below = mix(globals.scene[1].rgb, globals.scene[ROAD].rgb, road)
         + mix(globals.scene[2].rgb, globals.scene[ROAD + 1u].rgb, road) * sun_past_mountains(p);
     let light = mix(below, globals.scene[0].rgb, 0.5 * n.y + 0.5);
-    return mix(light, local.rgb, local.a);
+    return adapted_bounce(mix(light, local.rgb, local.a));
 }
 
 // What a surface of the colour `diffuse_color` sends back of the ambient

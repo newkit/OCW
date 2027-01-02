@@ -410,7 +410,7 @@ fn fragment(
     pbr_input.directional_shadow_factor = terrain_shadow::faces_sun(normalize(in.world_normal));
 
     var out: FragmentOutput;
-    out.color = wet::lit(pbr_input, film);
+    out.color = wet::lit_building(pbr_input, film);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

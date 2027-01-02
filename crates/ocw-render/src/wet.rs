@@ -389,7 +389,11 @@ mod tests {
                 include_str!("ground.wesl"),
                 "out.color = wet::lit_bare(pbr_input, film, bare);",
             ),
-            ("building", include_str!("building.wesl"), lit),
+            (
+                "building",
+                include_str!("building.wesl"),
+                "out.color = wet::lit_building(pbr_input, film);",
+            ),
         ] {
             assert!(src.contains(lit), "{name}");
         }
