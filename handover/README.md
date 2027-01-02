@@ -2,6 +2,8 @@
 
 **Update, 2 January 2027: these notes are history.** The jobs below stopped on 30 December. Another agent took the open work over and landed it on main through pull request 41 (31 December); 0.2.18 is released. For the present state see main, the open pull requests and the branch `codex/218-handover`. Do not continue from the `wip/` branches.
 
+**Since then, 2 January 2027, 15:50 (CET):** pull request 53 is merged (main `0e8370ce`, spec 13.59). It holds pull requests 42, 43, 47, 48, 49, 51 and 52, and the first state of 50. GitHub's checks of it passed on Linux, Windows, WebAssembly and web; the two Mac checks got no machine there and are being run by hand. Pull request 50 (`codex/rider-anatomy`) is open again with later commits (eyebrows, beard edges, eyelids); its merge is not approved yet. Each merge now needs the maintainer's explicit approval, see `AGENTS.md`.
+
 Old state: 30 December 2026, 15:00 (CET). Main is `0f688830` (spec 13.23, version 0.2.18, not released); GitHub's checks of it passed.
 This branch (`wip/handover`) holds only these notes on top of main. Never merge it.
 
