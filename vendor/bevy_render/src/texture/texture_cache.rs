@@ -30,7 +30,7 @@ pub struct CachedTexture {
 #[derive(Resource, Default)]
 pub struct TextureCache {
     textures: HashMap<TextureDescriptor<'static>, Vec<CachedTextureMeta>>,
-    keep_idle: bool,
+    keep_idle: Option<fn(&TextureDescriptor<'static>) -> bool>,
 }
 
 impl TextureCache {
@@ -89,29 +89,25 @@ impl TextureCache {
         self.textures.is_empty()
     }
 
-    /// Keep idle render targets through this frame's cleanup. A camera
-    /// drawing at a lower rate can call this on skipped frames. A normal
-    /// cleanup immediately drops stale entries that were not reused.
-    pub fn keep_idle_this_frame(&mut self) {
-        self.keep_idle = true;
+    /// Defer eviction of matching targets through this frame's cleanup.
+    /// Their age still advances. The next normal cleanup immediately
+    /// drops stale entries that were not reused.
+    pub fn keep_idle_this_frame(&mut self, keep: fn(&TextureDescriptor<'static>) -> bool) {
+        self.keep_idle = Some(keep);
     }
 
     /// Updates the cache and only retains recently used textures.
     pub fn update(&mut self) {
-        // At 10 Hz this also covers a 480 Hz display. Bound retention
-        // even if the intermittent camera stops producing frames.
-        let lifetime = if core::mem::take(&mut self.keep_idle) {
-            64
-        } else {
-            3
-        };
-        self.textures.retain(|_, textures| {
+        let keep_idle = self.keep_idle.take();
+        self.textures.retain(|descriptor, textures| {
             for texture in textures.iter_mut() {
                 texture.frames_since_last_use += 1;
                 texture.taken = false;
             }
 
-            textures.retain(|texture| texture.frames_since_last_use < lifetime);
+            if !keep_idle.is_some_and(|keep| keep(descriptor)) {
+                textures.retain(|texture| texture.frames_since_last_use < 3);
+            }
             !textures.is_empty()
         });
     }

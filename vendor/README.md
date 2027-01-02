@@ -17,10 +17,12 @@ apply to upstream code.
 | `offset-allocator` | <https://github.com/pcwalton/offset-allocator> (crates.io 0.2.0) | 0.2.0 (`[patch.crates-io]`) | MIT | `lib.rs` only (v-next, the same section): the node table and the free list grow as they are used (published: 4 MB per allocator at once; every mesh slab has one). The same offsets in the same order |
 
 In `bevy_render`, `texture/texture_cache.rs` lets an intermittent camera
-defer the eviction of idle targets for one cleanup (spec 14 Phase 4,
-workshop scene). Each texture still becomes available at the end of
-the frame. The next normal cleanup uses the original three-frame
-limit, and even repeated requests expire an idle texture at 64 frames.
+defer the eviction of selected idle targets for one cleanup (spec 14
+Phase 4, workshop scene). Each texture still ages and becomes available
+at the end of the frame. The next normal cleanup uses the original
+three-frame limit. The workshop requests reuse between ride pictures
+and only for layered depth maps during a brief visit to a panel. It
+stops after three seconds without a ride picture.
 
 `bevy_render` also writes the common native terrain, road and building
 vertex layouts in one pass into each staging buffer (`mesh/allocator.rs`

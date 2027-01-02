@@ -1494,14 +1494,35 @@ fn measure(
 fn keep_ride_targets(
     view: bevy::render::Extract<Res<WorkshopView>>,
     cams: bevy::render::Extract<Query<&Camera, With<FollowCamera>>>,
+    time: bevy::render::Extract<Res<Time<Real>>>,
+    mut last_picture: Local<Option<std::time::Duration>>,
     cache: Option<ResMut<bevy::render::texture::TextureCache>>,
 ) {
-    if view.open
-        && view.shows_ride_window()
-        && cams.iter().any(|camera| !camera.is_active)
+    if !view.open || !view.ride_window {
+        *last_picture = None;
+        return;
+    }
+    let Some(camera) = cams.iter().next() else {
+        *last_picture = None;
+        return;
+    };
+    let now = time.elapsed();
+    if camera.is_active {
+        *last_picture = Some(now);
+    } else if let Some(last) = *last_picture
+        && now.saturating_sub(last) < std::time::Duration::from_secs(3)
         && let Some(mut cache) = cache
     {
-        cache.keep_idle_this_frame();
+        if view.shows_ride_window() {
+            cache.keep_idle_this_frame(|_| true);
+        } else {
+            // A quick trip to a panel and back should not allocate another
+            // shadow array. Let colour and single-layer targets expire,
+            // including old sizes when the workshop is being resized.
+            cache.keep_idle_this_frame(|desc| {
+                desc.size.depth_or_array_layers > 1 && desc.format.is_depth_stencil_format()
+            });
+        }
     }
 }
 
@@ -2754,6 +2775,7 @@ mod tests {
         let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
         let device = RenderDevice::from(device);
         let mut game = MainWorld::default();
+        game.init_resource::<Time<Real>>();
         game.insert_resource(WorkshopView {
             open: true,
             ride_window: true,
@@ -2765,28 +2787,42 @@ mod tests {
             .insert_resource(game)
             .init_resource::<TextureCache>()
             .add_systems(Update, keep_ride_targets);
-        // Use the real cache and a small version of the ride's depth array.
-        let mut frame = |draw: bool, page: bool| {
+        // Use the real cache with a tiny version of the ride's depth
+        // array and an ordinary colour target.
+        #[derive(Clone, Copy)]
+        enum Frame {
+            Draw,
+            Skip,
+            Panel,
+            Disabled,
+        }
+        let mut frame = |state: Frame, ms| {
+            let draw = matches!(state, Frame::Draw);
             let mut world = render.world_mut().resource_mut::<MainWorld>();
-            world.resource_mut::<WorkshopView>().page = page.then(default);
+            world
+                .resource_mut::<Time<Real>>()
+                .advance_by(std::time::Duration::from_millis(ms));
+            let mut view = world.resource_mut::<WorkshopView>();
+            view.ride_window = !matches!(state, Frame::Disabled);
+            view.page = matches!(state, Frame::Panel).then(default);
             world.get_mut::<Camera>(camera).unwrap().is_active = draw;
             render.update();
             let mut cache = render.world_mut().resource_mut::<TextureCache>();
-            let id = draw.then(|| {
+            let mut target = |layers, format| {
                 cache
                     .get(
                         &device,
                         wgpu::TextureDescriptor {
-                            label: Some("directional_light_shadow_map_texture"),
+                            label: None,
                             size: wgpu::Extent3d {
                                 width: 16,
                                 height: 16,
-                                depth_or_array_layers: 5,
+                                depth_or_array_layers: layers,
                             },
                             mip_level_count: 1,
                             sample_count: 1,
                             dimension: wgpu::TextureDimension::D2,
-                            format: wgpu::TextureFormat::Depth32Float,
+                            format,
                             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                                 | wgpu::TextureUsages::TEXTURE_BINDING,
                             view_formats: &[],
@@ -2794,28 +2830,45 @@ mod tests {
                     )
                     .texture
                     .id()
+            };
+            let ids = draw.then(|| {
+                (
+                    target(5, wgpu::TextureFormat::Depth32Float),
+                    target(1, wgpu::TextureFormat::Rgba8Unorm),
+                )
             });
             cache.update();
-            id
+            ids
         };
-        let first = frame(true, false).unwrap();
+        let first = frame(Frame::Draw, 0).unwrap();
         for gap in [5, 11, 23, 47] {
             for _ in 0..gap {
-                frame(false, false);
+                frame(Frame::Skip, 100 / (gap + 1));
             }
-            assert_eq!(frame(true, false), Some(first));
+            assert_eq!(frame(Frame::Draw, 16), Some(first));
         }
-        // A panel covers the window. Ordinary cleanup releases the map.
-        for _ in 0..3 {
-            frame(false, true);
+        // Reopening the window quickly reuses only the layered depth target.
+        for _ in 0..120 {
+            frame(Frame::Panel, 16);
         }
-        let fresh = frame(true, false).unwrap();
-        assert_ne!(fresh, first);
-        // If the camera stalls indefinitely, it cannot pin the cache.
-        for _ in 0..70 {
-            frame(false, false);
+        let brief = frame(Frame::Draw, 16).unwrap();
+        assert_eq!(brief.0, first.0);
+        assert_ne!(brief.1, first.1);
+        // Long pauses, camera stalls and disabling the window free both.
+        let mut last = brief;
+        for (ms, pause) in [
+            (1_200, Frame::Panel),
+            (1_200, Frame::Skip),
+            (16, Frame::Disabled),
+        ] {
+            for _ in 0..3 {
+                frame(pause, ms);
+            }
+            let fresh = frame(Frame::Draw, 16).unwrap();
+            assert_ne!(fresh.0, last.0);
+            assert_ne!(fresh.1, last.1);
+            last = fresh;
         }
-        assert_ne!(frame(true, false), Some(fresh));
     }
 
     #[test]
