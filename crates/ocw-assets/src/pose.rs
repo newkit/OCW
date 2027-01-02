@@ -1584,7 +1584,9 @@ pub fn idle_aged(rider: &RiderRig, t: f32, hunch: f32) -> Pose {
         let abduct = 0.11 + 0.008 * breath;
         let forward = 0.07 + 0.025 * sway;
         upper_arms[s] = Quat::from_rotation_z(side * abduct) * Quat::from_rotation_x(forward);
-        forearms[s] = Quat::from_rotation_x(0.26 + 0.03 * sway);
+        // Let the hands fall back towards the sides of the thighs.
+        forearms[s] =
+            Quat::from_rotation_z(-side * 0.12) * Quat::from_rotation_x(0.26 + 0.03 * sway);
         // The relaxed hands (bug 2026-11-17: loose hands standing): the
         // wrist a little flexed towards the palm, swinging with the arm.
         hands[s] = idle_wrist(s, sway);

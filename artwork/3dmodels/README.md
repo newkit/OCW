@@ -76,6 +76,18 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   app and OCW Studio's viewer draw every vertex colour of the file times
   it. Blender drops the asset's extras; `model import` keeps the key from
   the file it replaces.
+- **Rider and kit fit.** Regenerate the rider body and its wearables together
+  with `ocw-assets model export-all`. Each bike file also includes a distant
+  seated rider in `lod1`. Re-export it when the far body changes and check
+  the changed meshes with `make models-diff BASE=origin/main`.
+  The two face profiles share the eye and glasses anchors. The underside
+  of each jaw and the bare edge of the hair at the nape close inside
+  the skull. The neck turns on a separate joint. An open lid clears the eye.
+  The jersey joins the yoke and collar on shared edges, and each glove
+  has to clear the forearm at its cuff.
+  Keep the rest coordinates used by `gear.wesl` for seams and grippers.
+  Check the fit and triangle limits with `cargo test -p ocw-assets --lib`,
+  then check the tracked models with `ocw-assets model export-all --check`.
 - **Both faces of a leaf are their own triangles with their own normals**,
   each normal on its triangle's front (Blender turns a normal that points
   behind its face), and no triangle without area.

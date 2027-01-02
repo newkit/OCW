@@ -345,8 +345,8 @@ fn forms(s: Vec3, cast: &Cast) -> Vec<Blob> {
     // the chin read as a box from the side; the helmets' straps follow
     // the new underside).
     add(
-        [0.0, -0.115, -0.006],
-        [0.043, 0.07, 0.043],
+        [0.0, -0.115, 0.001],
+        [0.042, 0.07, 0.042],
         -0.30,
         0.014,
         false,
@@ -411,9 +411,9 @@ fn forms(s: Vec3, cast: &Cast) -> Vec<Blob> {
 /// from the axis at [`PIVOT`] tilted down by `(PIVOT − h) / TURN` rad –
 /// round the chin and under the jaw to the neck. Denser round the chin's
 /// lower edge (v2: the corner from the chin's front to its underside read
-/// as a box from the side). The last row stays near the head's joint: the
-/// head turns against the neck while riding, and a face reaching further
-/// down the throat stood out of the neck as a flap (v3, tried with −0.135).
+/// as a box from the side). The last row points almost straight down
+/// and stops near the head's joint, inside the narrowest neck. Without
+/// the inset it could stick out when the head turns against the neck.
 const ROWS: [f32; 23] = [
     0.052, 0.035, 0.029, 0.023, 0.017, 0.011, 0.005, -0.001, -0.007, -0.014, -0.021, -0.028,
     -0.035, -0.043, -0.050, -0.056, -0.062, -0.070, -0.079, -0.087, -0.096, -0.106, -0.120,
@@ -434,7 +434,9 @@ const AXIS_Z: f32 = -0.012;
 /// neck in a groove.
 pub const OVER: f32 = 0.0004;
 pub const RIM_UNDER: f32 = 0.0006;
-pub const RIM_UNDER_JAW: f32 = 0.003;
+/// Maximum inset on the bottom row. This rim moves with the head,
+/// while the neck can be narrower and only partly turned.
+pub const RIM_UNDER_JAW: f32 = 0.036;
 
 /// The measures a face shape's parts are placed by (m, from the skull's
 /// centre; Classic's are [`at`]'s).
@@ -470,8 +472,8 @@ impl Measures {
         let f = |male: f32, female_end: f32| if female { female_end } else { male };
         Measures {
             mouth_half: c.mouth_half,
-            lip_up: at::LIP_UP * c.lips,
-            lip_down: at::LIP_DOWN * (1.0 + (c.lips - 1.0) * 0.8),
+            lip_up: at::LIP_UP * 0.93 * c.lips,
+            lip_down: at::LIP_DOWN * 0.91 * (1.0 + (c.lips - 1.0) * 0.8),
             swell: 1.0 + (c.lips - 1.0) * 0.7,
             nose_base: at::NOSE_BASE_Y - c.nose.2,
             nose: c.nose.0,
@@ -649,12 +651,18 @@ impl Face {
                 let skin = ray_last_hit(o, d, &drawn).unwrap_or(0.0);
                 let rim = i == 0 || j == 0 || i + 1 == face.a.len() || j + 1 == face.h.len();
                 if rim {
+                    // The sides of the last rows used to follow the
+                    // *outside* of the unscaled neck. They stuck out in
+                    // little points on narrow necks and on a head turn.
+                    // Leave the strap anchors above the last row alone.
                     let under = if j + 1 == face.h.len() {
                         RIM_UNDER_JAW
                     } else {
                         RIM_UNDER
                     };
-                    r.push(skin - under);
+                    // Preserve a small arc around the axis, so all of
+                    // the grid triangles have positive area.
+                    r.push((skin - under).max(0.021));
                     continue;
                 }
                 // Where the ray leaves the forms: from outside inwards.
@@ -711,6 +719,25 @@ impl Face {
                     reach -= (reach - base).max(0.0) * under_straps(a, h);
                 }
                 r.push(reach);
+            }
+        }
+        // The small fillet between bridge, tip and upper lip spans
+        // less than a grid cell. Filter just the middle of the nose
+        // along its profile, so an entire step does not fall on one
+        // row at a particular size of the nose.
+        let stride = face.a.len();
+        for (i, &a) in face.a.iter().enumerate() {
+            let width = 1.0 - smooth((a.abs().to_degrees() - 3.0) / 6.0);
+            if width <= 0.0 {
+                continue;
+            }
+            let mut last = r[i];
+            for (j, &h) in face.h.iter().enumerate().take(face.h.len() - 1).skip(1) {
+                let k = j * stride + i;
+                let here = r[k];
+                let strength = width * (1.0 - smooth(((h + 0.025).abs() - 0.012) / 0.007));
+                r[k] += strength * 0.16 * (last + r[k + stride] - 2.0 * here);
+                last = here;
             }
         }
         face.r = r;
@@ -885,29 +912,75 @@ fn grid(
     s.colour_from(from, |k| colours[k]);
 }
 
+// The two pieces meet around each eyelid. Give the socket and the
+// outer lid the same gently convex plane there, retaining the crease
+// on the inside and the sharper turn at the bridge of the nose.
+fn orbital_normal(q: Vec3, n: Vec3, amount: f32) -> Vec3 {
+    let a = (q.x.abs() - at::EYE[0]) / 0.020;
+    let b = (q.y - at::EYE[1]) / 0.015;
+    let plane = Vec3::new(q.x * (3.4 + a * 4.0), b * 0.12, -1.0).normalize();
+    let socket = (1.0 - smooth((a * a + b * b - 0.65) / 1.12)) * smooth((-q.z - 0.046) / 0.019);
+    n.lerp(plane, amount * socket).normalize_or(n)
+}
+
 /// The face's skin (paint slot `skin`): the whole grid, shaded a little
 /// in the eye sockets, under the nose and under the lower lip.
 fn skin(f: &Face, s: &mut Shape) {
+    let first = s.positions.len();
     let size = f.size();
-    let eyes = eye_centres(f.skull);
-    // No shade on the sockets: on a grid this coarse a darkened socket
-    // shows as blotches, and the lids beside it as light patches (seen in
-    // the first renders); the light does the work there. Only the nose's
-    // base gets a little (v2: seen from the front with the light behind
-    // the camera, a nose reads by the shadow under its tip and in the
-    // creases round its wings): soft, over several of the grid's cells.
-    let _ = eyes;
-    let shade = |p: Vec3| skin_shade(f, p);
     grid(
         s,
         size,
         |i, j| {
             let p = f.vertex(i, j).0;
-            (p, grey(shade(p)))
+            (p, skin_colour(f, p))
         },
         |i, j| f.vertex(i, j).1,
         |_, _| true,
     );
+    for (&p, n) in s.positions[first..].iter().zip(&mut s.normals[first..]) {
+        let q = p - f.skull;
+        let forehead = smooth((q.y - 0.021) / 0.025);
+        let temple = smooth((q.x.abs() - 0.048) / 0.017) * smooth((q.y + 0.075) / 0.036);
+        // Down the sides, the last two columns approach the skull as
+        // the jaw narrows. Position alone would lose the blend there.
+        let side = smooth((q.x.abs() / (AXIS_Z - q.z).max(0.001) - 0.84) / 1.33);
+        let weight = forehead.max(temple).max(side);
+        let n0 = n.lerp(rider::skull_normal(q), weight).normalize_or(*n);
+        *n = orbital_normal(q, n0, 0.86);
+    }
+}
+
+/// Broad planes instead of a uniform tint. The colour multiplies the
+/// rider's chosen skin tone. Taper before the hair and skull seam. The
+/// soft shadows follow the socket and the underside of the lower lip.
+fn skin_colour(f: &Face, p: Vec3) -> [f32; 4] {
+    let q = p - f.skull;
+    let soft = |x: f32, y: f32, rx: f32, ry: f32| {
+        let d = ((q.x.abs() - x) / rx).powi(2) + ((q.y - y) / ry).powi(2);
+        (1.0 - d).max(0.0).powi(2)
+    };
+    let front = smooth((-q.z - 0.033) / 0.04) * (1.0 - smooth((q.x.abs() - 0.054) / 0.016));
+    let orbit = soft(at::EYE[0], at::EYE[1] + 0.004, 0.032, 0.023);
+    let cheek = soft(0.040, -0.024, 0.037, 0.035);
+    let lip = soft(0.0, at::MOUTH_Y - 0.010, 0.025, 0.010);
+    let side = soft(0.058, -0.053, 0.033, 0.040);
+    let corner = soft(f.m.mouth_half, at::MOUTH_Y, 0.008, 0.010);
+    let philtrum = soft(0.0, f.m.nose_base - 0.006, 0.0045, 0.010);
+    let cheekbone = soft(0.045, -0.013, 0.021, 0.013);
+    let hollow = soft(0.051, -0.041, 0.018, 0.023);
+    let shadow =
+        0.24 * orbit + 0.21 * lip + 0.12 * side + 0.23 * corner + 0.16 * philtrum + 0.12 * hollow
+            - 0.055 * cheekbone;
+    let shade = skin_shade(f, p) * (1.0 - front * shadow).min(1.0);
+    let warm =
+        front * (0.20 * cheek + 0.082 * orbit + 0.084 * soft(0.0, f.m.nose_base, 0.019, 0.017));
+    [
+        shade,
+        shade * (1.0 - warm),
+        shade * (1.0 - 0.87 * warm),
+        1.0,
+    ]
 }
 
 /// The shade of the face's skin at `p` (1: none): the nose's underside
@@ -948,9 +1021,12 @@ fn ball(c: Vec3, side: f32, px: f32, py: f32, r: f32) -> Vec3 {
 /// from the pupil's height.
 fn lid_edges(t: f32) -> (f32, f32) {
     let open = (1.0 - t * t).max(0.0);
+    // The outer corner is a little higher. Bring the lower lid up
+    // over the iris and keep its arc flatter than the upper lid.
+    let lift = 0.00055 * t;
     (
-        at::LID_UP * open.powf(0.55) * (1.0 - 0.2 * t),
-        -at::LID_DOWN * open.powf(0.8) * (1.0 + 0.15 * t),
+        lift + at::LID_UP * open.powf(0.64) * (1.0 - 0.22 * t),
+        lift - at::LID_DOWN * 0.84 * open.powf(0.78) * (1.0 + 0.15 * t),
     )
 }
 
@@ -975,7 +1051,7 @@ fn eyes(f: &Face, p: &mut Parts) {
                 let v = k as f32 / 3.0;
                 let y = (up + 0.0006) + (down - up - 0.0012) * v;
                 let corner = 1.0 - 0.3 * t.abs().powi(3);
-                let lid = [0.62, 0.92, 1.0, 0.9][k];
+                let lid = [0.49, 0.78, 0.93, 0.74][k];
                 (
                     ball(c, side, t * (f.eye_half() + 0.0004), y, rb),
                     grey(lid * corner),
@@ -1051,8 +1127,10 @@ fn eyes(f: &Face, p: &mut Parts) {
         glint.colour_from(from, |_| [1.0; 4]);
         // The lids: from the edge out into the face's skin.
         for upper in [true, false] {
+            let skin = p.slot("skin");
+            let first = skin.positions.len();
             grid(
-                p.slot("skin"),
+                skin,
                 (N + 1, 3),
                 |m, k| {
                     let t = t_of(m);
@@ -1071,11 +1149,36 @@ fn eyes(f: &Face, p: &mut Parts) {
                         skin - d * 0.0006
                     };
                     // The upper lid's fold, a little darker.
-                    (p, grey(if upper && k == 1 { 0.86 } else { 1.0 }))
+                    let colour = skin_colour(f, p);
+                    let fold = if upper {
+                        [0.91, 0.80, 1.0]
+                    } else {
+                        [0.945, 0.99, 1.0]
+                    };
+                    (
+                        p,
+                        [
+                            colour[0] * fold[k],
+                            colour[1] * fold[k],
+                            colour[2] * fold[k],
+                            1.0,
+                        ],
+                    )
                 },
                 out,
                 |_, _| true,
             );
+            // The lid and the socket are separate meshes. Ease the
+            // lid's normals towards the cheek and brow at the outer edge
+            // so that it does not catch light like a strip of plastic.
+            for i in first..skin.positions.len() {
+                let v = skin.positions[i] - f.skull;
+                let x = (v.x - c.x + f.skull.x).abs() / f.eye_half();
+                let y = (v.y - at::EYE[1]).abs() / 0.011;
+                let outer = smooth((x.max(y) - 0.35) / 0.57);
+                let n = skin.normals[i];
+                skin.normals[i] = orbital_normal(v, n, 0.58 + 0.38 * outer);
+            }
         }
         // The lash line along the upper lid's edge, thinning inwards; at
         // the female end (4S F3) its upper edge stands out as the
@@ -1180,7 +1283,8 @@ impl Face {
     pub fn lip_lines(&self, t: f32) -> (f32, f32, f32) {
         let taper = (1.0 - t.abs().powf(2.2)).max(0.0).powf(0.8).max(0.06);
         let bow = 1.0 - 0.24 * (-(t / 0.11).powi(2)).exp();
-        let line = at::MOUTH_Y - 0.0007 * (-(t / 0.25).powi(2)).exp() + 0.0007 * t * t;
+        let line = at::MOUTH_Y - 0.00052 * (-(t / 0.25).powi(2)).exp() + 0.00155 * t * t
+            - 0.00035 * t.powi(4);
         let top = line + self.m.lip_up * bow * taper;
         let fall = (1.0 - t * t).max(0.0).powf(0.85).max(0.05);
         (top, line, line - self.m.lip_down * fall)
@@ -1224,7 +1328,7 @@ fn lips(f: &Face) -> (Parts, Parts) {
             let v = k as f32 / 3.0;
             // (At the corners the lip lies flat in the skin.)
             let swell = -0.0005 + [0.0, 0.0018, 0.0023, 0.0010][k] * full(t);
-            let shade = [0.9, 0.86, 0.8, 0.5][k];
+            let shade = [0.94, 0.89, 0.76, 0.41][k];
             (on(t, top + (line - top) * v, swell), grey(shade))
         },
         out,
@@ -1255,8 +1359,8 @@ fn lips(f: &Face) -> (Parts, Parts) {
             let v = [0.0, 0.3, 0.68, 1.0, 1.0][k];
             // The last row turns back into the head: the lip keeps its
             // lower edge when it drops over the chin.
-            let swell = -0.0005 + [0.0010, 0.0029, 0.0027, 0.0, -0.003][k] * full(t);
-            let shade = [0.55, 0.98, 1.0, 0.92, 0.92][k];
+            let swell = -0.0005 + [0.0010, 0.0029, 0.0025, 0.0, -0.003][k] * full(t);
+            let shade = [0.51, 0.94, 1.0, 0.95, 0.93][k];
             let y = line + (bottom - line) * v - if k == 4 { 0.0006 } else { 0.0 };
             (on(t, y, swell), grey(shade))
         },
@@ -1278,15 +1382,18 @@ fn brows(f: &Face, s: &mut Shape) {
                 let x = side * (0.0105 + 0.041 * t);
                 let arch =
                     at::BROW_Y + 0.0045 * f.m.brow_arch * (PI * t.powf(0.8)).sin() - 0.0035 * t;
-                let half = (0.0031 - 0.0019 * t) * f.m.brow_thick;
+                let half = (0.0038 - 0.0025 * t) * f.m.brow_thick;
                 let (y, lift, dense) = match k {
-                    0 => (arch + half, -0.0001, 0.0),
-                    1 => (arch, 0.0009 * f.m.brow_thick, 1.0),
-                    _ => (arch - half, -0.0001, 0.0),
+                    0 => (arch + half, 0.0002, 0.12),
+                    1 => (arch, 0.0010 * f.m.brow_thick, 1.0),
+                    _ => (arch - half, 0.0002, 0.22),
                 };
                 let (p, d) = f.on(x, y);
                 let ends = smooth(t / 0.12) * smooth((1.0 - t) / 0.2);
-                (p + d * lift, hair_rgba(dense * (0.35 + 0.65 * ends), 1.0))
+                (
+                    p + d * lift,
+                    hair_rgba(dense * (0.35 + 0.65 * ends), skin_shade(f, p)),
+                )
             },
             |_, _| Vec3::NEG_Z,
             |_, _| true,
@@ -1803,22 +1910,67 @@ fn moustache(f: &Face, style: usize) -> Parts {
 /// The ears (paint slot `skin`): a shell tilted out of the head, behind
 /// the glasses' temples, under the helmet's straps.
 fn ears(f: &Face, s: &mut Shape) {
+    // A recessed bowl, a raised rim and a lobe that turns into the skull.
+    // Seven points per turn cost fewer triangles than the oval they replace.
+    const N: usize = 8;
     let (c, r) = (rider::face::EAR, rider::face::EAR_RADII);
     for side in [-1.0f32, 1.0] {
-        s.ellipsoid(
-            f.skull + Vec3::new(side * c[0], c[1], c[2]),
-            Vec3::from(r),
-            Quat::from_rotation_y(-side * 0.28) * Quat::from_rotation_x(-0.2),
-            4,
-            6,
-        );
+        let centre = f.skull + Vec3::new(side * c[0], c[1], c[2]);
+        let mut points = vec![centre - Vec3::Y * 0.001];
+        let mut colours = vec![[0.68, 0.48, 0.44, 1.0]];
+        let mut tris = Vec::new();
+        for (row, (scale, relief, shade)) in
+            [(0.42, 0.34, 0.78), (0.83, 0.88, 1.0), (1.0, -1.75, 0.91)]
+                .into_iter()
+                .enumerate()
+        {
+            // The helix turns back into the head.
+            if row == 2 {
+                points.extend_from_within(1 + N..);
+                colours.extend_from_within(1 + N..);
+            }
+            let start = points.len();
+            for i in 0..N {
+                let (z, y) = (side * (i as f32 + 0.4) * 2.0 * PI / N as f32).sin_cos();
+                // The temples cross above, the two helmet straps
+                // straddle the helix. The rim leans away from both.
+                let h = y * scale;
+                // The top folds back into the hairline, the lobe
+                // tapers into the jaw. From in front the rim shows
+                // most at mid height and leans towards the cheek.
+                let depth = z * (0.84 + 0.14 * y) + 0.15 * y + 0.10 * relief;
+                let x = relief + (0.21 * z + 0.15 * y) * scale - 1.27 * h * h;
+                points.push(centre + Vec3::new(side * r[0] * x, r[1] * h, r[2] * depth * scale));
+                colours.push([shade, shade * 0.89, shade * 0.84, 1.0]);
+                let at = (start + i) as u32;
+                let next = (start + (i + 1) % N) as u32;
+                if row == 0 {
+                    tris.push([0, at, next]);
+                } else {
+                    tris.push([at - N as u32, at, next]);
+                    tris.push([at - N as u32, next, next - N as u32]);
+                }
+            }
+        }
+        let first = s.positions.len();
+        s.add_smooth(&points, &tris);
+        // Roll the outer lip into the temple. The two sides of the
+        // crease must agree at the crest of the helix.
+        for i in 0..N {
+            let outer = first + 1 + N + i;
+            let back = outer + N;
+            let rim = (s.normals[outer] + s.normals[back]).normalize_or(s.normals[outer]);
+            s.normals[outer] = rim;
+            s.normals[back] = rim;
+        }
+        s.colour_from(first, |i| colours[i]);
     }
 }
 
 /// How far the blink lids ([`Set::lids`]) are turned up about the eyes'
 /// centres at rest (rad, about +x: up): into the head, under the upper
 /// lids' skin. A blink turns them down to 0, closed.
-pub const LID_OPEN: f32 = 0.62;
+pub const LID_OPEN: f32 = 1.24;
 
 /// The centres of the eyes (the left, −x, first): what the blink lids
 /// turn about (rest-pose model coordinates; the same on every shape).
@@ -2082,6 +2234,34 @@ mod tests {
     fn the_faces_skin_is_closed_onto_the_head() {
         for k in 0..2 * SHAPES {
             closed_onto_the_head(k);
+        }
+    }
+
+    #[test]
+    fn the_whole_face_rim_tucks_inside_the_head_even_without_the_neck() {
+        // This rim must move with the head, not rely on the neck to
+        // hide it. The skull is convex: every vertex of the rim inside
+        // means every edge stays inside however the rider looks around.
+        let mut skull = Shape::default();
+        let c = rider::skull_centre();
+        rider::skull_skin(&mut skull, c, Detail::High);
+        let tris: Vec<_> = skull.tris().collect();
+        for k in 0..2 * SHAPES {
+            let face = face_end(k);
+            let (cols, rows) = face.size();
+            for j in 0..rows {
+                for i in 0..cols {
+                    if i != 0 && j != 0 && i + 1 != cols && j + 1 != rows {
+                        continue;
+                    }
+                    let v = face.vertex(i, j).0 - c;
+                    let radius = ray_last_hit(c, v.normalize(), &tris).expect("skull");
+                    assert!(
+                        v.length() < radius,
+                        "face {k}, column {i}, row {j}: {v}, {radius}"
+                    );
+                }
+            }
         }
     }
 
@@ -2711,6 +2891,13 @@ mod tests {
                 // beyond it under the face's skin.
                 for p in &s.positions {
                     let q = c + rest * (*p - c);
+                    // Even inside the arc of the lid, an exposed
+                    // corner shows as a pale triangle above the iris.
+                    assert!(
+                        f.over(q) < -0.0003,
+                        "{k} {side}: blink lid at {q}, depth {}",
+                        f.over(q)
+                    );
                     let local = q - c;
                     let t = ((sd * local.x - at::BALL_IN) / f.eye_half()).clamp(-1.0, 1.0);
                     let up = f.lid_edges(t).0;

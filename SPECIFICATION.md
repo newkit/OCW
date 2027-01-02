@@ -6,6 +6,7 @@ Project Description and Technical Architecture
 Version 13.52 – January 2027
 | Version | Change |
 |---|---|
+| next | **Sculpt the rider's face and build** (2.6, 4N, 4S, 15B). Fit the jaw, eyelids and ears to each face, shape the limbs and shoulders, and bring out the cut of the cycling kit in close views. |
 | 13.52 | **Wild mode suspends the route** (2.2.1, 2.3.1, 3.2.1, 5.2.1, 6.1, 13A). The rider steers freely with a map and a position. Guidance and course exchange resume on leaving Wild. Races, time trials and group rides require the host to opt in before anyone can use Wild. |
 | 13.51 | **Keep workshop answers separate from earlier Phase 4 decisions** (4T, 11.2, dashboard 1.35.2). The eleven new questions continue at Q43 through Q53. Lint reports both lines of a repeated ID. The dashboard hides answers for that ID while it is ambiguous and rejects replies to ambiguous or already decided questions. |
 | 13.50 | **Paved tracks keep their surface between the wheel ruts.** The road shader in both apps draws a grass strip only on gravel and dirt tracks (4.6 *Track surfaces*). This clears the green band across the asphalt on Guschgerstrasse in Liechtenstein. The wheel ruts and the ride stay the same. |
@@ -1619,6 +1620,10 @@ Asked by the user with a photo of their own folding bike ("here is a foto of a f
 ### 2.6 Character Editor
 
 The user can individually design their rider.
+
+All seven face choices use the same head and glasses anchors. The workshop
+and the ride use the same face, body proportions and kit. Saved riders keep
+their choices and the two ends of the body and face sliders.
 
 Features:
 
@@ -10333,6 +10338,10 @@ Asked by the user 2026-12-13 ("we also need female characters"). **What the user
 **Tests (11.4):** the triangle budget of every new or reworked file (body, faces, hair, near and far); every hair style against every helmet (no vertex of the hair outside the allowed exit below the cradle); the swing bounded (angle, no passing through the back or the helmet); the face slider at both ends and the middle within the face's budget; the mix is exactly half per group over many seeds and stable per seed; every new style, face and make-up option in the editor's tiles and the browser workshop app; at the app layer the editor applies them by a press (4R); before / after pictures for every step (the same scenes, varied riders).
 
 **Steps:** F2 → F3 → F4 → F5, one after another (decided 2026-12-13: "do f2-f5 automatically one after another"); each step branches from the previous step's branch, is pushed and shown with before / after pictures, and is merged into `main` only after the user's yes (2026-12-11 rule).
+
+**Close views of the rider (4N and 4S).** Shape the eye sockets, brows, cheeks, smile and ears in the near model. Carry the forehead shading into the skull. Tuck the jaw and the bare edge of the hair at the nape inside the head even at the narrowest neck setting and as the head turns. The upper eyelid clears the eye while open and still closes in a blink. Check both ends of all seven face shapes and the fit of beards, glasses, hair and helmet straps.
+
+At the shoulders a continuous jersey joins the chest, sloping yoke and collar. Follow the muscles of the upper arm, forearm, thigh and calf, with room for cuffs, gloves and shorts. Keep the relaxed hands close to the hips while standing. Show the seams, grippers and small folds in the rider's own coordinates so they move with the cloth. Fade these details at distance. Keep the existing rig, part names, levels of detail and triangle limits.
 
 #### 4T – One simple workshop: three tabs, one list, one page per thing (plan 2026-12-25; stages 1 to 5 built, v13.47)
 

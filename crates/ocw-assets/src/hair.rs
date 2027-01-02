@@ -449,6 +449,8 @@ pub struct Head {
     /// The head's own (its node's: the skull, the face, the ears – not
     /// the neck, which bends on its own joint).
     pub own: Vec<[Vec3; 3]>,
+    /// The rigid skull by itself, for the bare edge of the nape.
+    scalp: Bins,
     pub ear_tris: Vec<[Vec3; 3]>,
 }
 
@@ -464,6 +466,7 @@ impl Head {
         rider::skull_skin(&mut s, skull, Detail::High);
         let mut tris: Vec<[Vec3; 3]> = s.tris().collect();
         let mut own = tris.clone();
+        let scalp = Bins::new(skull, tris.clone());
         let mut n = Shape::default();
         rider::neck_skin(&mut n, Detail::High);
         let neck: Vec<[Vec3; 3]> = n.tris().collect();
@@ -509,6 +512,7 @@ impl Head {
         with_ears.extend(ear_tris.iter().copied());
         Head {
             skull,
+            scalp,
             skin: Bins::new(skull, tris),
             ears: Bins::new(skull, with_ears.clone()),
             thick: Bins::new(skull, neck_thick.clone()),
@@ -914,6 +918,11 @@ fn scalp(s: &mut Shape, sc: &Scalp) {
             base[k] = b;
             r[k] = if dense > 0.0 {
                 b + at::BARE_OVER + (v[k].lift - at::BARE_OVER).max(0.0) * smooth(dense * 2.5)
+            } else if d[k].z > 0.0 && d[k].y * (mesh + at::BARE_OVER) < -0.07 {
+                // A zero-density vertex still draws skin. The nape
+                // moves with the head, so its bare edge must close
+                // inside the skull even on a narrow or turning neck.
+                head.scalp.last(d[k]).expect("the skull") - at::UNDER
             } else if near(i, j) {
                 mesh + at::BARE_OVER
             } else {
@@ -1021,6 +1030,7 @@ fn scalp(s: &mut Shape, sc: &Scalp) {
         col,
         uv,
     };
+    let first = s.positions.len();
     grid.emit(
         s,
         |i, j| {
@@ -1033,6 +1043,15 @@ fn scalp(s: &mut Shape, sc: &Scalp) {
         },
         |p| (p - skull).normalize(),
     );
+    // Where the hair has thinned away, the shader draws skin. Match
+    // the normal of the underlying head across the hairline too.
+    for i in first..s.positions.len() {
+        let q = s.positions[i] - skull;
+        let hair = smooth(s.colors[i][0] / 0.6);
+        s.normals[i] = rider::skull_normal(q)
+            .lerp(s.normals[i], hair)
+            .normalize_or(s.normals[i]);
+    }
 }
 
 /// Presses a grid of rays under every helmet: each reach `r[k]` (along
@@ -1364,7 +1383,9 @@ fn bare(fit: Fit, k: f32) -> f32 {
 fn short(s: &mut Shape, fit: Fit) {
     let k = bare(fit, 1.3);
     let style = move |a: At| V {
-        dense: natural(a.th, a.ph, 5.5),
+        // Several locks taper towards the temples and nape. Spread
+        // their transition over more than one 7–8 degree grid row.
+        dense: natural(a.th, a.ph, 10.0 - 4.0 * front(a)),
         lift: (0.0035 + 0.0065 * top(a) + 0.002 * front(a) * top(a)) * k,
         shade: 1.0,
         flow: flow_crown(a),
@@ -1375,7 +1396,7 @@ fn short(s: &mut Shape, fit: Fit) {
 /// Buzz cut: two millimetres all over, the scalp showing through.
 fn buzz(s: &mut Shape, fit: Fit) {
     let style = |a: At| V {
-        dense: 0.88 * natural(a.th, a.ph, 6.0),
+        dense: 0.88 * natural(a.th, a.ph, 10.0 - 3.5 * front(a)),
         lift: 0.0022,
         shade: 1.0,
         flow: flow_crown(a),
@@ -3320,6 +3341,17 @@ mod tests {
                         let skin = head
                             .mesh(q.normalize(), false)
                             .min(head.mesh(q.normalize(), true));
+                        // Below the ears a bare edge turns with the head.
+                        // A slim or turned neck cannot cover it.
+                        if q.y < -0.07 && q.z > 0.0 {
+                            let radius =
+                                crate::mesh::ray_last_hit(head.skull, q.normalize(), &head.own)
+                                    .expect("the skull");
+                            assert!(
+                                q.length() < radius,
+                                "{name} {fit:?}: bare nape outside the head at {q}"
+                            );
+                        }
                         assert!(
                             q.length() < skin + 0.0006,
                             "{name} {fit:?}: a bare edge {:.1} mm over the skin at {q}",
