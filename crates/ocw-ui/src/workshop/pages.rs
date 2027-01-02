@@ -468,12 +468,13 @@ impl Workshop {
         }
     }
 
-    /// Helmet off, and the glasses too, for the pages of the head.
+    /// Uncover the face when choosing skin, even in the full-body
+    /// view. These changes apply only to the mirror.
     pub fn bare_head(&self) -> (bool, bool) {
         let row = self.page.as_ref().and_then(|o| o.row);
         let face = matches!(
             row,
-            Some(RowId::Face | RowId::Eyes | RowId::Hair | RowId::Beard)
+            Some(RowId::Body | RowId::Face | RowId::Eyes | RowId::Hair | RowId::Beard)
         );
         (face || row == Some(RowId::Glasses), face)
     }
