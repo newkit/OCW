@@ -6693,6 +6693,11 @@ pub(crate) mod tests {
     fn what_an_older_app_left_opens_the_earth() {
         use ocw_worldstore::retired::GONE;
         let (mut app, rides) = app("older-app");
+        // The local server answers Hello on its own thread. The mock loads
+        // below can all finish before its first reply. Start with a rider so
+        // that the final check really tests continuity of this ride.
+        assert!(update_until(&mut app, |w| client(w).rider_id().is_some()));
+        let rider = client(app.world()).rider_id();
         app.insert_resource(ocw_ui::world_list::memory_source(
             CATALOGUE,
             streamed_site_bf(),
@@ -6746,7 +6751,9 @@ pub(crate) mod tests {
         assert_eq!(next(&mut app), earth(48.9, 8.4));
         run(&mut app, &format!("world.open \"{old}\" --at 48.9,8.4"));
         assert_eq!(next(&mut app), earth(48.9, 8.4));
-        // Nobody knows where these were.
+        // An unknown destination must also leave a Wild ride alone.
+        run(&mut app, "rider.wild on");
+        assert!(client(app.world()).wild());
         let log = run(&mut app, &line);
         assert!(log.lines().last().unwrap().contains(GONE), "{log}");
         run(&mut app, &format!("world.open \"{old}\" --start 1,2"));
@@ -6757,7 +6764,9 @@ pub(crate) mod tests {
             "{said:?}"
         );
         assert!(loads.try_recv().is_err(), "nothing was loaded");
-        assert!(client(app.world()).rider_id().is_some(), "still riding");
+        let current = client(app.world());
+        assert_eq!(current.rider_id(), rider, "same rider");
+        assert!(current.wild() && current.guidance_suspended());
         let _ = std::fs::remove_dir_all(&rides);
     }
 

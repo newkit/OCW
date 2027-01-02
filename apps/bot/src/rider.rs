@@ -183,6 +183,9 @@ impl BotRider {
             weather_cells: false,
             probes_silent_path: false,
             traffic_edge_ids: true,
+            // A bot uses only its own path. Other riders' snapshots
+            // suffice, including when a rider is steering freely.
+            wild_positions: true,
             roundabout_exit: 0,
             start_at: None,
             rides_earth: true,
@@ -881,6 +884,7 @@ mod tests {
             .iter()
             .map(|n| {
                 let mut b = BotRider::new(config(n, None), Route::test_loop());
+                assert!(b.hello.wild_positions);
                 let c = join(&mut server, &mut b);
                 (b, c)
             })

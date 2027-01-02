@@ -463,7 +463,9 @@ pub fn computer_view(from: &ComputerSource, names: &mut BTreeSet<u32>) -> Comput
         return out;
     };
     let imperial = f.units == Units::Imperial;
-    out.turn = Some(TurnView::of(&navi_unit::turn(view, f.units)));
+    if !view.wild || view.flight.is_some() {
+        out.turn = Some(TurnView::of(&navi_unit::turn(view, f.units)));
+    }
     // Speed and power are always there: on the screen or over it.
     let own = match from.screen {
         None => true,
@@ -481,7 +483,9 @@ pub fn computer_view(from: &ComputerSource, names: &mut BTreeSet<u32>) -> Comput
     match from.screen {
         None => {
             body.cells = vec![CellView::of(speed, true), CellView::of(power, true)];
-            if let Some(t) = f.track {
+            if !view.wild
+                && let Some(t) = f.track
+            {
                 let (bars, at) = elevation_bars(t, local.state.distance);
                 body.bars = bars;
                 body.rider_at = Some(at);

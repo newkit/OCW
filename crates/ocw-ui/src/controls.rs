@@ -225,7 +225,14 @@ pub fn free_ride_keys<'a>(
     if key(Action::Rejoin) || (pad(Action::Rejoin) && !select) {
         match client.rejoin_route() {
             Ok(msg) => {
-                said.push("rejoining the route".into());
+                said.push(
+                    if client.rejoining_road() {
+                        "returning to the road"
+                    } else {
+                        "rejoining the route"
+                    }
+                    .into(),
+                );
                 msgs.push(msg);
             }
             Err(e) => said.push(format!("no rejoin: {e}")),

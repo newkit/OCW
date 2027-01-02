@@ -112,7 +112,7 @@ fn steer(
     if key(Action::Wild) || (pad(Action::Wild) && !select) {
         let wild = !client.0.wild();
         client.0.set_wild(wild);
-        info!("wild mode {}", if wild { "on" } else { "off" });
+        info!("{}", client.0.wild_status());
     }
     let dt = time.delta_secs_f64();
     let dir = steer_direction(

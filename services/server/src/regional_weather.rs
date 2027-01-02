@@ -851,6 +851,7 @@ mod tests {
                 weather_cells: cells,
                 probes_silent_path: false,
                 traffic_edge_ids: false,
+                wild_positions: false,
                 roundabout_exit: 0,
                 start_at: None,
                 compact_snapshots: compact,

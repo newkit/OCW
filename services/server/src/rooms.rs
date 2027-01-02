@@ -196,6 +196,9 @@ pub struct RoomEvent {
     /// The riding aids allowed (default yes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aids: Option<bool>,
+    /// Permit wild mode throughout this event, including its pen (default no).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_wild: Option<bool>,
     /// Chaotic bots (default: the server's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chaotic_bots: Option<bool>,
@@ -330,6 +333,7 @@ impl RoomEvent {
                 service_s: self.service_s,
             }),
             aids: self.aids,
+            allow_wild: self.allow_wild.unwrap_or(false),
             chaotic_bots: self.chaotic_bots,
             time_limit_s: self.time_limit_s.map(f64::from),
             duration_s: self.duration_s.map(f64::from),
@@ -739,6 +743,7 @@ mod tests {
                 service_s: Some(20),
                 weather_physics: Some(true),
                 aids: Some(false),
+                allow_wild: Some(true),
                 chaotic_bots: Some(false),
                 time_limit_s: Some(300),
                 road_traffic: Some("light".into()),
@@ -967,6 +972,7 @@ mod tests {
         assert_eq!(start.bots, Some(4));
         assert_eq!(start.time_limit_s, Some(300));
         assert_eq!((start.aids, start.chaotic_bots), (Some(false), Some(false)));
+        assert!(start.allow_wild);
         assert!(start.weather.is_some() && start.damage.is_some());
         assert!(start.road_traffic.is_some() && start.driver_manners.is_some());
         let mut ev = full_room().event.unwrap();

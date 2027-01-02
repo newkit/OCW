@@ -293,6 +293,56 @@ fn riding_onto_the_road_the_client_rides_its_path_again() {
 }
 
 #[test]
+fn wild_rider_on_terrain_is_visible_to_a_new_guest_without_a_path() {
+    let mut h = Harness::off_road();
+    h.ride(0.0, 0.5);
+    h.land_at(900.0, 800.0, NORTH);
+    let me = h.me();
+    let conn = h.server.connect();
+    let mut guest = ClientCore::free_ride(world(), "Bea Climber", RiderProfile::default());
+    for reply in h.server.handle(conn, &guest.hello()) {
+        guest.on_server_message(&reply, h.time_s);
+    }
+    for _ in 0..50 {
+        for msg in h.server.tick() {
+            guest.on_server_message(&msg, h.time_s);
+        }
+        guest.predict_step();
+        h.time_s += ocw_core::SIM_DT;
+    }
+    let mut view = ocw_render::RideView::new(guest.route().clone());
+    crate::view::fill(
+        &mut view,
+        &guest,
+        h.time_s,
+        1.0,
+        0.0,
+        Default::default(),
+        false,
+    );
+    assert!(!view.paths.contains_key(&me));
+    assert!(view.off_road.contains_key(&me));
+    let rider = view
+        .riders
+        .iter()
+        .find(|r| r.id == me)
+        .expect("visible wild rider");
+    let p = view
+        .track(me)
+        .sample(rider.state.distance)
+        .offset_position(rider.state.lateral_offset);
+    // The rider rolls downhill after landing. Compare the same odometer
+    // reading on the server's track to allow for spectator playback delay.
+    let expected = h
+        .server
+        .session()
+        .track(me)
+        .sample(rider.state.distance)
+        .offset_position(rider.state.lateral_offset);
+    assert!(close(p, expected, 0.1), "{p:?} vs {expected:?}");
+}
+
+#[test]
 fn others_see_the_rider_on_the_terrain() {
     let mut h = Harness::off_road();
     h.ride(0.0, 0.5);
@@ -440,21 +490,40 @@ impl Harness {
     }
 }
 
-/// Wild mode leaves the road on a route ride too (spec 5.2.1, v9.52;
-/// user 2026-12-12): out of the band onto the meadow the rider is off the
-/// route – the notice and the HUD say so, no junction –, and riding back
-/// onto the route's road rejoins it, server and prediction alike.
 #[test]
-fn a_wild_route_ride_leaves_the_road_for_the_meadow_and_rejoins_the_route() {
+fn wild_landing_preview_and_server_both_ignore_the_saved_route() {
+    use ocw_sim::offroad::Landing;
+    let mut h = Harness::route_off_road();
+    h.ride(0.0, 0.5);
+    assert!(matches!(
+        h.client.landing(900.0, 800.0, NORTH),
+        Some(Landing::Road { .. })
+    ));
+    h.client.set_wild(true);
+    h.lean_to(0.0);
+    assert!(matches!(
+        h.land_at(900.0, 800.0, NORTH),
+        Landing::Ground { .. }
+    ));
+    assert!(h.server.session().off_road(h.me()).is_some());
+    assert!(h.client.wild() && h.client.route_plan().is_none());
+    assert!(matches!(
+        h.land_at(400.0, 500.0, EAST),
+        Landing::Road { .. }
+    ));
+    assert!(h.server.session().off_road(h.me()).is_none());
+    assert!(h.client.wild() && h.client.route_plan().is_none());
+}
+
+/// The terrain and the next road are both route-free until the rider
+/// explicitly switches wild off. The saved route and lap can then resume.
+#[test]
+fn riding_back_onto_a_road_does_not_end_wild_mode() {
     let mut h = Harness::route_off_road();
     h.leave_the_route_for_the_meadow();
-    let notice = h.client.notice().unwrap_or_default();
-    assert!(notice.starts_with("Off the route - press J"), "{notice}");
-    assert_eq!(h.client.on_route(), Some(false));
-    assert_eq!(
-        h.client.route_status().as_deref(),
-        Some("Meadow route (off the route)")
-    );
+    assert!(h.client.notice().is_none());
+    assert_eq!(h.client.on_route(), None);
+    assert_eq!(h.client.route_status(), None);
     assert!(h.client.junction_view().is_none());
     // Turn back left (north-east) towards the road, then straight on.
     h.ride(250.0, 2.0);
@@ -482,6 +551,13 @@ fn a_wild_route_ride_leaves_the_road_for_the_meadow_and_rejoins_the_route() {
     h.ride(250.0, 0.3);
     let me = h.me();
     assert!(h.server.session().off_road(me).is_none(), "the server too");
+    assert!(h.client.wild() && h.server.session().wild(me));
+    assert!(h.client.route_status().is_none());
+    assert!(h.server.session().path(me).unwrap().plan().is_none());
+    h.client.set_wild(false);
+    let msg = h.client.steer_message(h.time_s).unwrap();
+    h.send(&msg);
+    h.ride(250.0, 0.3);
     // Back on the route: step and lap kept, no notice.
     assert_eq!(h.client.on_route(), Some(true));
     let server_path = h.server.session().path(me).unwrap();
@@ -514,6 +590,8 @@ fn j_on_the_meadow_puts_the_route_rider_back_on_the_route() {
     h.leave_the_route_for_the_meadow();
     h.ride(250.0, 2.0);
     let msg = h.client.rejoin_route().expect("J off the road");
+    assert!(matches!(ocw_protocol::decode_client(&msg),
+        Ok(C::Steer(s)) if s.rejoin_road && !s.wild));
     h.send(&msg);
     h.ride(0.0, 0.5);
     let me = h.me();

@@ -454,6 +454,9 @@ fn row(a: Action, via: Via) {
             assert!(r.client().wild(), "wild mode on");
             assert!(!r.client().autodrive(), "wild mode ends autodrive");
             assert!(r.client().steering_status().contains("WILD"));
+            assert!(r.until(50, |r| r.on_server().wild.is_some() && r.view().wild));
+            assert!(r.view().route_to_go_m.is_none() && r.view().route_lap.is_none());
+            assert!(r.view().junction.is_none() && r.view().route_status.is_none());
         }
         Action::UTurn => {
             r.frames(150);

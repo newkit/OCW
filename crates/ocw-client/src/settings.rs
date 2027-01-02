@@ -1023,6 +1023,14 @@ pub const SETTINGS: &[SettingDef] = &[
         apply: Apply::App,
     },
     SettingDef {
+        key: "event.allow_wild",
+        kind: Kind::Bool,
+        default: "off",
+        description: "Allow wild mode in events you host, including the start pen (off by default)",
+        scope: Scope::Live,
+        apply: Apply::App,
+    },
+    SettingDef {
         key: "event.chaotic_bots",
         kind: Kind::Choice(&["auto", "on", "off"]),
         default: "auto",

@@ -72,6 +72,8 @@ pub struct EventClient {
     info: Option<EventInfo>,
     /// The course id for ghosts.
     course: String,
+    /// A time trial ridden partly without a course cannot set a course best.
+    wild_effort: bool,
     /// The own effort of the running time trial (event id, trace).
     trace: Option<(u32, GhostTrace)>,
     /// A finished time trial's trace, to save.
@@ -205,6 +207,9 @@ pub fn rules_lines(info: &EventInfo) -> Vec<String> {
         }
         .into(),
     );
+    if info.allow_wild {
+        first.push("wild mode allowed".into());
+    }
     if info.chaotic_bots {
         first.push("chaotic bots".into());
     }
@@ -319,6 +324,18 @@ pub fn result_rows(
     own: Option<RiderId>,
     units: Units,
 ) -> Vec<ResultRow> {
+    result_rows_for_ride(kind, standings, own, units, true)
+}
+
+/// Keep the event standings, but a rider without a course has no
+/// personal course distance to go. Other riders keep their own progress.
+pub fn result_rows_for_ride(
+    kind: &EventKind,
+    standings: &[Standing],
+    own: Option<RiderId>,
+    units: Units,
+    guided: bool,
+) -> Vec<ResultRow> {
     let winner = standings.first().and_then(|s| s.finish_s);
     let length = kind.length_m().unwrap_or(0.0);
     let row = |s: &Standing| {
@@ -339,6 +356,9 @@ pub fn result_rows(
                     .map(|r| r.label().to_string())
                     .unwrap_or_default(),
             ),
+            (None, false) if !guided && Some(s.id) == own => {
+                (s.position.to_string(), "riding".into(), "Wild mode".into())
+            }
             (None, false) => (
                 s.position.to_string(),
                 "riding".into(),
@@ -402,6 +422,9 @@ impl EventClient {
 
     /// The time trial's ghost key.
     fn key(&self) -> Option<GhostKey> {
+        if self.wild_effort {
+            return None;
+        }
         let info = self.info.as_ref()?;
         match info.kind {
             EventKind::TimeTrial { length_m, .. } => Some(GhostKey {
@@ -423,6 +446,7 @@ impl EventClient {
         };
         if new {
             self.outcome = None;
+            self.wild_effort = false;
             self.results_since = None;
             self.finished_trace = None;
             self.trace = None;
@@ -435,6 +459,7 @@ impl EventClient {
             return false;
         };
         if self.trace.is_none()
+            && !self.wild_effort
             && self.completed != Some(info.id)
             && matches!(info.kind, EventKind::TimeTrial { .. })
         {
@@ -459,6 +484,20 @@ impl EventClient {
             self.completed = Some(id);
         }
         new
+    }
+
+    /// Keep the event result, but never replace the best time for a
+    /// course with an effort that left it. The pen is still untimed.
+    pub(crate) fn suspend_course(&mut self) {
+        if self.trace.is_some()
+            && self
+                .info
+                .as_ref()
+                .is_some_and(|i| i.phase == EventPhase::Running)
+        {
+            self.wild_effort = true;
+            self.trace = None;
+        }
     }
 
     /// The own rider's authoritative distance at server tick `tick`:
@@ -643,6 +682,20 @@ impl EventClient {
         own_distance: f64,
         others: &[f64],
     ) -> Option<EventView> {
+        self.view_for_ride(now_s, tick, own, own_distance, others, true)
+    }
+
+    /// The race clock and placings still apply while riding without
+    /// guidance. Course distances, laps and ghost gaps do not.
+    pub(crate) fn view_for_ride(
+        &self,
+        now_s: f64,
+        tick: f64,
+        own: Option<RiderId>,
+        own_distance: f64,
+        others: &[f64],
+        guided: bool,
+    ) -> Option<EventView> {
         let info = self.info.as_ref()?;
         let t = info.race_time_s(tick);
         let progress = own_distance - info.start_line_m;
@@ -709,6 +762,7 @@ impl EventClient {
             }
             EventKind::Race { .. } | EventKind::TimeTrial { .. } => {
                 let is_tt = matches!(info.kind, EventKind::TimeTrial { .. });
+                let show_ghost = is_tt && guided && !self.wild_effort;
                 if let Some(me) = mine
                     && let Some(time) = me.finish_s
                 {
@@ -730,10 +784,12 @@ impl EventClient {
                     let n = info.standings.len();
                     view.lines.push(if is_tt {
                         "Alone on the start line".into()
+                    } else if n == 1 {
+                        "1 rider on the start line".into()
                     } else {
                         format!("{n} riders on the start line")
                     });
-                    if is_tt {
+                    if show_ghost {
                         view.lines.push(match self.ghost() {
                             Some(g) => format!("Ghost: your best {}", race_time(g.duration_s())),
                             None => "No ghost yet: this effort becomes it".into(),
@@ -746,12 +802,12 @@ impl EventClient {
                         view.lines.push(line);
                     }
                     let mut line = format!("Time {}", race_time(t.max(0.0)));
-                    if let Some(go) = to_go(&info.kind, progress, self.units) {
+                    if guided && let Some(go) = to_go(&info.kind, progress, self.units) {
                         line.push_str(" | ");
                         line.push_str(&go);
                     }
                     view.lines.push(line);
-                    if is_tt {
+                    if show_ghost {
                         view.lines.push(match self.ghost() {
                             Some(g) if t > 0.0 => {
                                 ghost_line(g.gap_s(t, progress.max(0.0)).unwrap_or(0.0))
@@ -767,6 +823,9 @@ impl EventClient {
                         && let (Some(o), Some(t)) = (self.outcome, mine.and_then(|m| m.finish_s))
                     {
                         footer.push(outcome_line(o, t));
+                    }
+                    if is_tt && self.wild_effort {
+                        footer.push("Wild mode used. Course best unchanged.".into());
                     }
                     footer.push(mode_line(info.physics));
                     if let Some(w) = &info.weather {
@@ -787,7 +846,13 @@ impl EventClient {
                                 "provisional results"
                             }
                         ),
-                        rows: result_rows(&info.kind, &info.standings, own, self.units),
+                        rows: result_rows_for_ride(
+                            &info.kind,
+                            &info.standings,
+                            own,
+                            self.units,
+                            guided,
+                        ),
                         footer,
                     });
                 }
@@ -844,6 +909,7 @@ mod tests {
             weather_physics: false,
             damage: Default::default(),
             aids: true,
+            allow_wild: false,
             chaotic_bots: false,
             time_limit_s: None,
             conditions: Vec::new(),
@@ -1025,7 +1091,7 @@ mod tests {
             [
                 "Profile mode: only the frame's profile counts, parts are cosmetic",
                 "Rules: collisions off, riding aids allowed",
-                "1 riders on the start line"
+                "1 rider on the start line"
             ]
         );
         let v = c
@@ -1086,6 +1152,14 @@ mod tests {
             ]
         );
         assert!(rows[1].is_local && !rows[0].is_local);
+        let wild = result_rows_for_ride(&RACE, &st, Some(RiderId(3)), Units::Metric, false);
+        assert!(wild[2].is_local);
+        assert_eq!(wild[2].gap, "Wild mode");
+        assert_eq!(wild[1].gap, "+4.3 s");
+        assert_eq!(
+            result_rows_for_ride(&RACE, &st, Some(RiderId(1)), Units::Metric, false)[2].gap,
+            "1.00 km to go"
+        );
         // Long fields: the top ten and the local rider.
         let many: Vec<Standing> = (1..=20)
             .map(|i| standing(i, i, 8000.0, Some(600.0 + f64::from(i)), None))

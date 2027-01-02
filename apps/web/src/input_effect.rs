@@ -365,6 +365,9 @@ fn row(a: Action, via: Via) {
             assert!(r.client().wild(), "wild mode on");
             assert!(!r.client().autodrive(), "wild mode ends autodrive");
             assert!(r.client().steering_status().contains("WILD"));
+            assert!(r.until(50, |r| r.on_server().wild.is_some() && r.view().wild));
+            assert!(r.view().route_to_go_m.is_none() && r.view().route_lap.is_none());
+            assert!(r.view().junction.is_none() && r.view().route_status.is_none());
         }
         Action::UTurn => {
             r.frames(150);
@@ -921,6 +924,32 @@ fn down_below_zero_reverses_on_the_server() {
     assert!((st.speed + REVERSE_MAX_MPS).abs() < 1e-6, "{st:?}");
     assert!(st.distance < before - 3.0, "{before} -> {st:?}");
     r.assert_view_follows_server();
+}
+
+#[test]
+fn wild_in_a_browser_event_needs_the_host_rule() {
+    let mut r = Rig::new(Fixture::Route);
+    let race = ocw_sim::EventSpec::Race {
+        laps: None,
+        length_m: Some(300.0),
+    };
+    send(&mut r, ClientCore::event_start_message(&race, Some(0)));
+    assert!(r.until(200, |r| r.client().event_info().is_some()));
+    for via in [Via::Key, Via::Pad] {
+        r.press(Action::Wild, via, 1);
+        assert!(r.on_server().wild.is_none() && !r.client().wild() && !r.view().wild);
+    }
+    let rules = ocw_sim::event::Rules {
+        allow_wild: true,
+        ..Default::default()
+    };
+    send(
+        &mut r,
+        ClientCore::event_start_message_organiser(&race, Some(0), None, &rules),
+    );
+    assert!(r.until(200, |r| r.client().wild_allowed()));
+    r.press(Action::Wild, Via::Pad, 1);
+    assert!(r.until(50, |r| r.on_server().wild.is_some() && r.view().wild));
 }
 
 /// Autodrive turned on in wild mode (v9.77: "once in wild mode, i can't

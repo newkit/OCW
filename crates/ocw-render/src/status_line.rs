@@ -343,11 +343,19 @@ pub fn status_line(view: &RideView, units: Units, mobile: bool) -> Option<Status
     }
     let (d, du) = units.distance(local.state.distance.max(0.0));
     items.push(item(Field::Distance, format!("{d:.1}"), du));
-    if let Some(m) = view.route_to_go_m {
+    if !view.wild
+        && let Some(m) = view.route_to_go_m
+    {
         let (d, du) = units.distance(m.max(0.0));
         items.push(item(Field::ToGo, format!("{d:.1}"), du));
     }
-    let road = track.name_at(local.state.distance);
+    // A fixed course calls the road by the route's name. Wild has no
+    // such label, even on a world that has only that one road.
+    let road = if view.wild {
+        "Wild mode".into()
+    } else {
+        track.name_at(local.state.distance)
+    };
     if !road.trim().is_empty() {
         let n = if mobile {
             ROAD_CHARS_MOBILE

@@ -148,6 +148,17 @@ fn route_rides_land_on_the_route() {
     assert!(s.off_road(me).is_none(), "on the route");
     let st = s.rider_state(me).unwrap();
     assert!((st.distance - 900.0).abs() < 1.0, "{st:?}");
+    // The same rider can land on the meadow in wild mode without
+    // snapping back to the course, and can land on a road still wild.
+    assert!(s.set_wild(me, true));
+    land(&mut s, me, 900.0, 800.0, NORTH).unwrap();
+    assert!(s.wild(me) && s.off_road(me).is_some());
+    assert!(s.path(me).unwrap().plan().is_none());
+    let saved = s.riders[&me].route_left;
+    land(&mut s, me, 400.0, 500.0, EAST).unwrap();
+    assert!(s.wild(me) && s.off_road(me).is_none());
+    assert!(s.path(me).unwrap().plan().is_none());
+    assert_eq!(s.riders[&me].route_left, saved);
     // A fixed route too (and its water does not matter there).
     let mut s = Session::new(Route::test_loop());
     let me = s.add_rider("Bea Climber", RiderProfile::default());
@@ -188,8 +199,11 @@ fn riding_onto_the_road_joins_it_in_the_direction_of_travel() {
     assert!((st.heading.abs() - 0.5).abs() < 0.05, "{st:?}");
     let p = s.track(me).sample(st.distance);
     assert!(p.direction[0] > 0.99, "{p:?}");
-    let changes = s.take_path_changes();
-    assert!(changes.iter().any(|c| c.rider == me && c.reset));
+    assert!(s.take_path_changes().is_empty());
+    assert!(s.all_paths().is_empty());
+    let pos = s.snapshot()[0].wild.unwrap().road.expect("back on a road");
+    assert_eq!(pos.0, s.network().unwrap().edge(0).id);
+    assert!(pos.1);
     // Wild mode stays on (spec 13A *Back to the road*).
     assert!(s.riders[&me].wild);
 }
@@ -220,7 +234,9 @@ fn out_of_wild_modes_band_into_the_terrain_and_j_back_to_the_road() {
     let p = s.off_road(me).unwrap();
     assert!((p.z - (500.0 + last)).abs() < 2.0, "{p:?} at {last}");
     // J: back on the nearest road, standing.
-    s.rejoin_route(me, None).unwrap();
+    assert!(s.rejoin_route(me, None).is_err());
+    s.rejoin_road(me).unwrap();
+    assert!(!s.wild(me));
     assert!(s.off_road(me).is_none());
     let st = s.rider_state(me).unwrap();
     assert_eq!(st.speed, 0.0);
@@ -338,7 +354,9 @@ fn a_wild_route_rider_leaves_the_band_and_j_brings_them_back_to_the_route() {
         Some(ocw_world::RouteState::On { next: 0, lap: 0 })
     );
     ride(&mut s, 2.0);
-    s.rejoin_route(me, None).unwrap();
+    assert!(s.rejoin_route(me, None).is_err());
+    s.rejoin_road(me).unwrap();
+    assert!(!s.wild(me));
     assert!(s.off_road(me).is_none());
     let st = s.rider_state(me).unwrap();
     assert_eq!(st.speed, 0.0);

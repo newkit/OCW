@@ -314,6 +314,7 @@ const RIDE_ONLY: &[&str] = &[
     "Sub(Season)",
     "Sub(RiderList)",
     "Sub(EventRules)",
+    "Sub(EventIncidents)",
     "Sub(Traffic",
     "Sub(Strava",
 ];

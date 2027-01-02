@@ -457,6 +457,14 @@ pub fn quantize(s: &ocw_sim::RiderSnapshot) -> v1::RiderUpdate {
         // The server adds the account once a second (spec §7.1.7 Q9).
         account_id: String::new(),
         off_road: s.off_road.as_ref().map(off_road_to_wire),
+        wild: s.wild.map(|p| match p.road {
+            Some((edge, forward, offset)) => v1::WildPosition {
+                edge_id: Some(edge.0),
+                forward,
+                offset_cm: (offset * 100.0).round() as u32,
+            },
+            None => v1::WildPosition::default(),
+        }),
         // The server adds the restarts (spec 6.1 *Restart on a server*).
         restarts: 0,
         // The server adds the input ack (spec 6.2.1 O2).
@@ -783,6 +791,7 @@ pub fn event_rules(s: &v1::EventStart) -> ocw_sim::event::Rules {
         weather_physics: s.weather_physics,
         damage: s.damage.as_ref().map(damage_rules_from_wire),
         aids: s.aids,
+        allow_wild: s.allow_wild,
         chaotic_bots: s.chaotic_bots,
         time_limit_s: s.time_limit_s.map(f64::from),
         duration_s: s.duration_s.map(f64::from),
@@ -798,6 +807,7 @@ pub fn with_event_rules(start: v1::EventStart, r: &ocw_sim::event::Rules) -> v1:
         weather_physics: r.weather_physics,
         damage: r.damage.as_ref().map(damage_rules_to_wire),
         aids: r.aids,
+        allow_wild: r.allow_wild,
         chaotic_bots: r.chaotic_bots,
         time_limit_s: r
             .time_limit_s
@@ -1214,6 +1224,7 @@ pub fn event_start(spec: &EventSpec, bots: Option<u32>) -> v1::EventStart {
         weather_physics: None,
         damage: None,
         aids: None,
+        allow_wild: false,
         chaotic_bots: None,
         time_limit_s: None,
         // No road traffic unless the organiser asks (spec 14 Phase 18, Q2).
@@ -1303,6 +1314,7 @@ pub fn event_state(ev: Option<&Event>, standings: &[Standing], tick: u64) -> v1:
         weather_physics: ev.weather_physics,
         damage: Some(damage_rules_to_wire(&ev.damage)),
         aids: Some(ev.aids_allowed()),
+        allow_wild: ev.allow_wild,
         // The session's switch may decide: set by the server.
         chaotic_bots: ev.chaotic_bots.unwrap_or(false),
         time_limit_s: ev
@@ -1367,6 +1379,8 @@ pub struct EventInfo {
     /// The riding aids allowed (spec §14 Phase 12 K6; an older server:
     /// yes).
     pub aids: bool,
+    /// The organiser explicitly lets riders switch to wild mode.
+    pub allow_wild: bool,
     /// Chaotic bots in the event (Q3, K6).
     pub chaotic_bots: bool,
     /// The organiser's time limit after the winner (s; `None`: the default
@@ -1452,6 +1466,7 @@ pub fn event_info(e: &v1::EventState) -> Option<EventInfo> {
             .map(|w| w.label()),
         weather_physics: e.weather_physics,
         aids: e.aids.unwrap_or(true),
+        allow_wild: e.allow_wild,
         chaotic_bots: e.chaotic_bots,
         time_limit_s: e.time_limit_s.map(f64::from),
         go_unix_ms: e.go_unix_ms,
@@ -2176,6 +2191,7 @@ mod tests {
                     last_input_seq: 77,
                     god: None,
                     off_road: None,
+                    wild: None,
                     crash: None,
                     bump: None,
                     bike: ocw_core::ProfileId::Gravel,
@@ -2199,6 +2215,7 @@ mod tests {
                     last_input_seq: 0,
                     god: None,
                     off_road: None,
+                    wild: None,
                     crash: None,
                     bump: None,
                     bike: Default::default(),
@@ -2281,6 +2298,7 @@ mod tests {
             last_input_seq: 0,
             god: None,
             off_road: None,
+            wild: None,
             crash: None,
             bump: None,
             bike: Default::default(),
@@ -2327,6 +2345,7 @@ mod tests {
             last_input_seq: 0,
             god,
             off_road: None,
+            wild: None,
             crash: None,
             bump: None,
             bike: Default::default(),
@@ -2487,6 +2506,7 @@ mod tests {
             last_input_seq: 9,
             god: None,
             off_road: None,
+            wild: None,
             crash: None,
             bump: None,
             bike: Default::default(),
@@ -2935,6 +2955,7 @@ mod tests {
             last_input_seq: 0,
             god: None,
             off_road: None,
+            wild: None,
             crash: Some(crash),
             bump: Some(Bump {
                 tick: 99,
@@ -3102,6 +3123,7 @@ mod tests {
                 service_s: Some(15),
             }),
             aids: Some(true),
+            allow_wild: true,
             chaotic_bots: Some(true),
             time_limit_s: Some(300.0),
             duration_s: None,
@@ -3138,10 +3160,12 @@ mod tests {
         let wire = event_state(Some(&ev), &[], 1);
         let info = event_info(&wire).unwrap();
         assert!(info.aids, "a race: aids allowed by default (Phase 12 Q8)");
+        assert!(!info.allow_wild);
         assert_eq!((info.chaotic_bots, info.time_limit_s), (false, None));
         ev.set_rules(&rules);
         let info = event_info(&event_state(Some(&ev), &[], 1)).unwrap();
         assert!(info.aids && info.chaotic_bots);
+        assert!(info.allow_wild);
         assert_eq!(info.time_limit_s, Some(300.0));
         assert_eq!(info.damage.service_s, Some(15));
         // Every reason.
@@ -3248,6 +3272,7 @@ mod tests {
             last_input_seq: 0,
             god: None,
             off_road: None,
+            wild: None,
             crash: None,
             bump: None,
             build_hash: b.hash(),

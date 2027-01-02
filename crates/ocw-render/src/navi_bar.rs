@@ -142,6 +142,9 @@ pub fn bar_fields(
         .take(cells)
         .map(|v| match v {
             BarValue::Field(v) => from.field(v, config.max_heart_rate),
+            BarValue::Turn if from.view.wild => {
+                from.field(NaviValue::Distance, config.max_heart_rate)
+            }
             BarValue::Turn => turn_field(from),
         })
         .collect()
@@ -165,6 +168,9 @@ fn turn_field(from: &FieldSource) -> NaviField {
 /// The way to the next junction (m): the picker's, else the one the own
 /// path ends at. `None` off the road, in flight and without a road network.
 pub fn next_junction_m(view: &RideView) -> Option<f64> {
+    if view.wild {
+        return None;
+    }
     if let Some(j) = &view.junction {
         return Some(j.distance_m);
     }
