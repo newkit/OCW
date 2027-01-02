@@ -415,8 +415,29 @@ fn forms(s: Vec3, cast: &Cast) -> Vec<Blob> {
 /// and stops near the head's joint, inside the narrowest neck. Without
 /// the inset it could stick out when the head turns against the neck.
 const ROWS: [f32; 23] = [
-    0.052, 0.035, 0.029, 0.023, 0.017, 0.011, 0.005, -0.001, -0.007, -0.014, -0.021, -0.028,
-    -0.035, -0.043, -0.050, -0.056, -0.062, -0.070, -0.079, -0.087, -0.096, -0.106, -0.120,
+    0.052,
+    0.035,
+    0.029,
+    0.023,
+    0.017,
+    0.011,
+    0.005,
+    -0.001,
+    -0.007,
+    -0.014,
+    -0.021,
+    -0.028,
+    at::NOSE_BASE_Y,
+    -0.043,
+    -0.050,
+    -0.056,
+    -0.062,
+    -0.070,
+    -0.079,
+    -0.087,
+    -0.096,
+    -0.106,
+    -0.120,
 ];
 /// The grid's columns: the angle round the head's axis (degrees, 0 the
 /// middle of the face; mirrored).
@@ -1401,25 +1422,47 @@ fn brows(f: &Face, s: &mut Shape) {
     }
 }
 
-/// The nostrils: two dark patches (`eye`) on the underside of the nose.
+/// The two dark openings follow the underside of the nose. A disc in
+/// front of this steep slope can cut several millimetres into the tip.
+/// Keep each side of the opening on one of the cell's two triangles,
+/// with the same barycentric weights on both ends of a face morph.
 fn nostrils(f: &Face, s: &mut Shape) {
-    for side in [-1.0f32, 1.0] {
-        let size = f.m.nose;
-        let (c, d) = f.on(side * 0.0056 * size, f.m.nose_base + 0.0012);
-        let across = Vec3::X * 0.0028 * size;
-        let up = (Vec3::Y - d * d.y).normalize_or(Vec3::Y) * 0.0019 * size;
-        let mut fan = vec![c + d * 0.0004];
-        fan.extend((0..6).map(|k| {
-            let phi = k as f32 / 6.0 * 2.0 * PI;
-            c + d * 0.0003 + across * phi.cos() + up * phi.sin()
-        }));
-        let tris: Vec<[u32; 3]> = (0..6u32)
-            .map(|k| {
-                let (a, b) = (1 + k, 1 + (k + 1) % 6);
-                let n = (fan[a as usize] - fan[0]).cross(fan[b as usize] - fan[0]);
-                if n.dot(d) > 0.0 { [0, a, b] } else { [0, b, a] }
-            })
-            .collect();
+    // The cell between 3 and 6 degrees, from the tip to the base.
+    let j = ROWS
+        .iter()
+        .position(|&y| y == at::NOSE_BASE_Y)
+        .expect("row at the base of the nose");
+    let mid = f.a.len() / 2;
+    for (inner, outer) in [(mid - 1, mid - 2), (mid + 1, mid + 2)] {
+        let a = f.vertex(inner, j - 1).0;
+        let b = f.vertex(outer, j - 1).0;
+        let c = f.vertex(inner, j).0;
+        let d = f.vertex(outer, j).0;
+        // The diagonal of the mirrored grid runs from a to d.
+        // Centre and both ends of the cut lie on it.
+        let fan = [
+            (0.62, 0.62),
+            (0.50, 0.50),
+            (0.74, 0.45),
+            (0.94, 0.51),
+            (0.89, 0.63),
+            (0.72, 0.72),
+            (0.37, 0.855),
+            (0.05, 0.805),
+            (0.12, 0.65),
+        ]
+        .map(|(u, v): (f32, f32)| {
+            let p = if u > v {
+                a * (1.0 - u) + b * (u - v) + d * v
+            } else {
+                a * (1.0 - v) + c * (v - u) + d * u
+            };
+            p - Vec3::Z * 0.00025
+        });
+        let tris = std::array::from_fn::<_, 8, _>(|k| {
+            let (i, j) = (k as u32 + 1, (k as u32 + 1) % 8 + 1);
+            if inner < outer { [0, i, j] } else { [0, j, i] }
+        });
         s.add_smooth(&fan, &tris);
     }
 }
@@ -2238,6 +2281,42 @@ mod tests {
     }
 
     #[test]
+    fn nostrils_follow_the_surface_throughout_the_face_morph() {
+        for k in 0..SHAPES {
+            let build = |female| {
+                let f = Face::of_end(k, female);
+                let mut front = Shape::default();
+                let mut marks = Shape::default();
+                skin(f, &mut front);
+                nostrils(f, &mut marks);
+                (front, marks)
+            };
+            let (a, left) = build(false);
+            let (b, right) = build(true);
+            assert_eq!(a.indices, b.indices);
+            assert_eq!(left.indices, right.indices);
+            assert!(!left.indices.is_empty());
+            for t in [0.0, 0.5, 1.0] {
+                let blend = |(p, q): ([Vec3; 3], [Vec3; 3])| [0, 1, 2].map(|i| p[i].lerp(q[i], t));
+                let skin: Vec<_> = a.tris().zip(b.tris()).map(blend).collect();
+                for [u, v, w] in left.tris().zip(right.tris()).map(blend) {
+                    // A flat mark can float above the wing at the bottom
+                    // and disappear under the tip at the top.
+                    for p in [u, v, w, (u + v + w) / 3.0, (v + w) * 0.5] {
+                        let o = Vec3::new(p.x, p.y, 0.0);
+                        let depth = ray_last_hit(o, Vec3::NEG_Z, &skin).unwrap();
+                        let lift = -p.z - depth;
+                        assert!(
+                            (0.0001..0.0005).contains(&lift),
+                            "face {k}, {t}, {p}, {lift}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_whole_face_rim_tucks_inside_the_head_even_without_the_neck() {
         // This rim must move with the head, not rely on the neck to
         // hide it. The skull is convex: every vertex of the rim inside
@@ -2787,12 +2866,14 @@ mod tests {
             );
             assert!(f.m.brow_thick < 0.7 && f.m.brow_arch > 1.4, "{id}: brows");
             assert_eq!((m.m.lash, m.m.brow_thick, m.m.eye_wide), (0.0, 1.0, 1.0));
-            // The lashes: the eye slot's vertices move up to ~2 mm out.
+            // The eye slot also carries the nostrils, which follow the
+            // changing depth of the nose. Measure just the lashes here.
             let (a, b) = (shape(&male.face, "eye"), shape(&fem.face, "eye"));
             let most = a
                 .positions
                 .iter()
                 .zip(&b.positions)
+                .filter(|(p, _)| p.y > m.skull.y + at::EYE[1] - at::LID_DOWN)
                 .map(|(p, q)| p.distance(*q))
                 .fold(0.0f32, f32::max);
             assert!((0.0015..0.004).contains(&most), "{id}: lashes {most}");

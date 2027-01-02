@@ -81,7 +81,8 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   seated rider in `lod1`. Re-export it when the far body changes and check
   the changed meshes with `make models-diff BASE=origin/main`.
   All seven faces and both ends of each morph share the eye and glasses
-  anchors. An open lid clears the eye. The underside of each jaw and the
+  anchors. An open lid clears the eye. Fit both nostrils to the triangles
+  under the nose throughout the morph. The underside of each jaw and the
   bare edge of the hair close inside the skull. End the short and buzz
   cuts at the head joint so they stay clear of a turning neck.
   The jersey joins the yoke and collar on shared edges, and each glove
