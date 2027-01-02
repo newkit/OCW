@@ -5,11 +5,11 @@
 //! scene model is Bevy-free in the app) and reports pointer events on its
 //! panels as [`WorkshopPointer`] events, as the menu does.
 //!
-//! While the workshop is open the world's camera renders the ride into a
-//! small image at a quarter of the window's size and 10 fps (the ride
-//! window, off with `workshop.ride_window off`: then not at all); the
-//! ride's own overlays are hidden and the workshop camera is the default
-//! UI camera. Everything is spawned on opening and despawned on leaving.
+//! While the ride window is visible, the world camera renders its image
+//! at a quarter of the window's size and 10 fps. A panel hides it, and
+//! `workshop.ride_window off` disables it entirely. The ride's own overlays
+//! are hidden and the workshop camera is the default UI camera. Everything
+//! is spawned on opening and despawned on leaving.
 //!
 //! The changing corner (W4, spec 4C): the rider stands in front of the
 //! mirror ([`RiderShow`]: the look with the character and the worn kit,
@@ -182,6 +182,13 @@ pub struct WorkshopView {
     pub board: Option<crate::room_board::BoardView>,
     /// Its wall calendar (stage 7).
     pub calendar: Option<crate::wall_calendar::CalendarView>,
+}
+
+impl WorkshopView {
+    // Use the same rule for the image and the camera that feeds it.
+    fn shows_ride_window(&self) -> bool {
+        self.ride_window && self.page.is_none()
+    }
 }
 
 impl Default for WorkshopView {
@@ -751,7 +758,7 @@ fn open_close(
     scene.image = Some(image.clone());
     for (_, mut cam, mut target) in &mut world_cams {
         *target = RenderTarget::Image(image.clone().into());
-        cam.is_active = view.ride_window;
+        cam.is_active = view.shows_ride_window();
     }
     // The ride's overlays hide (on a rebuild they are hidden already).
     if !rebuild {
@@ -1490,13 +1497,21 @@ fn ride_window(
     if !scene.open {
         return;
     }
-    scene.since_frame += time.delta_secs();
-    let due = scene.since_frame >= 1.0 / RIDE_WINDOW_FPS;
-    if due {
-        scene.since_frame = 0.0;
-    }
+    let interval = 1.0 / RIDE_WINDOW_FPS;
+    let visible = view.shows_ride_window();
+    let elapsed = scene.since_frame + time.delta_secs();
+    let due = visible && elapsed >= interval;
+    // Show a fresh picture immediately after closing the panel. Keep
+    // explicit loading-screen warm-up independent of the ride window.
+    scene.since_frame = if !visible {
+        interval
+    } else if due {
+        0.0
+    } else {
+        elapsed
+    };
+    let want = due || warm.as_deref().is_some_and(|w| w.0);
     for mut c in &mut cams {
-        let want = view.ride_window && due || warm.as_deref().is_some_and(|w| w.0);
         if c.is_active != want {
             c.is_active = want;
         }
@@ -1562,7 +1577,7 @@ fn draw_ui(
         t.0 = view.caption.clone().unwrap_or_default();
     }
     if let Ok(mut n) = nodes.p0().single_mut() {
-        n.display = if view.ride_window && view.page.is_none() {
+        n.display = if view.shows_ride_window() {
             Display::Flex
         } else {
             Display::None
@@ -2712,6 +2727,49 @@ const FOCUS: Color = Color::srgb(1.0, 0.78, 0.24);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_visible_ride_window_or_an_explicit_warm_up_draws_the_world() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(Scene {
+                open: true,
+                ..default()
+            })
+            .insert_resource(WorkshopView {
+                open: true,
+                ride_window: true,
+                page: Some(default()),
+                ..default()
+            })
+            .add_systems(PostUpdate, ride_window);
+        let id = app
+            .world_mut()
+            .spawn((Camera::default(), FollowCamera))
+            .id();
+        let mut frame = |dt_ms, page: bool, enabled, warm| {
+            let world = app.world_mut();
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(dt_ms));
+            let mut view = world.resource_mut::<WorkshopView>();
+            view.ride_window = enabled;
+            view.page = page.then(default);
+            world.insert_resource(crate::tiles_ahead::WarmAhead(warm));
+            app.update();
+            app.world().get::<Camera>(id).unwrap().is_active
+        };
+        // At less than ten fps the hidden window used to cost a whole
+        // extra world draw every frame, even on a thumbnail page.
+        assert!(!frame(160, true, true, false));
+        assert!(!frame(160, true, true, false));
+        assert!(frame(1, false, true, false), "fresh picture on returning");
+        assert!(!frame(16, false, true, false), "keep the ten fps cap");
+        assert!(frame(90, false, true, false));
+        assert!(!frame(160, false, false, false), "explicitly off");
+        assert!(frame(1, true, false, true), "warm the starting area");
+        assert!(!frame(1, true, false, false));
+    }
 
     /// On a preview the new root used to spend one frame at the origin.
     /// Check the *first* update of the actual hierarchy, including the
