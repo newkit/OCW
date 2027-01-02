@@ -2666,7 +2666,13 @@ fn opt_node_face(m: &mut Model, head: usize, detail: Detail) {
 /// open: turned up into the head by `crate::faces::LID_OPEN`; 1 closed:
 /// as built) – 4N Q33 (b).
 pub fn blink_lid_rotation(closed: f32) -> Quat {
-    Quat::from_rotation_x(crate::faces::LID_OPEN * (1.0 - closed.clamp(0.0, 1.0)))
+    use crate::faces::{BLINK_R, LID_OPEN, at};
+    // The opening spans about 0.46 rad. The rest of the turn tucks
+    // the lid under the fold. At half closure only 1/256 of that
+    // extra turn remains, so the lid is crossing the iris.
+    const ARC: f32 = (at::LID_UP + at::LID_DOWN) / BLINK_R;
+    let open = 1.0 - closed.clamp(0.0, 1.0);
+    Quat::from_rotation_x(ARC * open + (LID_OPEN - ARC) * open.powi(8))
 }
 
 /// Builds the rider model.

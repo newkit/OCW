@@ -81,7 +81,16 @@ share-alike, non-commercial or no-derivatives licences, never brands.
   seated rider in `lod1`. Re-export it when the far body changes and check
   the changed meshes with `make models-diff BASE=origin/main`.
   All seven faces and both ends of each morph share the eye and glasses
-  anchors. An open lid clears the eye. Fit both nostrils to the triangles
+  anchors. An open lid clears the eye. Check the whole blink with the
+  `blink` command, including half closure. The moving lid passes under
+  the upper fold and follows the width of the opening through the morph.
+  Taper the white where the two lids meet. Follow the columns of the cheek
+  and forehead mesh with the brow. At the edge of a beard, blend into
+  the same skin normals and tint. The vertex colour of facial hair holds
+  density in red and shade in green. The difference between blue and red
+  carries the warmth multiplied by the uncovered fraction. Equal red and
+  blue retain the older shading. Leave the separate scalp hair flow
+  coordinates unchanged. Fit both nostrils to the triangles
   under the nose throughout the morph. Raise the sides of each jaw towards
   the ears, leaving the central line from the chin to the throat in place.
   Fit the helmet straps to this curve. The rim of the jaw and the bare
