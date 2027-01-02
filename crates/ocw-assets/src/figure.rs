@@ -535,13 +535,13 @@ pub fn shaped_nodes(m: &Model, f: Figure) -> Vec<(usize, Vec<crate::model::Primi
         let pivot = Vec3::from(crate::rider::body::TORSO_PIVOT);
         let mut prims = m.nodes[i].primitives.clone();
         for p in &mut prims {
-            let mut pushed = false;
+            let mut pushed = Vec::with_capacity(p.positions.len());
             for (v, n) in p.positions.iter_mut().zip(p.normals.iter_mut()) {
                 let at = w.transform_point3(Vec3::from(*v));
                 let (sx, sz) = factors_at(f, at.y - pivot.y);
                 let q = outline(f, at);
                 let push = chest_offset(f, q);
-                pushed |= push > 0.0;
+                pushed.push(push > 0.0);
                 *v = inv.transform_point3(q - Vec3::Z * push).to_array();
                 // The normal under the scaling (its inverse transpose; the
                 // factors change slowly with the height).
@@ -549,11 +549,10 @@ pub fn shaped_nodes(m: &Model, f: Figure) -> Vec<(usize, Vec<crate::model::Primi
                 let nw = Vec3::new(nw.x / sx, nw.y, nw.z / sz).normalize_or_zero();
                 *n = inv.transform_vector3(nw).normalize_or_zero().to_array();
             }
-            // Under the chest the surface bends: smooth normals from the
-            // moved mesh (area-weighted, as the generator makes them; the
-            // shared vertices of a loft stay smooth, flat parts flat).
-            if pushed {
-                smooth_normals(p);
+            // The chest bends. Recompute the normals where it pushes
+            // the cloth, leaving the shared shoulder shading intact.
+            if pushed.contains(&true) {
+                smooth_normals_where(p, |i| pushed[i]);
             }
         }
         out.push((i, prims));
@@ -565,6 +564,10 @@ pub fn shaped_nodes(m: &Model, f: Figure) -> Vec<(usize, Vec<crate::model::Primi
 /// (`crate::mesh::Shape::add_smooth`'s rule); vertices of no triangle
 /// keep theirs.
 pub fn smooth_normals(p: &mut crate::model::Primitive) {
+    smooth_normals_where(p, |_| true);
+}
+
+fn smooth_normals_where(p: &mut crate::model::Primitive, moved: impl Fn(usize) -> bool) {
     let mut acc = vec![Vec3::ZERO; p.positions.len()];
     for t in p.indices.chunks(3) {
         let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(p.positions[t[k] as usize]));
@@ -573,8 +576,8 @@ pub fn smooth_normals(p: &mut crate::model::Primitive) {
             acc[i as usize] += n;
         }
     }
-    for (n, a) in p.normals.iter_mut().zip(acc) {
-        if a.length_squared() > 0.0 {
+    for (i, (n, a)) in p.normals.iter_mut().zip(acc).enumerate() {
+        if moved(i) && a.length_squared() > 0.0 {
             *n = a.normalize().to_array();
         }
     }

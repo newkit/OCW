@@ -299,6 +299,45 @@ fn blend(t0: f32, three: bool) -> vec4<f32> {
     return vec4<f32>(0.0, 1.0 - t, t, 0.0);
 }
 
+// Kit construction in rest metres. Integrate both sides of the raised
+// seam over a pixel, so the stitching thins away as the rider recedes.
+fn piping(d: f32, aa: f32) -> f32 {
+    let a = over(d, -0.002, aa);
+    let b = over(d, 0.0007, aa);
+    let c = over(d, 0.0028, aa);
+    return 0.13 * (b - c) - 0.27 * (a - b);
+}
+
+fn tailoring(p: vec3<f32>, garment: u32, region: u32, aa: f32) -> f32 {
+    let x = abs(p.x);
+    var relief = 0.0;
+    if garment == 1u && region == 0u {
+        // Raglan panel from the collarbone down to the underarm,
+        // curved side panels, and the elastic band parallel to the hem.
+        let yoke = smoothstep(0.369, 0.53, p.y);
+        let waist = smoothstep(0.05, 0.21, p.y);
+        let panel = 0.139 + 0.016 * waist - 0.096 * yoke;
+        let hem = p.y + 0.015 + 0.189 * (p.z - 0.022);
+        let band = 1.0 - over(hem, 0.032, aa);
+        relief = piping(x - panel, aa) * (1.0 - band)
+            + piping(hem - 0.032, aa) - 0.10 * band;
+        // A little slack collects above the waistband at each hip.
+        let hip = smoothstep(0.02, 0.125, x) * (1.0 - waist) * (1.0 - band);
+        let crease = hem + x * 0.31 + p.z * 0.13;
+        relief += hip * (0.092 * sin(crease * 138.0) + 0.037 * sin(hem * 247.0 - x * 74.0));
+        relief -= 0.085 * smoothstep(0.485, 0.512, p.y);
+    } else if garment == 1u && region == 1u {
+        let band = within(p.y - 0.344, 0.014, aa);
+        relief = piping(p.y - 0.358, aa) - 0.115 * band;
+    } else if garment == 2u && region == 2u {
+        let grip = within(p.y + 0.278, 0.022, aa);
+        let line = x - 0.131 - 0.016 * smoothstep(-0.25, -0.06, p.y);
+        relief = (piping(line, aa) * over(p.y, -0.256, aa)
+            + piping(p.y + 0.256, aa) - 0.12 * grip) * (1.0 - smoothstep(-0.1, -0.036, p.y));
+    }
+    return 1.0 + relief * (1.0 - smoothstep(0.002, 0.009, aa));
+}
+
 fn jersey_weights(p: vec3<f32>, region: u32, pattern: u32, three: bool, aa: f32) -> vec4<f32> {
     if pattern == 6u {
         return newkit_jersey(p, region, three, aa);
@@ -1527,6 +1566,14 @@ fn fragment(
             w = helmet_weights(p, pattern, three, aa);
         }
         albedo = w.x * look.base.rgb + w.y * look.first.rgb + w.z * look.second.rgb + w.w * look.third.rgb;
+        // The broad weave of bib shorts breaks up the hard specular
+        // streak along the leg. Leave glossy overshoes and gloves alone.
+        if garment == 2u && kind == KIND_LYCRA {
+            rough = max(rough, 0.61);
+        }
+        if garment <= 2u && aa < 0.009 {
+            albedo = albedo * tailoring(p, garment, region, max(aa, 0.0001));
+        }
     }
 
     // Hair, eyebrows, moustaches and beards (spec 14 Phase 4, 4N Faces):
@@ -1559,7 +1606,10 @@ fn fragment(
             // quarter of a millimetre fine – only near the edge, and only
             // while a pixel is smaller than a hair's spacing; from further
             // the even mix (no speckle, no aliasing).
-            let edge = smoothstep(0.16, 0.84, dens);
+            // The hairline breaks into small locks in head space.
+            // Filter these before the finer individual strands too.
+            let lock = (noise3(p * 390.0) - 0.5) * (1.0 - smoothstep(0.0006, 0.002, px));
+            let edge = smoothstep(0.08, 0.92, dens + lock * 1.22 * dens * (1.0 - dens));
             let fine = 1.0 - smoothstep(0.00015, 0.0006, px);
             let grain = noise3(p * 4200.0);
             let broken = smoothstep(0.0, 1.0, (edge * 1.25 - grain * 0.5) / 0.35);

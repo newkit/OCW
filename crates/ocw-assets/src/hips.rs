@@ -367,6 +367,58 @@ mod tests {
         assert!(w.clearance >= MIN_CLEARANCE_M, "{w:?}");
     }
 
+    /// Back edge of one garment in the mirror, at a given height in
+    /// the pelvis frame. Intersect the actual triangle edges so the
+    /// result also covers tilted rings, body girth and the idle pose.
+    fn rear_at(m: &Model, body: &Character, world: &[Affine3A], name: &str, y: f32) -> f32 {
+        let i = m.node(name).unwrap();
+        let (s, t) = rider::girth_transform(m, i, body);
+        let local = world[m.node(nodes::PELVIS).unwrap()].inverse() * world[i];
+        let mut z = f32::NEG_INFINITY;
+        for p in &m.nodes[i].primitives {
+            let vertex =
+                |k: u32| local.transform_point3(Vec3::from(p.positions[k as usize]) * s + t);
+            for &[i, j, k] in p.indices.as_chunks::<3>().0 {
+                let [a, b, c] = [i, j, k].map(vertex);
+                for (a, b) in [(a, b), (b, c), (c, a)] {
+                    if (a.y < y) != (b.y < y) {
+                        z = z.max(a.lerp(b, (y - a.y) / (b.y - a.y)).z);
+                    }
+                }
+            }
+        }
+        assert!(z.is_finite(), "no cut through {name}");
+        z
+    }
+
+    /// The padding used to form a ledge 7 cm below the hip joint.
+    #[test]
+    fn the_seat_rounds_into_the_back_of_each_thigh() {
+        let m = rider::build(Detail::High);
+        let rig = RiderRig::from_model(&m).unwrap();
+        let mut worst = f32::NEG_INFINITY;
+        for body in bodies() {
+            let rig = rig.for_body(&body);
+            // Neutral stance and both sides of the 7.3 s weight shift.
+            for time in [0.0, 7.3 * 0.25, 7.3 * 0.75] {
+                let pose = crate::pose::idle_aged(&rig, time, body.age.idle_hunch());
+                let world = posed_worlds(&m, Some(&pose), &body);
+                let rear = |name| rear_at(&m, &body, &world, name, -0.07);
+                for (seat, legs) in [
+                    (nodes::PELVIS, nodes::THIGH),
+                    (rider::opt::SUIT_PELVIS, rider::opt::SUIT_THIGH),
+                ] {
+                    let back = rear(seat);
+                    for leg in legs {
+                        worst = worst.max(back - rear(leg));
+                    }
+                }
+            }
+        }
+        eprintln!("largest seat overhang {:.1} mm", worst * 1000.0);
+        assert!(worst <= 0.010, "{worst} m");
+    }
+
     /// The hips follow the seat's width: the joints scale with the
     /// pelvis's girth (and the rig with them).
     #[test]
