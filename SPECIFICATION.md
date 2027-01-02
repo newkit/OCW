@@ -10423,6 +10423,7 @@ Asked by the user 2026-12-13 ("we also need female characters"). **What the user
 
 **Recognising and making a choice.** A gold tick marks the fitted card or colour, including free items. The focus ring can move independently. A preview by the model names the highlighted choice and shows what a press would do with the current input device. A turquoise card identifies a part being tried on. The preview stays outside the scrolling layout, so it leaves the next hit target in place. On *Body & skin* keep the full figure visible and take off glasses and helmet in the mirror. Restore the fitted kit when leaving the page.
 
+- Wait 14 frames for a new thumbnail view. Once the cache has a finished rider in that framing, allow six frames for another look. On the first pipeline wait in the settling period, give the image nine clear frames to finish. Keep the two-camera limit on WebGL 2 and the phone cache budget.
 - Show the new rider at the mirror or on the bike in the first frame of a change, including when switching between the two views.
 - Show a mouse preview once the pointer has stayed over a choice for 140 ms. Cancel it on a drag, page change, menu or change of input. A press goes straight to the choice under the pointer. Touch never needs a hover. The purchase and account rules are unchanged.
 - When the two columns would take over 60% of the width, show one panel at a time. Keep it beside the model in landscape or a square window, below it in portrait. Use the same dimensions for layout, the mirror camera and pointer handling.

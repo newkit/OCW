@@ -4,7 +4,8 @@
 //! real models, made off screen under a light of their own – rendered
 //! **once** into an image and kept ([`Thumbnails`]: least recently used out
 //! beyond [`CACHE_SIZE`]). A camera draws a picture for a few frames
-//! ([`FRAMES_PER_THUMB`], at most [`AT_ONCE`] cameras at a time), then it,
+//! ([`FRAMES_PER_THUMB`] for a new view, `REPEAT_FRAMES` for another look
+//! in a ready view, at most [`AT_ONCE`] cameras at a time), then it,
 //! its lights and the model go and only the image stays. Until then the
 //! picture is not shown ([`ThumbCache::ready`]): its place has the
 //! picture's own ground ([`ground`]) and three loading dots.
@@ -33,9 +34,13 @@ pub const THUMB_LAYER: usize = 9;
 pub const THUMB_SIZE: UVec2 = UVec2::new(240, 160);
 /// Width over height.
 pub const THUMB_ASPECT: f32 = THUMB_SIZE.x as f32 / THUMB_SIZE.y as f32;
-/// Frames a thumbnail camera renders before it is put away: the first ones
-/// ask for the meshes and pipelines.
+/// Frames for a fresh camera setup. The first ones ask for the meshes
+/// and pipelines.
 pub const FRAMES_PER_THUMB: u32 = 14;
+/// Another rider in the same framing still needs the upload, extraction
+/// and drawing of its own model. Keep the five startup frames and allow
+/// one more draw. A pipeline request restores the full settling period.
+const REPEAT_FRAMES: u32 = FRAMES_PER_THUMB - SETTLED_FRAMES + 1;
 /// Its last frames wait while the graphics card still compiles: a picture
 /// closed before its pipelines were there stayed empty for good.
 pub const SETTLED_FRAMES: u32 = 9;
@@ -353,6 +358,23 @@ impl<H: Clone> ThumbCache<H> {
             .count()
     }
 
+    /// Only a finished rider picture warms the same view. In particular
+    /// the first two faces on WebGL 2 can both be compiling. A bike,
+    /// another angle or a picture that timed out tells us nothing.
+    fn frames_for(&self, key: &ThumbKey) -> u32 {
+        if let ThumbKey::Rider(wanted) = key
+            && self.entries.iter().any(|(k, e)| {
+                e.state == ThumbState::Done
+                    && e.held < MAX_HELD_FRAMES
+                    && matches!(k, ThumbKey::Rider(r) if r.shot == wanted.shot)
+            })
+        {
+            REPEAT_FRAMES
+        } else {
+            FRAMES_PER_THUMB
+        }
+    }
+
     /// Starts the queued renders while fewer than `at_once` run: their
     /// keys and images (newest requests first: the tiles on screen now).
     pub fn start(&mut self, at_once: usize) -> Vec<(ThumbKey, H)> {
@@ -361,13 +383,14 @@ impl<H: Clone> ThumbCache<H> {
             let Some(key) = self.queue.pop_back() else {
                 break;
             };
+            let frames = self.frames_for(&key);
             let Some(e) = self.entries.get_mut(&key) else {
                 continue;
             };
             if e.state != ThumbState::Queued {
                 continue;
             }
-            e.state = ThumbState::Rendering(FRAMES_PER_THUMB);
+            e.state = ThumbState::Rendering(frames);
             self.renders += 1;
             out.push((key, e.handle.clone()));
         }
@@ -382,6 +405,12 @@ impl<H: Clone> ThumbCache<H> {
         for (k, e) in &mut self.entries {
             if let ThumbState::Rendering(n) = e.state {
                 if compiling && n <= SETTLED_FRAMES && e.held < MAX_HELD_FRAMES {
+                    // Even a new pipeline first seen on the last frame
+                    // needs time to draw. Re-arm once, so intermittent
+                    // background compilation cannot start us over and over.
+                    if e.held == 0 {
+                        e.state = ThumbState::Rendering(SETTLED_FRAMES);
+                    }
                     e.held += 1;
                 } else if n <= 1 {
                     e.state = ThumbState::Done;
@@ -1458,6 +1487,46 @@ mod tests {
         c.start(AT_ONCE);
         let n = (0..2 * MAX_HELD_FRAMES).take_while(|_| c.frame(true).is_empty());
         assert_eq!(n.count() as u32 + 1, FRAMES_PER_THUMB + MAX_HELD_FRAMES);
+    }
+
+    #[test]
+    fn the_next_face_can_finish_sooner_but_still_waits_for_new_pipelines() {
+        let mut c = ThumbCache::new(8);
+        let mut look = RiderLook::default();
+        let a = rider(look, RiderShot::FaceFront);
+        c.request(&a, || 1);
+        c.start(AT_ONCE_GL);
+        for _ in 1..FRAMES_PER_THUMB {
+            assert!(c.frame(false).is_empty());
+        }
+        assert_eq!(c.frame(false), vec![a]);
+
+        look.character.hair = 2;
+        let b = rider(look, RiderShot::FaceFront);
+        let body = rider(look, RiderShot::Figure);
+        c.request(&b, || 2);
+        c.request(&body, || 3);
+        c.start(AT_ONCE_GL);
+        // The new portrait has to show up before the first full figure.
+        for _ in 0..FRAMES_PER_THUMB - 1 {
+            c.frame(false);
+        }
+        assert!(c.ready(&b));
+        assert!(!c.ready(&body));
+        assert_eq!(c.frame(false), vec![body]);
+
+        look.character.hair = 4;
+        let d = rider(look, RiderShot::FaceFront);
+        c.request(&d, || 4);
+        c.start(AT_ONCE_GL);
+        for _ in 0..4 {
+            assert!(c.frame(false).is_empty());
+        }
+        assert!(c.frame(true).is_empty());
+        for _ in 1..SETTLED_FRAMES {
+            assert!(c.frame(false).is_empty());
+        }
+        assert_eq!(c.frame(false), vec![d]);
     }
 
     #[test]
